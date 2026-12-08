@@ -20,7 +20,6 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use convert_case::{Case, Casing};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, RwLock, broadcast};
@@ -845,7 +844,7 @@ async fn create_drawing(
     state.notes.note(&body.module, &body.document)?;
     let (path, filename) = state
         .notes
-        .new_drawing(&body.module, &display_name.to_case(Case::Snake))
+        .new_drawing(&body.module, &file_stem(&display_name))
         .map_err(|error| {
             ApiError::from(error).conflict("a drawing with that name already exists in this module")
         })?;
@@ -948,12 +947,54 @@ async fn web_asset(State(_state): State<Arc<AppState>>, uri: OriginalUri) -> Res
     (StatusCode::NOT_FOUND, "asset not found").into_response()
 }
 
+/// `title` as a file name, the way the page suggests one for a note (see
+/// `suggestedFilename` in `web/src/names.js`): words in snake case, split at
+/// case changes, with everything but ASCII letters and digits between them.
+fn file_stem(title: &str) -> String {
+    let chars = title.chars().collect::<Vec<_>>();
+    let mut stem = String::new();
+    for (index, &char) in chars.iter().enumerate() {
+        if !char.is_ascii_alphanumeric() {
+            if !stem.ends_with('_') {
+                stem.push('_');
+            }
+            continue;
+        }
+        let before = index.checked_sub(1).map(|before| chars[before]);
+        let after = chars.get(index + 1);
+        // `requestRouting`, `v2Parser`, and `HTTPRequest`'s `R`.
+        let starts_word = char.is_ascii_uppercase()
+            && before.is_some_and(|before| {
+                before.is_ascii_lowercase()
+                    || before.is_ascii_digit()
+                    || (before.is_ascii_uppercase()
+                        && after.is_some_and(|after| after.is_ascii_lowercase()))
+            });
+        if starts_word && !stem.ends_with('_') {
+            stem.push('_');
+        }
+        stem.push(char.to_ascii_lowercase());
+    }
+    stem.trim_matches('_').to_owned()
+}
+
+/// The content type of a file of the web app, which holds only these kinds.
+fn content_type(name: &str) -> &'static str {
+    match name.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("woff2") => "font/woff2",
+        Some("svg") => "image/svg+xml",
+        Some("json") => "application/json",
+        _ => "application/octet-stream",
+    }
+}
+
 fn asset_response(name: &str, bytes: &[u8]) -> Response {
     let mut response = (
-        [(
-            header::CONTENT_TYPE,
-            mime_guess::from_path(name).first_or_octet_stream().as_ref(),
-        )],
+        [(header::CONTENT_TYPE, content_type(name))],
         bytes.to_vec(),
     )
         .into_response();
@@ -1748,6 +1789,23 @@ mod tests {
             .unwrap();
         let (left, right) = tokio::join!(server.open_url(), server.open_url());
         assert_eq!(left.unwrap(), right.unwrap());
+    }
+
+    #[test]
+    fn names_drawing_files_as_the_page_names_notes() {
+        assert_eq!(file_stem("Request Routing"), "request_routing");
+        assert_eq!(file_stem("HTTP Request Parser"), "http_request_parser");
+        assert_eq!(file_stem("frame_loop"), "frame_loop");
+        assert_eq!(file_stem("  State / Preview  "), "state_preview");
+        assert_eq!(file_stem("renderGraph v2Pass HTMLParser"), "render_graph_v2_pass_html_parser");
+    }
+
+    #[test]
+    fn serves_the_web_app_with_its_content_types() {
+        // Every kind of file the web build makes has a type of its own.
+        for asset in WebAssets::iter() {
+            assert_ne!(content_type(&asset), "application/octet-stream", "{asset}");
+        }
     }
 
     #[tokio::test]
