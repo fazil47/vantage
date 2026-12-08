@@ -9,7 +9,7 @@ mod model;
 mod rust;
 mod settings;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -34,6 +34,9 @@ pub(crate) struct Workspace {
     modules: Vec<Module>,
     edges: Vec<Edge>,
     warnings: Vec<String>,
+    /// The Rust crates with a program (`src/main.rs`), whether or not they
+    /// have a library too.
+    programs: BTreeSet<String>,
 }
 
 impl Workspace {
@@ -86,11 +89,17 @@ impl Workspace {
                 .as_deref()
                 .map(|path| relative_path(&root, path));
         }
+        let programs = packages
+            .iter()
+            .filter(|package| package.main_rs.is_some())
+            .map(cargo::Package::crate_root)
+            .collect();
         Ok(Self {
             root,
             modules: analysis.modules,
             edges: analysis.edges,
             warnings: analysis.warnings,
+            programs,
         })
     }
 
@@ -192,11 +201,17 @@ impl Workspace {
         })
     }
 
-    /// Whether Rust crate `name` is a program: its root is a `main.rs`.
+    /// Whether Rust crate `name`'s tests are in its program's test harness:
+    /// its root is a `main.rs`, with no library.
     pub(crate) fn is_binary(&self, name: &str) -> bool {
         self.module(name)
             .and_then(|root| root.source_path.as_deref())
             .is_some_and(|path| path.ends_with("main.rs"))
+    }
+
+    /// Whether Rust crate `name` has a program to run.
+    pub(crate) fn has_program(&self, name: &str) -> bool {
+        self.programs.contains(name)
     }
 
     /// Where each Rust module's code is (see `CodeRegion`), to tell which
@@ -378,6 +393,7 @@ mod tests {
                         .collect(),
                     edges: edges.into_iter().collect(),
                     warnings: Vec::new(),
+                    programs: BTreeSet::new(),
                 }
             })
     }

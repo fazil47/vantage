@@ -205,8 +205,7 @@ function WorkspaceProperties({ folder, notes }) {
 // for a Rust program, a way to debug it.
 function GroupProperties({ name, workspace, notes, debug }) {
   const members = workspace.modules.filter((module) => module.crate_name === name);
-  const root = members.find((module) => module.id === name);
-  const program = root?.language === "rust" && root.path?.endsWith("main.rs");
+  const program = workspace.programs?.includes(name);
   return (
     <>
       <header className="properties-heading">

@@ -494,7 +494,7 @@ async fn debug_start(
             .rust_test(module, test)
             .map(debugger::Target::Test)
             .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such Rust test"))?,
-        (None, None, Some(program)) if model.workspace.is_binary(program) => {
+        (None, None, Some(program)) if model.workspace.has_program(program) => {
             debugger::Target::Program {
                 crate_name: program.clone(),
             }
