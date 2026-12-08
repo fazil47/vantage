@@ -93,8 +93,10 @@ function changeSummary(stop) {
 
 // What the latest stop shows: going down, what the module was given; going
 // up, what the module left changed, what it returned, and where control is.
-function Views({ stop, memory, memoryOf, onMemory, textures, onShowTexture }) {
-  const [tab, setTab] = useState("values");
+function Views({ stop, memory, memoryOf, onMemory, textures, onShowTexture, chosen, onChoose }) {
+  // The tab chosen, unless it does not apply here: no GPU recorder.
+  const tab = chosen === "gpu" && !stop.gpu ? "values" : chosen;
+  const setTab = onChoose;
   return (
     <div className="debug-views">
       <div className="debug-tabs" role="tablist">
@@ -151,11 +153,33 @@ function headline(state) {
   return "";
 }
 
+const TAB_KEY = "debug-tab";
+const TABS = ["values", "memory", "gpu"];
+
+function storedTab() {
+  try {
+    const stored = window.localStorage.getItem(TAB_KEY);
+    return TABS.includes(stored) ? stored : "values";
+  } catch {
+    return "values";
+  }
+}
+
 export default function DebugPanel({ debug, onSelectModule }) {
   const { state } = debug;
   const [open, setOpen] = useState(true);
   // The value the memory view shows the bytes of.
   const [memoryOf, setMemoryOf] = useState(null);
+  // The views' tab, kept across stops and, in this browser, across runs.
+  const [tab, setTab] = useState(storedTab);
+  const chooseTab = (name) => {
+    setTab(name);
+    try {
+      window.localStorage.setItem(TAB_KEY, name);
+    } catch {
+      // Without storage, the choice lasts until the page reloads.
+    }
+  };
   if (state.status === "idle") return null;
   const stopped = state.status === "stopped";
   const live = stopped || state.status === "running" || state.status === "building";
@@ -190,7 +214,7 @@ export default function DebugPanel({ debug, onSelectModule }) {
               </li>
             ))}
           </ol>
-          <Views key={state.stop.stack?.[0]?.function + state.stop.crossing} stop={state.stop} memory={state.memory} memoryOf={memoryOf} onMemory={onMemory}
+          <Views stop={state.stop} memory={state.memory} memoryOf={memoryOf} onMemory={onMemory} chosen={tab} onChoose={chooseTab}
             textures={state.textures} onShowTexture={debug.readTexture} />
         </div>
       )}
