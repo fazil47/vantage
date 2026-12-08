@@ -502,10 +502,14 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     graph.batch(() => {
       clearFocus(graph);
       if (node.empty()) return;
-      graph.elements().not(kept.union(kept.nodes().ancestors())).not("#debug-cursor").addClass("faded");
       node.addClass("focus");
+      // While the debugger shows where control is, its dimming (what is off
+      // the call stack) is the one that counts; the focused module keeps its
+      // outline only.
+      if (stop) return;
+      graph.elements().not(kept.union(kept.nodes().ancestors())).not("#debug-cursor").addClass("faded");
     });
-  }, [focused, readyGraph]);
+  }, [focused, readyGraph, stop]);
 
   function search(event) {
     event.preventDefault();
