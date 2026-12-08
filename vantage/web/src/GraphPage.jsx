@@ -205,14 +205,30 @@ function graphStyle() {
     },
     {
       selector: "node.debug-from",
-      style: { "background-color": color("--git-modified-bg"), "border-style": "dashed" },
+      style: { "border-color": color("--accent"), "border-style": "dashed", "border-width": 2 },
     },
     {
-      selector: "node.debug-current",
-      style: { "background-color": color("--accent"), color: color("--on-accent"), "border-color": color("--accent"), "border-width": 3 },
+      // Where control is: a ring over the module's node that glides to the
+      // next one on each stop (see the debugger's effect in GraphPage).
+      selector: "node#debug-cursor",
+      style: {
+        shape: "round-rectangle",
+        "background-opacity": 0,
+        "border-color": color("--accent"),
+        "border-width": 4,
+        label: "",
+        events: "no",
+        "z-compound-depth": "top",
+        "z-index": 999,
+      },
     },
   ];
 }
+
+// How long the ring marking where control is takes to move, and to pulse
+// once it gets there.
+const CURSOR_MOVE = 450;
+const CURSOR_PULSE = 220;
 
 // The node showing module `id` in the graph: its own, the one it is folded
 // into, or for code that is no module of the graph (`tests` inside a module),
@@ -412,13 +428,32 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     if (!graph || readyGraph !== graph) return;
     const node = (id) => (id ? graph.getElementById(debugNode(workspace, id) ?? "") : graph.collection());
     graph.batch(() => {
-      graph.nodes().removeClass("breakpoint debug-current debug-from");
+      graph.nodes().removeClass("breakpoint debug-from");
       for (const module of breakpoints) node(module).addClass("breakpoint");
-      if (stop) {
-        node(stop.from).addClass("debug-from");
-        node(stop.module).addClass("debug-current");
-      }
+      if (stop) node(stop.from).addClass("debug-from");
     });
+    // The ring around where control is: it glides from the module it was on
+    // to the next, then pulses, so a stop in the same module shows too.
+    let cursor = graph.getElementById("debug-cursor");
+    const target = stop ? node(stop.module) : graph.collection();
+    if (target.empty()) {
+      cursor.remove();
+      return;
+    }
+    const box = target.boundingBox({ includeLabels: false, includeOverlays: false });
+    const position = { x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 };
+    const size = { width: box.w + 14, height: box.h + 14 };
+    const pulse = () => cursor
+      .animate({ style: { "border-width": 9 } }, { duration: CURSOR_PULSE })
+      .animate({ style: { "border-width": 4 } }, { duration: CURSOR_PULSE });
+    if (cursor.empty()) {
+      cursor = graph.add({ group: "nodes", data: { id: "debug-cursor" }, position });
+      cursor.style(size);
+      pulse();
+      return;
+    }
+    cursor.stop(true, true);
+    cursor.animate({ position, style: size }, { duration: CURSOR_MOVE, easing: "ease-in-out-cubic", complete: pulse });
   }, [workspace, breakpoints, stop, readyGraph]);
 
   // Before paint, so a page opened already focused never shows the full graph.
@@ -439,7 +474,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     graph.batch(() => {
       clearFocus(graph);
       if (node.empty()) return;
-      graph.elements().not(kept.union(kept.nodes().ancestors())).addClass("faded");
+      graph.elements().not(kept.union(kept.nodes().ancestors())).not("#debug-cursor").addClass("faded");
       node.addClass("focus");
     });
   }, [focused, readyGraph]);
