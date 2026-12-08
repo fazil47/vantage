@@ -34,6 +34,9 @@ impl WorkspaceWatcher {
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
                 let Ok(event) = event else { return };
+                if !changes_content(&event.kind) {
+                    return;
+                }
                 let change = if event
                     .paths
                     .iter()
@@ -92,6 +95,14 @@ pub(super) async fn debounce(
     }
 }
 
+/// Whether an event can change what a file holds. Linux reports opening and
+/// closing a file too, and analysis reads every file, so counting those would
+/// start each analysis from the last one, forever; a write is reported as a
+/// modification as well.
+fn changes_content(kind: &notify::EventKind) -> bool {
+    !matches!(kind, notify::EventKind::Access(_))
+}
+
 fn workspace_input(root: &Path, path: &Path) -> bool {
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
@@ -143,6 +154,17 @@ mod tests {
     use crate::model_runs::model_runs;
 
     use super::*;
+
+    #[test]
+    fn ignores_files_being_opened_and_closed() {
+        use notify::EventKind;
+        use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, ModifyKind};
+        assert!(!changes_content(&EventKind::Access(AccessKind::Open(AccessMode::Read))));
+        assert!(!changes_content(&EventKind::Access(AccessKind::Close(AccessMode::Read))));
+        assert!(!changes_content(&EventKind::Access(AccessKind::Close(AccessMode::Write))));
+        assert!(changes_content(&EventKind::Modify(ModifyKind::Data(DataChange::Content))));
+        assert!(changes_content(&EventKind::Create(CreateKind::File)));
+    }
 
     #[test]
     fn filters_for_inputs_that_change_the_workspace() {
