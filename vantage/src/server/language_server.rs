@@ -158,7 +158,13 @@ impl Program {
 
     fn initialization_options(self) -> Value {
         match self {
-            Self::RustAnalyzer => json!({ "files": { "watcher": "server" }, "checkOnSave": false }),
+            // Cache priming indexes every crate up front, dependencies included,
+            // which takes gigabytes on a large workspace; gotos index what they need.
+            Self::RustAnalyzer => json!({
+                "files": { "watcher": "server" },
+                "checkOnSave": false,
+                "cachePriming": { "enable": false },
+            }),
             Self::TypeScript => json!({}),
         }
     }
