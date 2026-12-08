@@ -80,3 +80,24 @@ export function useDebugger() {
     }, [state.breakpoints]),
   };
 }
+
+// A function's name as the debugger shows it, short: without the path of
+// `module`, which is shown beside it, and without trailing generic arguments,
+// so `<app::render::Pass as Draw>::draw::<f32>` in `app::render` reads
+// `<Pass as Draw>::draw`.
+export function shortFunction(name, module) {
+  if (!name) return "";
+  let short = module ? name.split(`${module}::`).join("") : name;
+  while (short.endsWith(">")) {
+    let depth = 0;
+    let index = short.length - 1;
+    for (; index >= 0; index -= 1) {
+      if (short[index] === ">") depth += 1;
+      else if (short[index] === "<") depth -= 1;
+      if (depth === 0) break;
+    }
+    if (index > 1 && short.slice(index - 2, index) === "::") short = short.slice(0, index - 2);
+    else break;
+  }
+  return short;
+}

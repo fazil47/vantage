@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.stubGlobal("window", { location: { search: "", origin: "http://localhost" }, localStorage: undefined });
-const { debugReducer, initialDebugState } = await import("./useDebugger.js");
+const { debugReducer, initialDebugState, shortFunction } = await import("./useDebugger.js");
 
 describe("debugReducer", () => {
   it("follows a run from building to a stop to its exit", () => {
@@ -27,5 +27,15 @@ describe("debugReducer", () => {
     expect(failed).toMatchObject({ status: "failed", message: "cargo could not build it" });
     const stopped = debugReducer(initialDebugState, { event: "stopped", module: "a", stack: [] });
     expect(debugReducer(stopped, { event: "error", message: "no" })).toMatchObject({ status: "stopped", message: "no" });
+  });
+});
+
+describe("shortFunction", () => {
+  it("drops the module's path and trailing generic arguments", () => {
+    expect(shortFunction("<app::render::Pass as Draw>::draw::<f32>", "app::render")).toBe("<Pass as Draw>::draw");
+    expect(shortFunction("<renderer_wgpu::RendererWgpu>::new::<alloc::sync::Arc<winit::Window>>", "renderer_wgpu")).toBe("<RendererWgpu>::new");
+    expect(shortFunction("proto::shapes::rectangle", "proto::shapes")).toBe("rectangle");
+    expect(shortFunction("core::ops::function::FnOnce::call_once", "app")).toBe("core::ops::function::FnOnce::call_once");
+    expect(shortFunction(undefined, "app")).toBe("");
   });
 });

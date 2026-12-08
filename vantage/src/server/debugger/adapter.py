@@ -27,6 +27,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import sys
 
 import lldb
@@ -87,10 +88,76 @@ def render(value, depth=0):
     return entry
 
 
+MAX_FIELDS = 40
+
+
+def load_rust_formatters(debugger, folder):
+    """Rust's own lldb formatters, as `rust-lldb` loads them, from the
+    toolchain the program is built with: they show a `Vec`'s elements, a
+    `String`'s text, and an enum's variant, which lldb alone shows as raw
+    fields."""
+    try:
+        sysroot = subprocess.run(
+            ["rustc", "--print", "sysroot"], cwd=folder, capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return
+    scripts = os.path.join(sysroot, "lib", "rustlib", "etc")
+    lookup = os.path.join(scripts, "lldb_lookup.py")
+    commands = os.path.join(scripts, "lldb_commands")
+    interpreter = debugger.GetCommandInterpreter()
+    result = lldb.SBCommandReturnObject()
+    # Importing registers them; older toolchains also have a commands file.
+    if os.path.exists(lookup):
+        interpreter.HandleCommand(f"command script import {json.dumps(lookup)}", result)
+    if os.path.exists(commands):
+        interpreter.HandleCommand(f"command source -s 1 {json.dumps(commands)}", result)
+
+
+def named(values):
+    """Rendered values by name; a name used twice (a shadowed variable) gets
+    its position too, so neither hides the other."""
+    found = {}
+    for index, value in enumerate(values):
+        entry = render(value)
+        key = entry["name"] if entry["name"] not in found else f"{entry['name']}#{index}"
+        found[key] = entry
+    return found
+
+
+def differences(before, after, path):
+    """The fields that differ between two renderings of a value, as
+    `{path, before, after}` with the texts each had, a field `before` lacks
+    counting as new. Flags each changed node of `after` with `changed`."""
+    found = []
+
+    def walk(old, new, path):
+        old_children = {child["name"]: child for child in (old or {}).get("children", [])}
+        new_children = new.get("children", [])
+        changed = False
+        if old is None or (old.get("value") != new.get("value") and not new_children):
+            # Only the fields themselves: a struct's summary changes with them.
+            if len(found) < MAX_FIELDS:
+                found.append({"path": path, "before": None if old is None else old.get("value"), "after": new.get("value")})
+            changed = True
+        for child in new_children:
+            name = child["name"]
+            child_path = path + name if name.startswith("[") else f"{path}.{name}"
+            if walk(old_children.get(name) if old is not None else None, child, child_path) and old is not None:
+                changed = True
+        if changed:
+            new["changed"] = True
+        return changed
+
+    walk(before, after, path)
+    return found
+
+
 class Session:
     def __init__(self, command):
         self.debugger = lldb.SBDebugger.Create()
         self.debugger.SetAsync(False)
+        load_rust_formatters(self.debugger, command["cwd"])
         self.target = self.debugger.CreateTarget(command["program"])
         if not self.target.IsValid():
             raise RuntimeError("lldb could not load " + command["program"])
@@ -201,29 +268,59 @@ class Session:
             return True
         return False
 
-    def remember_arguments(self, frame):
-        """What the arguments of a module being entered point to."""
-        self.entered = []
+    def remember_entry(self, thread, module):
+        """What a module being entered could change: what its arguments point
+        to, and the variables of the code that called it."""
+        frame = thread.GetFrameAtIndex(0)
+        targets = []
         for value in frame.GetVariables(True, False, False, True):
-            target = value.Dereference() if value.GetType().IsReferenceType() or value.GetType().IsPointerType() else None
+            kind = value.GetType()
+            target = value.Dereference() if kind.IsReferenceType() or kind.IsPointerType() else None
             if target is None or not target.IsValid() or target.GetLoadAddress() == lldb.LLDB_INVALID_ADDRESS:
                 continue
             before = render(target)
             # Named as the value read back when the module is left is.
             before["name"] = value.GetName()
-            self.entered.append((value.GetName(), target.GetLoadAddress(), target.GetType(), before))
+            targets.append((value.GetName(), target.GetLoadAddress(), target.GetType(), before))
+        caller = {}
+        for index, above in enumerate(list(thread)[1:], 1):
+            if self.module_of(above) is not None:
+                caller = named(above.GetVariables(True, True, False, True))
+                break
+        self.entered.append({"module": module, "targets": targets, "caller": caller})
 
-    def changes(self):
-        """What the module left changed: each argument whose target differs now."""
+    def changes(self, left, frame):
+        """What module `left` changed, now that control is back in `frame`:
+        in what its arguments point to, and in the variables here. Each is a
+        value before and after, with the fields that changed listed and
+        flagged in the after."""
+        entry = None
+        while self.entered:
+            candidate = self.entered.pop()
+            if candidate["module"] == left:
+                entry = candidate
+                break
+        if entry is None:
+            return [], [render(value) for value in frame.GetVariables(True, True, False, True)]
         changed = []
-        for name, address, kind, before in self.entered:
+        for name, address, kind, before in entry["targets"]:
             now = self.target.CreateValueFromAddress(name, lldb.SBAddress(address, self.target), kind)
             after = render(now)
-            if json.dumps(after, sort_keys=True) != json.dumps(before, sort_keys=True):
-                changed.append({"name": name, "before": before, "after": after})
-        return changed
+            fields = differences(before, after, name)
+            if fields:
+                changed.append({"name": name, "before": before, "after": after, "fields": fields})
+        here = []
+        # A variable here that an argument pointed to was compared above.
+        compared = {before.get("address") for _, _, _, before in entry["targets"]}
+        for name, after in named(frame.GetVariables(True, True, False, True)).items():
+            before = entry["caller"].get(name)
+            fields = differences(before, after, after["name"])
+            if fields and after.get("address") not in compared:
+                changed.append({"name": after["name"], "before": before, "after": after, "fields": fields})
+            here.append(after)
+        return changed, here
 
-    def report(self, thread, crossing, returned=None, left=None):
+    def report(self, thread, crossing, returned=None, left=None, returning=None):
         """A stop where control crossed into a module (`down`), or back into
         one from `left` (`up`)."""
         frame = thread.GetFrameAtIndex(0)
@@ -234,14 +331,15 @@ class Session:
             "module": stack[0]["module"] if stack else None,
             "from": left if crossing == "up" else self.caller_module(thread),
             "stack": stack,
+            # Going up, the function of the module left that returned.
+            "returning": returning,
         }
         if crossing == "up":
-            event["values"] = [render(value) for value in frame.GetVariables(True, True, False, True)]
-            event["changed"] = self.changes()
+            event["changed"], event["values"] = self.changes(left, frame)
             event["returned"] = returned
         else:
             event["values"] = [render(value) for value in frame.GetVariables(True, False, False, True)]
-            self.remember_arguments(frame)
+            self.remember_entry(thread, event["module"])
         send(event)
 
     def run_to_crossing(self, stop_on, resume=True):
@@ -274,6 +372,7 @@ class Session:
             elif module is not None:
                 break
         self.enable(set(self.breakpoints) - {current})
+        returning = frames[outermost].GetFunctionName()
         error = lldb.SBError()
         thread.StepOutOfFrame(frames[outermost], error)
         while True:
@@ -293,7 +392,7 @@ class Session:
                 # where control enters another one.
                 self.run_to_crossing(set(self.breakpoints) - {current})
                 return
-            self.report(thread, "up", self.returned(thread), left=current)
+            self.report(thread, "up", self.returned(thread), left=current, returning=returning)
             return
 
     def returned(self, thread):

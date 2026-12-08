@@ -2,11 +2,13 @@
 // module call stack, and the views of where control just crossed.
 import { useState } from "react";
 
+import { shortFunction } from "./useDebugger.js";
+
 // A value from the debugger (`render` in `server/debugger/adapter.py`): its
 // fields open below it; one with an address can be shown in memory.
 function Value({ value, onMemory }) {
   const head = (
-    <span className="debug-value-head">
+    <span className={value.changed ? "debug-value-head changed" : "debug-value-head"}>
       <code className="debug-value-name">{value.name || "·"}</code>
       {value.value != null && <code>{value.value}</code>}
       <span className="debug-value-type">{value.type}</span>
@@ -34,9 +36,17 @@ function Values({ values, onMemory, empty }) {
   return <ul className="debug-values">{values.map((value, index) => <Value key={index} value={value} onMemory={onMemory} />)}</ul>;
 }
 
-// Bytes as a hex dump: address, sixteen bytes, and those that print as text.
-function Memory({ memory }) {
+// Bytes as a hex dump: address, sixteen bytes, and those that print as text;
+// headed by the value they are, where it lives, and how to read them.
+function Memory({ memory, value }) {
   if (!memory) return <p className="empty-copy">Choose “memory” on a value to see its bytes.</p>;
+  const header = value && (
+    <p className="debug-memory-head">
+      <code>{value.name || "value"}</code>{value.value != null && <> = <code>{value.value}</code></>}
+      {" "}is {value.size} byte{value.size === 1 ? "" : "s"} of <code>{value.type}</code> at{" "}
+      <code>0x{memory.address.toString(16)}</code>. Bytes run left to right from that address; numbers are stored least significant byte first.
+    </p>
+  );
   const bytes = memory.bytes.match(/../g) ?? [];
   const rows = [];
   for (let offset = 0; offset < bytes.length; offset += 16) {
@@ -47,12 +57,41 @@ function Memory({ memory }) {
     }).join("");
     rows.push(`${(memory.address + offset).toString(16).padStart(12, "0")}  ${row.join(" ").padEnd(47)}  ${text}`);
   }
-  return <pre className="debug-memory">{rows.join("\n") || "No bytes."}</pre>;
+  return <>{header}<pre className="debug-memory">{rows.join("\n") || "No bytes."}</pre></>;
+}
+
+// What a module changed as it went: each field, before and after.
+function Changes({ stop }) {
+  const fields = (stop.changed ?? []).flatMap((change) => change.fields ?? []);
+  if (!fields.length) {
+    return <p className="empty-copy">Nothing the debugger can see changed: what its arguments point to, and the variables here.</p>;
+  }
+  return (
+    <ul className="debug-fields">
+      {fields.map((field, index) => (
+        <li key={index}>
+          <code>{field.path}</code>
+          <span className="debug-before">{field.before ?? "new"}</span>
+          <span aria-hidden="true">→</span>
+          <span className="debug-after">{field.after ?? "?"}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// A stop's changes in a few words, for the status line.
+function changeSummary(stop) {
+  const fields = (stop.changed ?? []).flatMap((change) => change.fields ?? []);
+  if (!fields.length) return "";
+  const [first] = fields;
+  const more = fields.length > 1 ? ` and ${fields.length - 1} more` : "";
+  return ` · changed ${first.path} ${first.before ?? "new"} → ${first.after ?? "?"}${more}`;
 }
 
 // What the latest stop shows: going down, what the module was given; going
 // up, what the module left changed, what it returned, and where control is.
-function Views({ stop, memory, onMemory }) {
+function Views({ stop, memory, memoryOf, onMemory }) {
   const [tab, setTab] = useState("values");
   return (
     <div className="debug-views">
@@ -63,19 +102,16 @@ function Views({ stop, memory, onMemory }) {
           </button>
         ))}
       </div>
-      {tab === "memory" ? <Memory memory={memory} /> : stop.crossing === "up" ? (
+      {tab === "memory" ? <Memory memory={memory} value={memoryOf} /> : stop.crossing === "up" ? (
         <>
-          <h4>Changed by {stop.from}</h4>
-          {stop.changed?.length ? (
-            <ul className="debug-changes">
-              {stop.changed.map((change) => (
-                <li key={change.name}>
-                  <div><span className="debug-label">before</span><Values values={[change.before]} onMemory={onMemory} /></div>
-                  <div><span className="debug-label">after</span><Values values={[change.after]} onMemory={onMemory} /></div>
-                </li>
-              ))}
-            </ul>
-          ) : <p className="empty-copy">Nothing its arguments point to changed.</p>}
+          <h4>What {stop.from} changed</h4>
+          <Changes stop={stop} />
+          {stop.changed?.length > 0 && (
+            <>
+              <h4>Changed values, after</h4>
+              <Values values={stop.changed.map((change) => change.after)} onMemory={onMemory} />
+            </>
+          )}
           <h4>Returned</h4>
           <Values values={stop.returned ? [stop.returned] : []} onMemory={onMemory} empty="Nothing, or nothing lldb can read." />
           <h4>Here</h4>
@@ -98,8 +134,16 @@ function headline(state) {
   if (status === "failed") return `Could not debug ${target ?? ""}: ${message}`;
   if (status === "exited") return `${target ?? "The program"} exited${exit?.code != null ? ` with code ${exit.code}` : ""}`;
   if (status === "stopped" && stop) {
-    if (stop.crossing === "up") return `Back in ${stop.module} from ${stop.from}`;
-    return stop.from ? `Entered ${stop.module} from ${stop.from}` : `Entered ${stop.module}`;
+    const here = stop.stack?.[0];
+    const caller = stop.stack?.[1];
+    const at = here ? `${shortFunction(here.function, here.module)} in ${here.module}` : stop.module;
+    if (stop.crossing === "up") {
+      const returned = stop.returning ? `${shortFunction(stop.returning, stop.from)} in ${stop.from}` : stop.from;
+      return `Back in ${at} from ${returned}${changeSummary(stop)}`;
+    }
+    if (!stop.from) return `Entered ${at}`;
+    const from = caller ? `${shortFunction(caller.function, caller.module)} in ${caller.module}` : stop.from;
+    return `Entered ${at} from ${from}`;
   }
   return "";
 }
@@ -107,10 +151,15 @@ function headline(state) {
 export default function DebugPanel({ debug, onSelectModule }) {
   const { state } = debug;
   const [open, setOpen] = useState(true);
+  // The value the memory view shows the bytes of.
+  const [memoryOf, setMemoryOf] = useState(null);
   if (state.status === "idle") return null;
   const stopped = state.status === "stopped";
   const live = stopped || state.status === "running" || state.status === "building";
-  const onMemory = (value) => debug.readMemory(value.address, Math.min(value.size, 512));
+  const onMemory = (value) => {
+    setMemoryOf(value);
+    debug.readMemory(value.address, Math.min(value.size, 512));
+  };
   return (
     <section className={open ? "debug-panel open" : "debug-panel"} aria-label="Debugger">
       <header className="debug-bar">
@@ -138,7 +187,7 @@ export default function DebugPanel({ debug, onSelectModule }) {
               </li>
             ))}
           </ol>
-          <Views key={state.stop.stack?.[0]?.function + state.stop.crossing} stop={state.stop} memory={state.memory} onMemory={onMemory} />
+          <Views key={state.stop.stack?.[0]?.function + state.stop.crossing} stop={state.stop} memory={state.memory} memoryOf={memoryOf} onMemory={onMemory} />
         </div>
       )}
       {open && state.status === "exited" && state.exit?.output && <pre className="debug-output">{state.exit.output}</pre>}

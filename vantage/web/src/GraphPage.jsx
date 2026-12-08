@@ -6,7 +6,7 @@ import { routes, WORKSPACE } from "./api.js";
 import LanguageIcon from "./LanguageIcon.jsx";
 import DebugPanel from "./DebugPanel.jsx";
 import Properties from "./Properties.jsx";
-import { useDebugger } from "./useDebugger.js";
+import { shortFunction, useDebugger } from "./useDebugger.js";
 import { boxId, boxName, graphElements, shownModule } from "./graph.js";
 
 cytoscape.use(elk);
@@ -204,6 +204,11 @@ function graphStyle() {
       style: { "border-color": color("--error"), "border-width": 3, "border-style": "solid" },
     },
     {
+      // While the debugger is stopped, what is not on the module call stack.
+      selector: ".debug-off",
+      style: { opacity: 0.22 },
+    },
+    {
       selector: "node.debug-from",
       style: { "border-color": color("--accent"), "border-style": "dashed", "border-width": 2 },
     },
@@ -216,7 +221,19 @@ function graphStyle() {
         "background-opacity": 0,
         "border-color": color("--accent"),
         "border-width": 4,
-        label: "",
+        // The function control is in, above the module's node.
+        label: "data(label)",
+        "text-valign": "top",
+        "text-halign": "center",
+        "text-margin-y": -6,
+        "font-family": "IBM Plex Mono, ui-monospace, monospace",
+        "font-size": 12,
+        "font-weight": 700,
+        color: color("--text-strong"),
+        "text-background-color": color("--surface"),
+        "text-background-opacity": 0.95,
+        "text-background-padding": "3px",
+        "text-background-shape": "round-rectangle",
         events: "no",
         "z-compound-depth": "top",
         "z-index": 999,
@@ -428,9 +445,17 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     if (!graph || readyGraph !== graph) return;
     const node = (id) => (id ? graph.getElementById(debugNode(workspace, id) ?? "") : graph.collection());
     graph.batch(() => {
-      graph.nodes().removeClass("breakpoint debug-from");
+      graph.elements().removeClass("breakpoint debug-from debug-off");
       for (const module of breakpoints) node(module).addClass("breakpoint");
-      if (stop) node(stop.from).addClass("debug-from");
+      if (stop) {
+        node(stop.from).addClass("debug-from");
+        // Only the modules control is in, and where it just came from, stay bright.
+        let path = node(stop.from);
+        for (const frame of stop.stack ?? []) path = path.union(node(frame.module));
+        const off = graph.nodes("[item]").not(path);
+        off.addClass("debug-off");
+        off.connectedEdges().addClass("debug-off");
+      }
     });
     // The ring around where control is: it glides from the module it was on
     // to the next, then pulses, so a stop in the same module shows too.
@@ -440,6 +465,8 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       cursor.remove();
       return;
     }
+    const here = stop.stack?.[0];
+    const label = here ? shortFunction(here.function, here.module) : "";
     const box = target.boundingBox({ includeLabels: false, includeOverlays: false });
     const position = { x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 };
     const size = { width: box.w + 14, height: box.h + 14 };
@@ -447,12 +474,13 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       .animate({ style: { "border-width": 9 } }, { duration: CURSOR_PULSE })
       .animate({ style: { "border-width": 4 } }, { duration: CURSOR_PULSE });
     if (cursor.empty()) {
-      cursor = graph.add({ group: "nodes", data: { id: "debug-cursor" }, position });
+      cursor = graph.add({ group: "nodes", data: { id: "debug-cursor", label }, position });
       cursor.style(size);
       pulse();
       return;
     }
     cursor.stop(true, true);
+    cursor.data("label", label);
     cursor.animate({ position, style: size }, { duration: CURSOR_MOVE, easing: "ease-in-out-cubic", complete: pulse });
   }, [workspace, breakpoints, stop, readyGraph]);
 
