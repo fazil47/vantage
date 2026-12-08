@@ -11,11 +11,24 @@ use super::cargo::Package;
 use super::cfg::{self, CfgSet};
 use super::model::{Analysis, ApiItem, Edge, Language, Module, Test, summary};
 
+/// Frees, when dropped, the text of every file proc-macro2 has parsed on this
+/// thread, which it keeps to locate spans (with `span-locations`) until told to
+/// forget them: one analysis's worth, every analysis, which adds up while the
+/// server runs. No span outlives an analysis; what it found keeps line numbers.
+struct ForgetSpans;
+
+impl Drop for ForgetSpans {
+    fn drop(&mut self) {
+        proc_macro2::extra::invalidate_current_thread_spans();
+    }
+}
+
 pub(super) fn analyze(
     packages: &[Package],
     cfg: &CfgSet,
     documents: &HashMap<PathBuf, String>,
 ) -> Result<Analysis> {
+    let _forget = ForgetSpans;
     let aliases = packages
         .iter()
         .flat_map(|package| {
