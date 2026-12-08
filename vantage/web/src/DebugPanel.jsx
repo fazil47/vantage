@@ -12,6 +12,7 @@ function Value({ value, onMemory }) {
     <span className={value.changed ? "debug-value-head changed" : "debug-value-head"}>
       <code className="debug-value-name">{value.name || "·"}</code>
       {value.value != null && <code>{value.value}</code>}
+      {value.unread && <span className="debug-value-type">not read: reading this stop took too long</span>}
       <span className="debug-value-type">{value.type}</span>
       {value.address != null && value.size > 0 && (
         <button type="button" className="debug-link" onClick={(event) => { event.preventDefault(); onMemory(value); }}>memory</button>

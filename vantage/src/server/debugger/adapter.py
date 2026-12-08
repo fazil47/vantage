@@ -24,12 +24,13 @@ Events: started, stopped, memory, exited, error.
 """
 
 import base64
+import faulthandler
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
+import time
 
 import lldb
 
@@ -38,9 +39,14 @@ MAX_DEPTH = 3
 # How many parts of one value are read: reading goes through lldb and Rust's
 # formatters, and a large struct read in full (a renderer's state) took
 # minutes, the program paused all the while.
-MAX_PARTS = 200
+MAX_PARTS = 80
 # How many variables of a frame are read.
-MAX_VARIABLES = 24
+MAX_VARIABLES = 16
+# How long reading values may take at one stop, while the program waits: a
+# formatter can walk a whole collection to show a part of it, so a cap on
+# parts alone did not bound it. Values past it are named, not read.
+READ_SECONDS = 1.5
+deadline = [float("inf")]
 MAX_MEMORY = 4096
 
 
@@ -80,6 +86,8 @@ def render(value, depth=0, budget=None):
     if budget is None:
         budget = [MAX_PARTS]
     budget[0] -= 1
+    if time.monotonic() > deadline[0]:
+        return {"name": value.GetName() or "", "type": value.GetTypeName() or "", "value": None, "unread": True}
     text = value.GetSummary() or value.GetValue()
     entry = {
         "name": value.GetName() or "",
@@ -132,18 +140,38 @@ def load_rust_formatters(debugger, folder):
         interpreter.HandleCommand(f"command script import {json.dumps(lookup)}", result)
     if os.path.exists(commands):
         interpreter.HandleCommand(f"command source -s 1 {json.dumps(commands)}", result)
+    bound_struct_summaries()
 
 
-def named(values):
-    """Rendered values by name; a name used twice (a shadowed variable) gets
-    its position too, so neither hides the other."""
-    found = {}
-    for index in range(min(values.GetSize(), MAX_VARIABLES)):
-        value = values.GetValueAtIndex(index)
-        entry = render(value)
-        key = entry["name"] if entry["name"] not in found else f"{entry['name']}#{index}"
-        found[key] = entry
-    return found
+def bound_struct_summaries():
+    """Makes the struct and tuple summaries of Rust's formatters shallow:
+    they summarise every field, recursively, so one summary of a large struct
+    (a renderer's state) never finished. Now two levels deep at most, six
+    fields each, a field's own value preferred to its summary."""
+    providers = sys.modules.get("lldb_providers")
+    if providers is None or not hasattr(providers, "aggregate_field_summary"):
+        return
+    depth = [0]
+    shown = 6
+
+    def aggregate_field_summary(valobj, _dict):
+        if depth[0] >= 2:
+            return
+        depth[0] += 1
+        try:
+            count = valobj.GetNumChildren(shown + 1)
+            for index in range(min(count, shown)):
+                child = valobj.GetChildAtIndex(index)
+                summary = child.value
+                if summary is None:
+                    summary = child.summary
+                yield "…" if summary is None else summary
+            if count > shown:
+                yield "…"
+        finally:
+            depth[0] -= 1
+
+    providers.aggregate_field_summary = aggregate_field_summary
 
 
 def differences(before, after, path):
@@ -153,6 +181,9 @@ def differences(before, after, path):
     found = []
 
     def walk(old, new, path):
+        # Not read on one side, for lack of time: nothing to compare.
+        if new.get("unread") or (old or {}).get("unread"):
+            return False
         old_children = {child["name"]: child for child in (old or {}).get("children", [])}
         new_children = new.get("children", [])
         changed = False
@@ -184,14 +215,23 @@ class Gpu:
     def __init__(self, session):
         self.session = session
         self.read = 0
+        self.addresses = {}
         # Every texture and buffer seen, by id: as made, with its label.
         self.resources = {}
 
     def address(self, name):
+        """Where the recorder's variable `name` is, looked up in its own small
+        library only, and once."""
+        if name in self.addresses:
+            return self.addresses[name]
         target = self.session.target
-        for context in target.FindSymbols(name):
-            address = context.GetSymbol().GetStartAddress().GetLoadAddress(target)
+        for module in target.module_iter():
+            if module.GetFileSpec().GetFilename() != "libvantage_metal.dylib":
+                continue
+            symbol = module.FindSymbol(name)
+            address = symbol.GetStartAddress().GetLoadAddress(target) if symbol.IsValid() else lldb.LLDB_INVALID_ADDRESS
             if address != lldb.LLDB_INVALID_ADDRESS:
+                self.addresses[name] = address
                 return address
         return None
 
@@ -233,6 +273,8 @@ class Gpu:
             "calls": calls[:MAX_GPU_CALLS],
             "more": max(0, len(calls) - MAX_GPU_CALLS),
             "resources": {id: self.resources[id] for id in named if id in self.resources},
+            # Every texture made so far, to look at whatever the step wrote.
+            "textures": [resource for resource in self.resources.values() if resource.get("kind") == "texture"],
         }
 
     def learn(self, call):
@@ -328,13 +370,9 @@ class Session:
         # (`app::run`), its types' impls (`<app::World as Debug>::fmt`), and
         # its traits' impls (`<Vec<T> as app::Store>::put`). Asking for every
         # function takes minutes on a binary with large dependencies.
-        crates = sorted({region["module"].split("::")[0] for region in self.regions.regions})
-        names = "|".join(re.escape(name) for name in crates)
-        pattern = rf"^<?({names})::| as ({names})::"
         seen = set()
-        for context in self.target.FindGlobalFunctions(pattern, 0, lldb.eMatchTypeRegex):
-            function = context.GetFunction()
-            if not function.IsValid() or function.GetName() in self.skip:
+        for function in self.workspace_functions():
+            if function.GetName() in self.skip:
                 continue
             start = function.GetStartAddress()
             entry = start.GetLineEntry()
@@ -351,6 +389,25 @@ class Session:
             )
             breakpoint = self.target.BreakpointCreateBySBAddress(address)
             self.breakpoints.setdefault(module, []).append(breakpoint)
+
+    def workspace_functions(self):
+        """The functions in the compile units of the workspace's own code,
+        found through their line tables. Searching the whole binary by name
+        instead demangles every symbol in it, all of its dependencies', and
+        took minutes on a program using wgpu."""
+        files = [os.path.realpath(region["file"]) for region in self.regions.regions]
+        root = os.path.commonpath(files) if files else "/"
+        found = {}
+        for module in self.target.module_iter():
+            for unit in module.compile_unit_iter():
+                path = unit.GetFileSpec().fullpath or ""
+                if not os.path.realpath(path).startswith(root):
+                    continue
+                for index in range(unit.GetNumLineEntries()):
+                    function = unit.GetLineEntryAtIndex(index).GetStartAddress().GetFunction()
+                    if function.IsValid():
+                        found.setdefault(function.GetStartAddress().GetFileAddress(), function)
+        return list(found.values())
 
     def generated(self, path, line):
         """Whether the code at `line` of `path` is the compiler's, written by an
@@ -433,18 +490,15 @@ class Session:
             # Named as the value read back when the module is left is.
             before["name"] = value.GetName()
             targets.append((value.GetName(), target.GetLoadAddress(), target.GetType(), before))
-        caller = {}
-        for index, above in enumerate(list(thread)[1:], 1):
-            if self.module_of(above) is not None:
-                caller = named(above.GetVariables(True, True, False, True))
-                break
-        self.entered.append({"module": module, "targets": targets, "caller": caller})
+        self.entered.append({"module": module, "targets": targets})
 
     def changes(self, left, frame):
-        """What module `left` changed, now that control is back in `frame`:
-        in what its arguments point to, and in the variables here. Each is a
-        value before and after, with the fields that changed listed and
-        flagged in the after."""
+        """What module `left` changed, now that control is back in `frame`: in
+        what its arguments point to, each before and after, with the fields
+        that changed listed and flagged in the after; and the variables here.
+        (A value it returned is stored in a variable here only after the
+        stop, so comparing them showed little, and reading them all at every
+        entry cost seconds in a large program.)"""
         entry = None
         while self.entered:
             candidate = self.entered.pop()
@@ -460,20 +514,13 @@ class Session:
             fields = differences(before, after, name)
             if fields:
                 changed.append({"name": name, "before": before, "after": after, "fields": fields})
-        here = []
-        # A variable here that an argument pointed to was compared above.
-        compared = {before.get("address") for _, _, _, before in entry["targets"]}
-        for name, after in named(frame.GetVariables(True, True, False, True)).items():
-            before = entry["caller"].get(name)
-            fields = differences(before, after, after["name"])
-            if fields and after.get("address") not in compared:
-                changed.append({"name": after["name"], "before": before, "after": after, "fields": fields})
-            here.append(after)
-        return changed, here
+        return changed, variables(frame, locals=True)
 
     def report(self, thread, crossing, returned=None, left=None, returning=None):
         """A stop where control crossed into a module (`down`), or back into
         one from `left` (`up`)."""
+        started = time.monotonic()
+        deadline[0] = started + READ_SECONDS
         frame = thread.GetFrameAtIndex(0)
         stack = self.stack(thread)
         event = {
@@ -493,6 +540,9 @@ class Session:
         else:
             event["values"] = variables(frame)
             self.remember_entry(thread, event["module"])
+        # How long reading the stop took, while the program waited.
+        event["took"] = round(time.monotonic() - started, 3)
+        deadline[0] = float("inf")
         send(event)
 
     def run_to_crossing(self, stop_on, resume=True):
@@ -580,6 +630,9 @@ def main():
         sys.exit(0)
 
     signal.signal(signal.SIGTERM, end)
+    # `kill -USR1` writes where the adapter is to stacks.txt beside it, to
+    # find what a slow stop is doing.
+    faulthandler.register(signal.SIGUSR1, file=open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacks.txt"), "w"), all_threads=False)
     for line in sys.stdin:
         try:
             command = json.loads(line)

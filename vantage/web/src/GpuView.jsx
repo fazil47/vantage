@@ -154,6 +154,21 @@ export default function GpuView({ gpu, textures, onShow }) {
           })}
         </ul>
       ) : <p className="empty-copy">This step wrote no GPU resource.</p>}
+      <h4>All textures so far</h4>
+      {gpu.textures?.length ? (
+        <ul className="gpu-written">
+          {gpu.textures.map((texture) => (
+            <li key={texture.id}>
+              <span className="gpu-name">{texture.label || `texture ${texture.id}`}</span>
+              <span className="debug-value-type">{texture.width}×{texture.height} {formatName(texture.format)}</span>
+              {texture.framebufferOnly
+                ? <span className="debug-value-type">only drawn to, cannot be read</span>
+                : <button type="button" className="debug-link" onClick={() => onShow(texture.id)}>{textures[texture.id] ? "show again" : "show"}</button>}
+              {textures[texture.id] && !changed.includes(texture.id) && <TextureImage texture={textures[texture.id]} />}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="empty-copy">No texture made yet.</p>}
       <h4>Metal calls</h4>
       {lines.length ? <pre className="gpu-calls">{lines.join("\n")}{gpu.more ? `\n… and ${gpu.more} more` : ""}</pre> : <p className="empty-copy">None.</p>}
     </div>
