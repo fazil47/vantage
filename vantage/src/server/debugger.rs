@@ -87,7 +87,7 @@ impl Debugger {
     fn publish(&self, event: Value) {
         let shown = matches!(
             event["event"].as_str(),
-            Some("building" | "started" | "stopped" | "running" | "exited" | "failed")
+            Some("idle" | "building" | "started" | "stopped" | "running" | "exited" | "failed")
         );
         if shown {
             *self.latest.lock().expect("debugger state") = event.clone();
@@ -251,9 +251,11 @@ impl Debugger {
         send(session, message).await
     }
 
-    /// Ends the program, if one is running.
+    /// Ends the program, if one is running; with none, closes what the
+    /// last run left shown.
     pub(super) async fn stop(&self) {
         let Some(mut session) = self.session.lock().await.take() else {
+            self.publish(json!({ "event": "idle" }));
             return;
         };
         let _ = send(&mut session, json!({ "cmd": "stop" })).await;

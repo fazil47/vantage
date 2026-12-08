@@ -201,14 +201,22 @@ function WorkspaceProperties({ folder, notes }) {
   );
 }
 
-// A crate or package as a whole: its modules' files and its own notes.
-function GroupProperties({ name, workspace, notes }) {
+// A crate or package as a whole: its modules' files and its own notes, and
+// for a Rust program, a way to debug it.
+function GroupProperties({ name, workspace, notes, debug }) {
   const members = workspace.modules.filter((module) => module.crate_name === name);
+  const root = members.find((module) => module.id === name);
+  const program = root?.language === "rust" && root.path?.endsWith("main.rs");
   return (
     <>
       <header className="properties-heading">
         <div className="eyebrow">{members[0]?.language === "rust" ? "Crate" : "Package"}</div>
         <h2>{name}</h2>
+        {program && (
+          <div className="debug-actions">
+            <button type="button" className="primary" onClick={() => debug.debugProgram(name)}>Debug program</button>
+          </div>
+        )}
       </header>
       <Files modules={members} />
       <Notes subject={name} notes={notes} />
@@ -242,8 +250,9 @@ function Interface({ module }) {
   );
 }
 
-// A module's tests, property tests and those replaying a Quint model marked.
-function Tests({ module }) {
+// A module's tests, property tests and those replaying a Quint model marked;
+// a Rust test can be debugged.
+function Tests({ module, debug }) {
   return (
     <Section title="Tests">
       {module.tests.length > 0 ? (
@@ -256,6 +265,9 @@ function Tests({ module }) {
                 {test.model && <span className="tag" title={`Replays ${test.model}`}>Quint model</span>}
               </CodeLink>
               {test.summary && <span>{test.summary}</span>}
+              {module.language === "rust" && (
+                <button type="button" className="debug-link" onClick={() => debug.debugTest(module.id, test.name)}>Debug</button>
+              )}
             </li>
           ))}
         </ul>
@@ -266,13 +278,22 @@ function Tests({ module }) {
 
 // A module: its documentation, interface and tests, its and its submodules'
 // files, and its notes.
-function ModuleProperties({ module, workspace, notes }) {
+function ModuleProperties({ module, workspace, notes, debug }) {
+  const breaks = debug.state.breakpoints.has(module.id);
   const members = workspace.modules.filter((other) => other.id === module.id || other.id.startsWith(`${module.id}::`));
   return (
     <>
       <header className="properties-heading">
         <div className="eyebrow">{module.path ? "Module" : "Inline module"}</div>
         <h2>{module.id}</h2>
+        {module.language === "rust" && (
+          <div className="debug-actions">
+            <button type="button" className={breaks ? "toggle active" : "toggle"} aria-pressed={breaks} onClick={() => debug.toggleBreakpoint(module.id)}
+              title="Stop the debugger whenever control enters this module from another">
+              {breaks ? "● Breaks on entry" : "Break on entry"}
+            </button>
+          </div>
+        )}
       </header>
       <Section title="Documentation">
         {module.docs
@@ -280,7 +301,7 @@ function ModuleProperties({ module, workspace, notes }) {
           : <p className="empty-copy">No module documentation.</p>}
       </Section>
       <Interface module={module} />
-      <Tests module={module} />
+      <Tests module={module} debug={debug} />
       <Files modules={members} />
       <Notes subject={module.id} notes={notes} />
     </>
@@ -290,7 +311,7 @@ function ModuleProperties({ module, workspace, notes }) {
 // The sidebar showing what is focused: the workspace as a whole (`whole`, named
 // by its `folder`), a module of the workspace (`moduleId`), or a crate or
 // package (`group`, by name).
-export default function Properties({ whole, folder, moduleId, group, workspace, notes, onClose }) {
+export default function Properties({ whole, folder, moduleId, group, workspace, notes, debug, onClose }) {
   const module = workspace.modules.find((candidate) => candidate.id === moduleId);
   if (!whole && !module && !group) return null;
   return (
@@ -299,8 +320,8 @@ export default function Properties({ whole, folder, moduleId, group, workspace, 
       {whole
         ? <WorkspaceProperties folder={folder} notes={notes} />
         : group
-          ? <GroupProperties key={group} name={group} workspace={workspace} notes={notes} />
-          : <ModuleProperties key={module.id} module={module} workspace={workspace} notes={notes} />}
+          ? <GroupProperties key={group} name={group} workspace={workspace} notes={notes} debug={debug} />
+          : <ModuleProperties key={module.id} module={module} workspace={workspace} notes={notes} debug={debug} />}
     </aside>
   );
 }

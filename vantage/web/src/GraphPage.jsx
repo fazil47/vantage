@@ -4,7 +4,9 @@ import elk from "cytoscape-elk";
 
 import { routes, WORKSPACE } from "./api.js";
 import LanguageIcon from "./LanguageIcon.jsx";
+import DebugPanel from "./DebugPanel.jsx";
 import Properties from "./Properties.jsx";
+import { useDebugger } from "./useDebugger.js";
 import { boxId, boxName, graphElements, shownModule } from "./graph.js";
 
 cytoscape.use(elk);
@@ -195,7 +197,34 @@ function graphStyle() {
         "border-style": "solid",
       },
     },
+    // The debugger: modules it stops on entering, where control is, and where
+    // it just came from.
+    {
+      selector: "node.breakpoint",
+      style: { "border-color": color("--error"), "border-width": 3, "border-style": "solid" },
+    },
+    {
+      selector: "node.debug-from",
+      style: { "background-color": color("--git-modified-bg"), "border-style": "dashed" },
+    },
+    {
+      selector: "node.debug-current",
+      style: { "background-color": color("--accent"), color: color("--on-accent"), "border-color": color("--accent"), "border-width": 3 },
+    },
   ];
+}
+
+// The node showing module `id` in the graph: its own, the one it is folded
+// into, or for code that is no module of the graph (`tests` inside a module),
+// the nearest module around it.
+function debugNode(workspace, id) {
+  const ids = new Set(workspace.modules.map((module) => module.id));
+  let current = id;
+  while (current && !ids.has(current)) {
+    const at = current.lastIndexOf("::");
+    current = at < 0 ? null : current.slice(0, at);
+  }
+  return current ? shownModule(workspace, current) : null;
 }
 
 // The module graph. Clicking a node focuses it: everything but it and what it
@@ -231,6 +260,8 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   // A folded module has no node of its own, so the node showing it is
   // highlighted; the sidebar still shows the folded module.
   const focused = focus && (group ? boxId(group) : shownModule(workspace, focus));
+  const debug = useDebugger();
+  const { breakpoints, stop } = debug.state;
 
   // Focus changes are browser history entries, so back steps out of them.
   const focusOn = useCallback((id) => {
@@ -375,6 +406,21 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     };
   }, [elements, focusOn]);
 
+  // The debugger's marks on the graph.
+  useEffect(() => {
+    const graph = graphRef.current;
+    if (!graph || readyGraph !== graph) return;
+    const node = (id) => (id ? graph.getElementById(debugNode(workspace, id) ?? "") : graph.collection());
+    graph.batch(() => {
+      graph.nodes().removeClass("breakpoint debug-current debug-from");
+      for (const module of breakpoints) node(module).addClass("breakpoint");
+      if (stop) {
+        node(stop.from).addClass("debug-from");
+        node(stop.module).addClass("debug-current");
+      }
+    });
+  }, [workspace, breakpoints, stop, readyGraph]);
+
   // Before paint, so a page opened already focused never shows the full graph.
   useLayoutEffect(() => {
     const graph = graphRef.current;
@@ -465,10 +511,12 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             group={group}
             workspace={workspace}
             notes={notes}
+            debug={debug}
             onClose={() => focusOn(null)}
           />
         )}
       </div>
+      <DebugPanel debug={debug} onSelectModule={(id) => focusOn(debugNode(workspace, id) ?? id)} />
     </main>
   );
 }

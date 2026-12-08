@@ -1,0 +1,82 @@
+// The debugger as the page sees it: the server's debugger events (see
+// `server/debugger.rs`) folded into one state, and the requests that drive it.
+import { useCallback, useEffect, useReducer } from "react";
+
+import { api, apiUrl } from "./api.js";
+
+export const initialDebugState = {
+  // idle, building, running, stopped, exited or failed.
+  status: "idle",
+  // What runs: a test's name as the harness knows it, or a crate.
+  target: null,
+  // The latest stop: where control crossed and what it carried.
+  stop: null,
+  breakpoints: new Set(),
+  memory: null,
+  // An exited program's code and the end of its output, or why a run failed.
+  exit: null,
+  message: null,
+};
+
+// The state after `event`, one of the server's debugger events.
+export function debugReducer(state, event) {
+  switch (event.event) {
+    case "breakpoints":
+      return { ...state, breakpoints: new Set(event.modules) };
+    case "idle":
+      return { ...state, status: "idle" };
+    case "building":
+      return { ...state, status: "building", target: event.target, stop: null, memory: null, exit: null, message: null };
+    case "started":
+    case "running":
+      return { ...state, status: "running", target: event.target ?? state.target, message: null };
+    case "stopped":
+      return { ...state, status: "stopped", stop: event, memory: null };
+    case "memory":
+      return { ...state, memory: event };
+    case "exited":
+      return { ...state, status: "exited", stop: null, exit: { code: event.code, output: event.output ?? "" } };
+    case "failed":
+      return { ...state, status: "failed", stop: null, message: event.message || "the debugger stopped" };
+    case "error":
+      return { ...state, message: event.message };
+    default:
+      return state;
+  }
+}
+
+export function useDebugger() {
+  const [state, dispatch] = useReducer(debugReducer, initialDebugState);
+
+  useEffect(() => {
+    const events = new EventSource(apiUrl("/api/debug/events"));
+    events.onmessage = (message) => {
+      try {
+        dispatch(JSON.parse(message.data));
+      } catch {
+        // Not an event, such as a keep-alive.
+      }
+    };
+    return () => events.close();
+  }, []);
+
+  const post = useCallback((path, body) => api(path, { method: "POST", body: JSON.stringify(body) })
+    .catch((error) => dispatch({ event: "error", message: error.message })), []);
+
+  return {
+    state,
+    debugTest: useCallback((module, test) => post("/api/debug/start", { module, test }), [post]),
+    debugProgram: useCallback((program) => post("/api/debug/start", { program }), [post]),
+    step: useCallback(() => post("/api/debug/command", { cmd: "step" }), [post]),
+    resume: useCallback(() => post("/api/debug/command", { cmd: "continue" }), [post]),
+    stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),
+    readMemory: useCallback((address, size) => post("/api/debug/command", { cmd: "memory", address, size }), [post]),
+    toggleBreakpoint: useCallback((module) => {
+      const modules = new Set(state.breakpoints);
+      if (modules.has(module)) modules.delete(module);
+      else modules.add(module);
+      api("/api/debug/breakpoints", { method: "PUT", body: JSON.stringify({ modules: [...modules] }) })
+        .catch((error) => dispatch({ event: "error", message: error.message }));
+    }, [state.breakpoints]),
+  };
+}

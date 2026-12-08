@@ -275,3 +275,34 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
   .save-status { display: none; }
 }
 .button-row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* The debugger (DebugPanel.jsx) */
+.debug-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
+.debug-link { justify-self: start; padding: 0.1rem 0.5rem; font-size: 0.78rem; }
+.debug-panel { flex: none; max-height: 45vh; display: flex; flex-direction: column; border-top: 1px solid var(--border-strong); background: var(--surface); }
+.debug-bar { display: flex; align-items: center; gap: 0.75rem; padding: 0.45rem 0.8rem; min-width: 0; }
+.debug-toggle { padding: 0.1rem 0.45rem; }
+.debug-status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "IBM Plex Mono", monospace; font-size: 0.85rem; }
+.debug-status.failed { color: var(--error); }
+.debug-controls { display: flex; gap: 0.4rem; }
+.debug-body { display: grid; grid-template-columns: minmax(14rem, 22rem) minmax(0, 1fr); min-height: 0; overflow: hidden; border-top: 1px solid var(--border); }
+.debug-stack { margin: 0; padding: 0.4rem; list-style: none; overflow: auto; border-right: 1px solid var(--border); }
+.debug-stack button { display: grid; gap: 0.1rem; width: 100%; padding: 0.35rem 0.5rem; text-align: left; border: 0; border-radius: 6px; background: transparent; font-size: 0.8rem; }
+.debug-stack li.current button { background: var(--selected); }
+.debug-stack span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-family: "IBM Plex Mono", monospace; font-size: 0.75rem; }
+.debug-views { min-width: 0; overflow: auto; padding: 0.4rem 0.8rem 0.8rem; }
+.debug-views h4 { margin: 0.7rem 0 0.3rem; color: var(--text-muted); font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; }
+.debug-tabs { display: flex; gap: 0.3rem; }
+.debug-tabs button { padding: 0.15rem 0.6rem; font-size: 0.8rem; }
+.debug-tabs button.active { background: var(--selected); }
+.debug-values { margin: 0; padding-left: 1rem; list-style: none; font-size: 0.8rem; }
+.debug-views > .debug-values { padding-left: 0; }
+.debug-value summary { cursor: pointer; }
+.debug-value-head { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.debug-value-name { color: var(--link); }
+.debug-value-type { color: var(--text-faint); font-size: 0.72rem; }
+.debug-changes { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.debug-changes li { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.8rem; }
+.debug-label { color: var(--text-faint); font-size: 0.7rem; text-transform: uppercase; }
+.debug-memory, .debug-output { margin: 0; padding: 0.6rem 0.8rem; overflow: auto; font-family: "IBM Plex Mono", monospace; font-size: 0.78rem; white-space: pre; }
+.debug-output { max-height: 30vh; border-top: 1px solid var(--border); }
