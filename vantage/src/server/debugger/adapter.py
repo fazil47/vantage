@@ -288,9 +288,10 @@ class Session:
                 self.process.Continue()
                 continue
             if module is None:
-                # Returned into code outside the workspace, such as the test
-                # harness: on to the next crossing anywhere.
-                self.run_to_crossing(set(self.breakpoints))
+                # Returned into code outside the workspace, such as `main` or
+                # an event loop, which may call into this module again: on to
+                # where control enters another one.
+                self.run_to_crossing(set(self.breakpoints) - {current})
                 return
             self.report(thread, "up", self.returned(thread), left=current)
             return
