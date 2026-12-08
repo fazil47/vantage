@@ -65,7 +65,7 @@ export default function App() {
   }, [loadWorkspace]);
 
   if (!token) {
-    return <main className="centered-state"><h1>Missing session token</h1><p>Open this page from the Vantage code action.</p></main>;
+    return <main className="centered-state"><h1>Missing session token</h1><p>Open this page from the link the server printed, or from your editor's code action.</p></main>;
   }
   if (!workspace && error) {
     return <main className="centered-state"><h1>Unable to load workspace</h1><p>{error}</p><button type="button" onClick={loadWorkspace}>Try again</button></main>;

@@ -279,6 +279,16 @@ impl AppState {
         revision
     }
 
+    /// The workspace's folder name, which names the pages, as editors name a
+    /// project's window.
+    fn folder(&self) -> String {
+        self.root
+            .file_name()
+            .unwrap_or(self.root.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    }
+
     fn authorize(&self, supplied: &str) -> ApiResult<()> {
         if supplied == self.token {
             Ok(())
@@ -393,12 +403,7 @@ async fn get_workspace(
     let notes = state
         .notes
         .notes(note_subjects(&workspace).into_iter().map(str::to_owned));
-    let folder = state
-        .root
-        .file_name()
-        .unwrap_or(state.root.as_os_str())
-        .to_string_lossy()
-        .into_owned();
+    let folder = state.folder();
     Ok(Json(WorkspaceResponse {
         revision,
         folder,
@@ -928,21 +933,28 @@ fn ensure_safe_existing_file(root: &Path, path: &Path) -> ApiResult<()> {
     Ok(())
 }
 
-async fn web_asset(State(_state): State<Arc<AppState>>, uri: OriginalUri) -> Response {
+async fn web_asset(State(state): State<Arc<AppState>>, uri: OriginalUri) -> Response {
     let requested = uri.path().trim_start_matches('/');
     let name = if requested.is_empty() {
         "index.html"
     } else {
         requested
     };
+    let name = if name.starts_with("assets/") || WebAssets::get(name).is_some() {
+        name
+    } else {
+        // Every other path is a page of the app.
+        "index.html"
+    };
+    if name == "index.html" {
+        let Some(index) = WebAssets::get(name) else {
+            return fallback_html(&state.folder()).into_response();
+        };
+        let page = titled(&String::from_utf8_lossy(&index.data), &state.folder());
+        return asset_response(name, page.as_bytes());
+    }
     if let Some(asset) = WebAssets::get(name) {
         return asset_response(name, asset.data.as_ref());
-    }
-    if !name.starts_with("assets/") {
-        if let Some(index) = WebAssets::get("index.html") {
-            return asset_response("index.html", index.data.as_ref());
-        }
-        return fallback_html().into_response();
     }
     (StatusCode::NOT_FOUND, "asset not found").into_response()
 }
@@ -999,11 +1011,33 @@ fn asset_response(name: &str, bytes: &[u8]) -> Response {
     response
 }
 
-fn fallback_html() -> Html<&'static str> {
-    Html(
-        r#"<!doctype html><html><head><meta charset="utf-8"><title>vantage</title></head>
-<body><main><h1>vantage</h1><p>Build the web application to use the documentation workspace.</p></main></body></html>"#,
-    )
+/// `page` titled after the workspace's folder, as editors title a project's
+/// window, so the tab says what is open.
+fn titled(page: &str, folder: &str) -> String {
+    match (page.find("<title>"), page.find("</title>")) {
+        (Some(start), Some(end)) if start < end => format!(
+            "{}<title>{}</title>{}",
+            &page[..start],
+            escape_html(folder),
+            &page[end + "</title>".len()..]
+        ),
+        _ => page.to_owned(),
+    }
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn fallback_html(folder: &str) -> Html<String> {
+    let folder = escape_html(folder);
+    Html(format!(
+        r#"<!doctype html><html><head><meta charset="utf-8"><title>{folder}</title></head>
+<body><main><h1>{folder}</h1><p>The web application is not built into this binary.</p></main></body></html>"#
+    ))
 }
 
 fn security_headers(headers: &mut HeaderMap) {
@@ -1786,6 +1820,16 @@ mod tests {
             .unwrap();
         let (left, right) = tokio::join!(server.open_url(), server.open_url());
         assert_eq!(left.unwrap(), right.unwrap());
+    }
+
+    #[test]
+    fn titles_pages_after_the_workspace_folder() {
+        let page = "<html><head><title></title></head><body></body></html>";
+        assert_eq!(
+            titled(page, "my<app>"),
+            "<html><head><title>my&lt;app&gt;</title></head><body></body></html>"
+        );
+        assert_eq!(titled("<p>no title</p>", "app"), "<p>no title</p>");
     }
 
     #[test]
