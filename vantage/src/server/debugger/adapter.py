@@ -35,6 +35,12 @@ import lldb
 
 MAX_CHILDREN = 32
 MAX_DEPTH = 3
+# How many parts of one value are read: reading goes through lldb and Rust's
+# formatters, and a large struct read in full (a renderer's state) took
+# minutes, the program paused all the while.
+MAX_PARTS = 200
+# How many variables of a frame are read.
+MAX_VARIABLES = 24
 MAX_MEMORY = 4096
 
 
@@ -68,8 +74,12 @@ class Regions:
         return best[1] if best else None
 
 
-def render(value, depth=0):
-    """A value as the views show it: its name, type, text, and fields."""
+def render(value, depth=0, budget=None):
+    """A value as the views show it: its name, type, text, and fields, at
+    most `MAX_PARTS` of them in all, the rest counted as `more`."""
+    if budget is None:
+        budget = [MAX_PARTS]
+    budget[0] -= 1
     text = value.GetSummary() or value.GetValue()
     entry = {
         "name": value.GetName() or "",
@@ -78,15 +88,24 @@ def render(value, depth=0):
         "address": value.GetLoadAddress() if value.GetLoadAddress() != lldb.LLDB_INVALID_ADDRESS else None,
         "size": value.GetByteSize(),
     }
-    count = value.GetNumChildren()
-    if count and depth < MAX_DEPTH:
-        entry["children"] = [
-            render(value.GetChildAtIndex(index), depth + 1)
-            for index in range(min(count, MAX_CHILDREN))
-        ]
-        if count > MAX_CHILDREN:
-            entry["more"] = count - MAX_CHILDREN
+    # Counting stops past what is shown: counting a large map is slow too.
+    count = value.GetNumChildren(MAX_CHILDREN + 1)
+    if count and depth < MAX_DEPTH and budget[0] > 0:
+        children = []
+        for index in range(min(count, MAX_CHILDREN)):
+            if budget[0] <= 0:
+                break
+            children.append(render(value.GetChildAtIndex(index), depth + 1, budget))
+        entry["children"] = children
+        if count > len(children):
+            entry["more"] = count - len(children) if count <= MAX_CHILDREN else "some"
     return entry
+
+
+def variables(frame, arguments=True, locals=False):
+    """A frame's variables, rendered; at most `MAX_VARIABLES` of them."""
+    values = frame.GetVariables(arguments, locals, False, True)
+    return [render(values.GetValueAtIndex(index)) for index in range(min(values.GetSize(), MAX_VARIABLES))]
 
 
 MAX_FIELDS = 40
@@ -119,7 +138,8 @@ def named(values):
     """Rendered values by name; a name used twice (a shadowed variable) gets
     its position too, so neither hides the other."""
     found = {}
-    for index, value in enumerate(values):
+    for index in range(min(values.GetSize(), MAX_VARIABLES)):
+        value = values.GetValueAtIndex(index)
         entry = render(value)
         key = entry["name"] if entry["name"] not in found else f"{entry['name']}#{index}"
         found[key] = entry
@@ -432,7 +452,7 @@ class Session:
                 entry = candidate
                 break
         if entry is None:
-            return [], [render(value) for value in frame.GetVariables(True, True, False, True)]
+            return [], variables(frame, locals=True)
         changed = []
         for name, address, kind, before in entry["targets"]:
             now = self.target.CreateValueFromAddress(name, lldb.SBAddress(address, self.target), kind)
@@ -471,7 +491,7 @@ class Session:
             event["changed"], event["values"] = self.changes(left, frame)
             event["returned"] = returned
         else:
-            event["values"] = [render(value) for value in frame.GetVariables(True, False, False, True)]
+            event["values"] = variables(frame)
             self.remember_entry(thread, event["module"])
         send(event)
 

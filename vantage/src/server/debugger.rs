@@ -52,9 +52,12 @@ pub(super) struct Debugger {
     latest: StdMutex<Value>,
     /// The modules to stop on entering, kept between runs.
     breakpoints: StdMutex<BTreeSet<String>>,
+    runs: std::sync::atomic::AtomicU64,
 }
 
 struct Session {
+    /// Which run this is, to tell a stopped run's end from a crash.
+    run: u64,
     child: Child,
     stdin: ChildStdin,
     _folder: tempfile::TempDir,
@@ -69,6 +72,7 @@ impl Debugger {
             events,
             latest: StdMutex::new(json!({ "event": "idle" })),
             breakpoints: StdMutex::new(BTreeSet::new()),
+            runs: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -165,7 +169,9 @@ impl Debugger {
         let stdin = child.stdin.take().context("adapter input")?;
         let stdout = child.stdout.take().context("adapter output")?;
         let stderr = child.stderr.take().context("adapter errors")?;
+        let run = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let mut session = Session {
+            run,
             child,
             stdin,
             _folder: folder,
@@ -221,11 +227,16 @@ impl Debugger {
             }
             let errors = errors.await.unwrap_or_default();
             if let Some(debugger) = debugger.upgrade() {
+                let mut current = debugger.session.lock().await;
+                // Stopped on purpose, the run is no longer the current one.
+                if current.as_ref().is_none_or(|session| session.run != run) {
+                    return;
+                }
                 // The adapter ended without saying the program had.
                 debugger.publish(
                     json!({ "event": "failed", "target": label, "message": errors.trim() }),
                 );
-                *debugger.session.lock().await = None;
+                *current = None;
             }
         });
         Ok(())
