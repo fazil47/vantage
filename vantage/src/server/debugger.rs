@@ -305,7 +305,7 @@ async fn build_metal_recorder(folder: &Path) -> Option<PathBuf> {
     let library = folder.join("libvantage_metal.dylib");
     std::fs::write(&source, METAL_RECORDER).ok()?;
     let built = Command::new("xcrun")
-        .args(["clang", "-dynamiclib", "-fobjc-arc", "-framework", "Metal", "-framework", "Foundation", "-o"])
+        .args(["clang", "-dynamiclib", "-fobjc-arc", "-framework", "Metal", "-framework", "Foundation", "-framework", "QuartzCore", "-o"])
         .arg(&library)
         .arg(&source)
         .stdout(Stdio::null())

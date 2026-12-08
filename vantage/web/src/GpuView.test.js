@@ -12,14 +12,14 @@ const gpu = {
     { op: "copy", from: "0xc", to: "0xd" },
     { op: "write texture", id: "0xe" },
     { op: "commit" },
-    { op: "present" },
+    { op: "present", frame: { id: "0xf" } },
   ],
   resources: { "0xa": { kind: "texture", label: "color target" }, "0xd": { kind: "buffer" } },
 };
 
 describe("the GPU view", () => {
   it("counts kept render targets, copy destinations and CPU writes as written", () => {
-    expect(written(gpu)).toEqual(["0xa", "0xd", "0xe"]);
+    expect(written(gpu)).toEqual(["0xa", "0xd", "0xe", "0xf"]);
   });
 
   it("sums a step's GPU work up", () => {
@@ -31,6 +31,6 @@ describe("the GPU view", () => {
   it("names resources by their labels, or by what they are", () => {
     expect(resourceName(gpu.resources, "0xa")).toBe("color target");
     expect(resourceName(gpu.resources, "0xd")).toBe("buffer 0xd");
-    expect(resourceName(gpu.resources, "0xf")).toBe("resource 0xf");
+    expect(resourceName(gpu.resources, "0xb")).toBe("resource 0xb");
   });
 });

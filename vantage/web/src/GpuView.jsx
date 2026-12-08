@@ -89,6 +89,8 @@ export function written(gpu) {
       for (const attachment of call.attachments ?? []) if (attachment.store !== 0) ids.add(attachment.texture.id);
     } else if (call.op === "copy" && call.to) ids.add(call.to);
     else if (call.op === "write texture") ids.add(call.id);
+    // The frame a present showed, as the recorder copied it.
+    else if (call.op === "present" && call.frame) ids.add(call.frame.id);
   }
   return [...ids];
 }
@@ -125,6 +127,7 @@ function describe(call, resources) {
     case "write texture": return `write into ${name(call.id)} from the CPU`;
     case "completed": return call.error ? `GPU finished, with an error: ${call.error}` : "GPU finished a command buffer";
     case "loaded": return `Metal recorder loaded (${call.device})`;
+    case "present": return call.frame ? `present the frame (copied as “${name(call.frame.id)}”)` : "present the frame";
     default: return call.op;
   }
 }

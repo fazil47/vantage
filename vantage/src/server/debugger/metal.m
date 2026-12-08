@@ -17,6 +17,7 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/CAMetalLayer.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
 
@@ -237,6 +238,35 @@ static NSArray *attachments(MTLRenderPassDescriptor *pass) {
     return written;
 }
 
+// The last frame presented, copied: a window's own texture goes back to it
+// to draw a later frame into, so it is copied while it still holds this one.
+static id<MTLTexture> presented = nil;
+
+// Copies the frame `drawable` holds into `presented`, in `commands` before
+// it presents it; nil if the window's texture cannot be read.
+static id<MTLTexture> copyFrame(id<MTLCommandBuffer> commands, id drawable) {
+    if (![drawable respondsToSelector:@selector(texture)]) return nil;
+    id<MTLTexture> texture = [(id<CAMetalDrawable>)drawable texture];
+    if (!texture || texture.framebufferOnly) return nil;
+    quiet = YES;
+    if (!presented || presented.width != texture.width || presented.height != texture.height ||
+        presented.pixelFormat != texture.pixelFormat) {
+        MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:texture.pixelFormat
+                                                                                               width:texture.width
+                                                                                              height:texture.height
+                                                                                           mipmapped:NO];
+        descriptor.usage = MTLTextureUsageShaderRead;
+        descriptor.storageMode = MTLStorageModePrivate;
+        presented = [texture.device newTextureWithDescriptor:descriptor];
+        presented.label = @"presented frame";
+    }
+    id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+    [blit copyFromTexture:texture toTexture:presented];
+    [blit endEncoding];
+    quiet = NO;
+    return presented;
+}
+
 static void hookCommandBuffer(id buffer) {
     Class cls = object_getClass(buffer);
     hook(cls, @selector(renderCommandEncoderWithDescriptor:), ^id(id self, MTLRenderPassDescriptor *pass) {
@@ -280,8 +310,9 @@ static void hookCommandBuffer(id buffer) {
         record(@"commit", @{@"commands": ref(self)});
     });
     hook(cls, @selector(presentDrawable:), ^(id self, id drawable) {
+        id<MTLTexture> frame = copyFrame(self, drawable);
         ((void (*)(id, SEL, id))original(self, @selector(presentDrawable:)))(self, @selector(presentDrawable:), drawable);
-        record(@"present", @{@"commands": ref(self)});
+        record(@"present", frame ? @{@"commands": ref(self), @"frame": describeTexture(frame)} : @{@"commands": ref(self)});
     });
 }
 
@@ -412,9 +443,25 @@ __attribute__((visibility("default"))) size_t vantage_metal_snapshot(uintptr_t a
     return perRow;
 }
 
+// A window's Metal layer hands out textures that can only be drawn into
+// (framebufferOnly), which no one can read back; while debugging, it never
+// does, so frames can be seen.
+static void hookLayers(void) {
+    hook([CAMetalLayer class], @selector(setFramebufferOnly:), ^(id self, BOOL only) {
+        ((void (*)(id, SEL, BOOL))original(self, @selector(setFramebufferOnly:)))(self, @selector(setFramebufferOnly:), NO);
+    });
+    hook([CAMetalLayer class], @selector(nextDrawable), ^id(id self) {
+        if ([self framebufferOnly]) {
+            ((void (*)(id, SEL, BOOL))original(self, @selector(setFramebufferOnly:)))(self, @selector(setFramebufferOnly:), NO);
+        }
+        return ((id (*)(id, SEL))original(self, @selector(nextDrawable)))(self, @selector(nextDrawable));
+    });
+}
+
 __attribute__((constructor)) static void start(void) {
     hooked = [NSMutableSet set];
     draws = [NSMutableDictionary dictionary];
+    hookLayers();
     @autoreleasepool {
         // Every device the program can get: the default, and the others.
         id<MTLDevice> device = MTLCreateSystemDefaultDevice();

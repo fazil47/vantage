@@ -269,6 +269,8 @@ class Gpu:
                     named.add(call[key])
             for attachment in call.get("attachments", []):
                 named.add(attachment["texture"]["id"])
+            if call.get("frame"):
+                named.add(call["frame"]["id"])
         return {
             "calls": calls[:MAX_GPU_CALLS],
             "more": max(0, len(calls) - MAX_GPU_CALLS),
@@ -285,8 +287,9 @@ class Gpu:
             self.resources[call["id"]] = dict(call, kind="buffer")
         elif op == "label" and call["id"] in self.resources:
             self.resources[call["id"]]["label"] = call["label"]
-        for attachment in call.get("attachments", []):
-            texture = attachment["texture"]
+        for texture in [attachment["texture"] for attachment in call.get("attachments", [])] + (
+            [call["frame"]] if call.get("frame") else []
+        ):
             known = self.resources.setdefault(texture["id"], dict(texture, kind="texture"))
             if texture.get("label"):
                 known["label"] = texture["label"]
