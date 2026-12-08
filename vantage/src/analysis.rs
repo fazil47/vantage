@@ -16,7 +16,16 @@ use anyhow::Result;
 use serde::Serialize;
 
 pub(crate) use self::changes::{ChangeTracker, Changes, committed_text};
+pub(crate) use self::model::CodeRegion;
 use self::model::{ApiItem, Edge, Module, Test, summary};
+
+/// A Rust test to run alone (see `Workspace::rust_test`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RustTest {
+    pub(crate) crate_name: String,
+    pub(crate) binary: bool,
+    pub(crate) filter: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Workspace {
@@ -158,6 +167,47 @@ impl Workspace {
     pub(crate) fn tests(&self, module_id: &str) -> &[Test] {
         self.module(module_id)
             .map_or(&[], |module| module.tests.as_slice())
+    }
+
+    /// How to run test `name` of Rust module `module_id` alone: its crate,
+    /// whether that crate is a binary (whose tests are in its binary's test
+    /// harness), and the name the harness knows it by, such as
+    /// `server::watch::tests::debounces`.
+    pub(crate) fn rust_test(&self, module_id: &str, name: &str) -> Option<RustTest> {
+        let module = self.module(module_id)?;
+        if module.language != model::Language::Rust {
+            return None;
+        }
+        let test = module.tests.iter().find(|test| test.name == name)?;
+        let inside = module_id
+            .strip_prefix(&module.crate_name)
+            .and_then(|rest| rest.strip_prefix("::"));
+        Some(RustTest {
+            crate_name: module.crate_name.clone(),
+            binary: self.is_binary(&module.crate_name),
+            filter: match inside {
+                Some(inside) => format!("{inside}::{}", test.path),
+                None => test.path.clone(),
+            },
+        })
+    }
+
+    /// Whether Rust crate `name` is a program: its root is a `main.rs`.
+    pub(crate) fn is_binary(&self, name: &str) -> bool {
+        self.module(name)
+            .and_then(|root| root.source_path.as_deref())
+            .is_some_and(|path| path.ends_with("main.rs"))
+    }
+
+    /// Where each Rust module's code is (see `CodeRegion`), to tell which
+    /// module a line of the running program belongs to.
+    pub(crate) fn code_regions(&self) -> Vec<CodeRegion> {
+        self.modules
+            .iter()
+            .filter(|module| module.language == model::Language::Rust)
+            .filter_map(|module| Some((module, module.source_path.as_deref()?)))
+            .flat_map(|(module, file)| rust::code_regions(&module.id, file))
+            .collect()
     }
 
     /// The modules `module_id` depends on.
@@ -441,6 +491,49 @@ mod tests {
         assert!(inline.source_path.is_none());
         assert_eq!(engine.path.as_deref(), Some("src/engine.rs"));
         assert!(inline.path.is_none());
+    }
+
+    #[test]
+    fn says_how_to_run_a_test_and_whose_code_a_line_is() {
+        let temp = tempdir().unwrap();
+        fs::write(
+            temp.path().join("Cargo.toml"),
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(temp.path().join("src")).unwrap();
+        fs::write(
+            temp.path().join("src/lib.rs"),
+            "mod engine;\n#[test]\nfn top() {}\n",
+        )
+        .unwrap();
+        fs::write(
+            temp.path().join("src/engine.rs"),
+            "pub fn run() {}\nmod inner {\n    fn x() {}\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn runs() {}\n}\n",
+        )
+        .unwrap();
+        let workspace = Workspace::load(temp.path()).unwrap();
+        let test = workspace.rust_test("sample::engine", "runs").unwrap();
+        assert_eq!(test.filter, "engine::tests::runs");
+        assert!(!test.binary);
+        assert_eq!(workspace.rust_test("sample", "top").unwrap().filter, "top");
+        assert!(workspace.rust_test("sample::engine", "nothing").is_none());
+
+        let engine = workspace.root().join("src/engine.rs");
+        let regions = workspace
+            .code_regions()
+            .into_iter()
+            .filter(|region| region.file == engine)
+            .map(|region| (region.module, region.lines))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            regions,
+            [
+                ("sample::engine".to_owned(), None),
+                ("sample::engine::inner".to_owned(), Some((2, 4))),
+                ("sample::engine::tests".to_owned(), Some((5, 9))),
+            ]
+        );
     }
 
     #[test]

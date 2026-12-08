@@ -422,11 +422,12 @@ fn app_state(workspace: &Workspace, notes: Notes, storage: Storage) -> Arc<AppSt
         revisions,
         documents: RwLock::new(HashMap::new()),
         scheduled_refresh: Mutex::new(None),
-        language_servers: LanguageServers::new(root),
+        language_servers: LanguageServers::new(root.clone()),
         settings: SettingsStore::at(None),
         notes,
         storage,
         tracker: Arc::new(ChangeTracker::default()),
+        debugger: Arc::new(super::debugger::Debugger::new(root.clone())),
     })
 }
 

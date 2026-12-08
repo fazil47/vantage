@@ -1,5 +1,6 @@
 //! Local documentation server and repository write boundary.
 
+mod debugger;
 mod language_server;
 mod settings;
 #[cfg(test)]
@@ -19,7 +20,7 @@ use axum::extract::{DefaultBodyLimit, OriginalUri, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
@@ -93,6 +94,7 @@ struct AppState {
     notes: Notes,
     storage: Storage,
     tracker: Arc<ChangeTracker>,
+    debugger: Arc<debugger::Debugger>,
 }
 
 struct ModelState {
@@ -146,6 +148,7 @@ impl DocumentationServer {
             notes,
             storage: Storage::disk(),
             tracker,
+            debugger: Arc::new(debugger::Debugger::new(root.clone())),
         });
         let (watcher, changes) =
             WorkspaceWatcher::start(&root, state.notes.watched(), state.notes.matcher())?;
@@ -366,6 +369,10 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/drawing", get(get_drawing).put(put_drawing))
         .route("/api/drawings", post(create_drawing))
         .route("/api/drawing-file", get(get_drawing_file))
+        .route("/api/debug/start", post(debug_start))
+        .route("/api/debug/command", post(debug_command))
+        .route("/api/debug/breakpoints", put(debug_breakpoints))
+        .route("/api/debug/events", get(debug_events))
         .fallback(get(web_asset))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         // The workspace's JSON is large, and some browsers reach the server
@@ -459,6 +466,103 @@ async fn events(
             .ok()
             .map(|revision| Ok(Event::default().data(revision.to_string())))
     });
+    Ok(Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keep-alive"),
+    ))
+}
+
+/// What to debug: test `test` of module `module`, or the program of crate `program`.
+#[derive(Debug, Deserialize)]
+struct DebugStart {
+    module: Option<String>,
+    test: Option<String>,
+    program: Option<String>,
+}
+
+async fn debug_start(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AuthQuery>,
+    Json(body): Json<DebugStart>,
+) -> ApiResult<StatusCode> {
+    state.authorize(&query.token)?;
+    let model = state.model.read().await;
+    let target = match (&body.module, &body.test, &body.program) {
+        (Some(module), Some(test), None) => model
+            .workspace
+            .rust_test(module, test)
+            .map(debugger::Target::Test)
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such Rust test"))?,
+        (None, None, Some(program)) if model.workspace.is_binary(program) => {
+            debugger::Target::Program {
+                crate_name: program.clone(),
+            }
+        }
+        _ => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "name a module and one of its tests, or a crate with a program",
+            ));
+        }
+    };
+    let regions = model.workspace.code_regions();
+    drop(model);
+    // Building can take a while; its progress and outcome arrive as events.
+    let debugger = state.debugger.clone();
+    tokio::spawn(async move {
+        let _ = debugger.start(target, regions).await;
+    });
+    Ok(StatusCode::ACCEPTED)
+}
+
+async fn debug_command(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AuthQuery>,
+    Json(request): Json<debugger::Request>,
+) -> ApiResult<StatusCode> {
+    state.authorize(&query.token)?;
+    state
+        .debugger
+        .command(request)
+        .await
+        .map_err(|error| ApiError::new(StatusCode::CONFLICT, format!("{error:#}")))?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+#[derive(Debug, Deserialize)]
+struct DebugBreakpoints {
+    modules: std::collections::BTreeSet<String>,
+}
+
+async fn debug_breakpoints(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AuthQuery>,
+    Json(body): Json<DebugBreakpoints>,
+) -> ApiResult<StatusCode> {
+    state.authorize(&query.token)?;
+    state
+        .debugger
+        .set_breakpoints(body.modules)
+        .await
+        .map_err(|error| ApiError::internal("setting breakpoints", error))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The debugger's events as JSON: first where the program is and the
+/// breakpoints, then everything that happens.
+async fn debug_events(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AuthQuery>,
+) -> ApiResult<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>> {
+    state.authorize(&query.token)?;
+    let (latest, receiver) = state.debugger.subscribe();
+    let breakpoints =
+        serde_json::json!({ "event": "breakpoints", "modules": state.debugger.breakpoints() });
+    let first = tokio_stream::iter([breakpoints, latest]);
+    let stream = first
+        .chain(BroadcastStream::new(receiver).filter_map(Result::ok))
+        .map(|event| Ok(Event::default().data(event.to_string())));
     Ok(Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
@@ -1954,6 +2058,7 @@ mod tests {
             notes: Notes::at(root.join("target/test-notes"), &root).unwrap(),
             storage: Storage::disk(),
             tracker: Arc::new(ChangeTracker::default()),
+            debugger: Arc::new(debugger::Debugger::new(root.clone())),
         }))
     }
 

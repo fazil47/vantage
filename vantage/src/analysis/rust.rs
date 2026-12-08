@@ -9,7 +9,7 @@ use syn::{Attribute, Expr, ImplItem, Item, ItemMod, Lit, Meta, Type, UseTree, Vi
 
 use super::cargo::Package;
 use super::cfg::{self, CfgSet};
-use super::model::{Analysis, ApiItem, Edge, Language, Module, Test, summary};
+use super::model::{Analysis, ApiItem, CodeRegion, Edge, Language, Module, Test, summary};
 
 /// Frees, when dropped, the text of every file proc-macro2 has parsed on this
 /// thread, which it keeps to locate spans (with `span-locations`) until told to
@@ -253,6 +253,42 @@ impl<'a> ContextState<'a> {
     }
 }
 
+/// The code of `module`, whose file is `file`, as regions: the whole file,
+/// and the line span of each inline module in it, nested ones included, named
+/// as modules are (`parent::name`). Inline modules the build leaves out, such
+/// as `#[cfg(test)] mod tests`, are regions too, though not modules.
+pub(super) fn code_regions(module: &str, file: &Path) -> Vec<CodeRegion> {
+    use syn::spanned::Spanned;
+    fn inline(parent: &str, items: &[Item], file: &Path, regions: &mut Vec<CodeRegion>) {
+        for item in items {
+            if let Item::Mod(module) = item
+                && let Some((_, items)) = &module.content
+            {
+                let id = format!("{parent}::{}", module.ident);
+                regions.push(CodeRegion {
+                    module: id.clone(),
+                    file: file.to_path_buf(),
+                    lines: Some((module.span().start().line, module.span().end().line)),
+                });
+                inline(&id, items, file, regions);
+            }
+        }
+    }
+    let _forget = ForgetSpans;
+    let mut regions = vec![CodeRegion {
+        module: module.to_owned(),
+        file: file.to_path_buf(),
+        lines: None,
+    }];
+    if let Ok(parsed) = std::fs::read_to_string(file)
+        .map_err(anyhow::Error::from)
+        .and_then(|text| Ok(syn::parse_file(&text)?))
+    {
+        inline(module, &parsed.items, file, &mut regions);
+    }
+    regions
+}
+
 /// Where a module file's submodules live.
 fn module_directory(file_path: &Path) -> PathBuf {
     let parent = file_path.parent().unwrap_or_else(|| Path::new("."));
@@ -267,16 +303,18 @@ fn module_directory(file_path: &Path) -> PathBuf {
 /// of the graph, such as `#[cfg(test)] mod tests { ... }`, and anything nested
 /// in them. Test modules in files of their own are not read.
 fn tests(items: &[Item], cfg: &CfgSet) -> Vec<Test> {
-    collect_tests(items, cfg, false)
+    collect_tests(items, cfg, false, "")
 }
 
-fn collect_tests(items: &[Item], cfg: &CfgSet, in_test_module: bool) -> Vec<Test> {
+/// `prefix` is the path of the test modules `items` are in, such as `tests::`.
+fn collect_tests(items: &[Item], cfg: &CfgSet, in_test_module: bool, prefix: &str) -> Vec<Test> {
     let mut found = Vec::new();
     for item in items {
         match item {
             Item::Fn(function) if function.attrs.iter().any(is_test_attribute) => {
                 found.push(Test {
                     name: function.sig.ident.to_string(),
+                    path: format!("{prefix}{}", function.sig.ident),
                     file: None,
                     line: function.sig.ident.span().start().line,
                     property: false,
@@ -286,7 +324,8 @@ fn collect_tests(items: &[Item], cfg: &CfgSet, in_test_module: bool) -> Vec<Test
             }
             Item::Mod(module) if in_test_module || !cfg::active(cfg, &module.attrs) => {
                 if let Some((_, items)) = &module.content {
-                    found.extend(collect_tests(items, cfg, true));
+                    let prefix = format!("{prefix}{}::", module.ident);
+                    found.extend(collect_tests(items, cfg, true, &prefix));
                 }
             }
             Item::Macro(call)
@@ -297,7 +336,7 @@ fn collect_tests(items: &[Item], cfg: &CfgSet, in_test_module: bool) -> Vec<Test
                     .last()
                     .is_some_and(|segment| segment.ident == "proptest") =>
             {
-                found.extend(property_tests(call.mac.tokens.clone()));
+                found.extend(property_tests(call.mac.tokens.clone(), prefix));
             }
             _ => {}
         }
@@ -334,7 +373,7 @@ fn replayed_model(attribute: &Attribute) -> Option<String> {
 
 /// The functions a `proptest! { ... }` block declares, with their docs. Their
 /// parameters are not Rust syntax, so the block is read token by token.
-fn property_tests(tokens: proc_macro2::TokenStream) -> Vec<Test> {
+fn property_tests(tokens: proc_macro2::TokenStream, prefix: &str) -> Vec<Test> {
     use proc_macro2::TokenTree;
     let mut found = Vec::new();
     let mut docs = Vec::new();
@@ -356,6 +395,7 @@ fn property_tests(tokens: proc_macro2::TokenStream) -> Vec<Test> {
                 if let Some(TokenTree::Ident(name)) = tokens.peek() {
                     found.push(Test {
                         name: name.to_string(),
+                        path: format!("{prefix}{name}"),
                         file: None,
                         line: name.span().start().line,
                         property: true,

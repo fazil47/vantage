@@ -641,6 +641,7 @@ impl<'a> Visit<'a> for TestFinder<'_> {
             (Some("it" | "test"), Some(title)) => {
                 let body = call.span.source_text(self.source);
                 self.tests.push(Test {
+                    path: title.clone(),
                     name: title,
                     file: Some(self.file.clone()),
                     line: line(self.source, call.span.start),

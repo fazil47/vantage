@@ -76,6 +76,10 @@ impl std::fmt::Display for ApiItem {
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Test {
     pub(super) name: String,
+    /// Its path in its module's code, through the test modules it is in,
+    /// such as `tests::saves`: what Rust's test harness names it after the
+    /// module's own path. The name, in JavaScript.
+    pub(super) path: String,
     /// The test's own file, relative to the workspace root, when it is not
     /// the module's (JavaScript test files).
     pub(super) file: Option<String>,
@@ -115,6 +119,16 @@ impl Test {
     pub(crate) fn summary(&self) -> &str {
         &self.summary
     }
+}
+
+/// Code that belongs to `module`: all of `file`, or only `lines` (first and
+/// last, from 1) for an inline module. A line belongs to the region that is
+/// smallest among those containing it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct CodeRegion {
+    pub(crate) module: String,
+    pub(crate) file: PathBuf,
+    pub(crate) lines: Option<(usize, usize)>,
 }
 
 /// `source` depends on `target`: it uses it in a `use` or a path in its code.
