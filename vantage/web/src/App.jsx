@@ -35,8 +35,11 @@ function route() {
 export default function App() {
   const [workspace, setWorkspace] = useState(null);
   const [notes, setNotes] = useState({});
-  // What changed since the last commit (see the server's `Changes`).
+  // What changed since the last commit, or the revision the server was told
+  // to compare with (see the server's `Changes`), and what that comparison
+  // is, when not the last commit.
   const [changes, setChanges] = useState(null);
+  const [comparison, setComparison] = useState(null);
   // The workspace's folder name, shown where editors show a project's.
   const [folder, setFolder] = useState("");
   const [revision, setRevision] = useState(0);
@@ -48,6 +51,7 @@ export default function App() {
       setWorkspace(response.workspace);
       setNotes(response.notes);
       setChanges(response.changes);
+      setComparison(response.comparison);
       setFolder(response.folder);
       setRevision(response.revision);
       setError("");
@@ -75,7 +79,7 @@ export default function App() {
   }
 
   const current = route();
-  if (current.name === "graph") return <GraphPage workspace={workspace} changes={changes} notes={notes} folder={folder} />;
+  if (current.name === "graph") return <GraphPage workspace={workspace} changes={changes} comparison={comparison} notes={notes} folder={folder} />;
   if (current.name === "note") {
     return (
       <Suspense fallback={<main className="centered-state"><p>Loading note…</p></main>}>

@@ -201,7 +201,7 @@ function graphStyle() {
 // The module graph. Clicking a node focuses it: everything but it and what it
 // depends on fades, and the properties sidebar shows what it is. The camera
 // stays put.
-export default function GraphPage({ workspace, changes, notes, folder }) {
+export default function GraphPage({ workspace, changes, comparison, notes, folder }) {
   const containerRef = useRef(null);
   const graphRef = useRef(null);
   // Each box's label overlay (a crate's or a package's), by box id.
@@ -417,6 +417,7 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
     <main className="graph-page">
       <header className="topbar graph-toolbar">
         <a className="brand" href={routes.graph()}>{folder}</a>
+        {comparison && <span className="comparison" title="What the change colours compare">changes: <code>{comparison}</code></span>}
         <button className={focus === WORKSPACE ? "toggle toolbar-end active" : "toggle toolbar-end"} type="button" aria-pressed={focus === WORKSPACE} onClick={() => focusOn(focus === WORKSPACE ? null : WORKSPACE)}>Notes</button>
       </header>
       {workspace.warnings.length > 0 && (

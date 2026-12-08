@@ -31,6 +31,12 @@ enum Command {
         /// `VANTAGE_TOKEN` set, links keep working across restarts.
         #[arg(long, default_value_t = 0)]
         port: u16,
+        /// What the change colours compare, as `git diff` reads revisions:
+        /// `main` (the working tree with `main`), `main..feature` or
+        /// `"main feature"` (two commits), `main...feature` (a branch with
+        /// where it left `main`). Defaults to the working tree with `HEAD`.
+        #[arg(long, value_name = "REVISIONS")]
+        diff: Option<String>,
     },
     /// List every module as a tree, with its file and a one-line summary.
     Modules {
@@ -75,7 +81,8 @@ fn main() -> ExitCode {
             root,
             no_open,
             port,
-        } => vantage::serve(root, !no_open, port),
+            diff,
+        } => vantage::serve(root, !no_open, port, diff),
         Command::Modules { workspace } => vantage::inspect(workspace.root, Query::Modules),
         Command::Module { name, workspace } => {
             vantage::inspect(workspace.root, Query::Module(name))

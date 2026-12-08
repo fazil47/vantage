@@ -37,14 +37,35 @@ pub(crate) enum ModuleChange {
 
 /// Works out each workspace's changes, analyzing each commit it compares with
 /// once.
-#[derive(Default)]
 pub(crate) struct ChangeTracker {
+    /// The revision changes are counted from, as git names it: `HEAD` (the
+    /// last commit) unless told otherwise, such as `main` or a commit.
+    base: String,
     committed: Mutex<Option<(String, Arc<Workspace>)>>,
 }
 
+impl Default for ChangeTracker {
+    fn default() -> Self {
+        Self::since("HEAD".to_owned())
+    }
+}
+
 impl ChangeTracker {
-    /// The changes in `workspace` since its last commit; none outside a git
-    /// repository, or if git is not installed.
+    /// Counts changes from `base`, a revision as git names it.
+    pub(crate) fn since(base: String) -> Self {
+        Self {
+            base,
+            committed: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn base(&self) -> &str {
+        &self.base
+    }
+
+    /// The changes in `workspace` since the base revision; none outside a git
+    /// repository, or if git is not installed. Without a base commit yet (a
+    /// new repository), every file git reports counts as new.
     pub(crate) fn changes(&self, workspace: &Workspace) -> Changes {
         let Some(repository) = git_text(workspace.root(), &["rev-parse", "--show-toplevel"])
             .and_then(|top| PathBuf::from(top.trim()).canonicalize().ok())
@@ -65,7 +86,37 @@ impl ChangeTracker {
         ) else {
             return Changes::default();
         };
-        let files = parse_status(&status, &repository);
+        let status = parse_status(&status, &repository);
+        let base = git_text(
+            workspace.root(),
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{}^{{commit}}", self.base),
+            ],
+        )
+        .map(|commit| commit.trim().to_owned());
+        let files = match &base {
+            Some(commit) => {
+                let Some(diff) = git(
+                    workspace.root(),
+                    &[
+                        "diff",
+                        "--name-status",
+                        "-z",
+                        "--no-renames",
+                        commit,
+                        "--",
+                        ".",
+                    ],
+                ) else {
+                    return Changes::default();
+                };
+                files_since(&diff, &repository, &status)
+            }
+            None => status,
+        };
         if files.is_empty() {
             return Changes::default();
         }
@@ -80,14 +131,11 @@ impl ChangeTracker {
             staged,
             ..Changes::default()
         };
-        // A repository without commits has nothing to remove.
-        if let Some(head) = git_text(
-            workspace.root(),
-            &["rev-parse", "--verify", "--quiet", "HEAD"],
-        ) {
-            match self.committed(workspace, &repository, head.trim()) {
+        // Without a base commit, nothing was there to remove.
+        if let Some(commit) = base {
+            match self.committed(workspace, &repository, &commit) {
                 Ok(committed) => changes.removed_since(workspace, &committed),
-                Err(error) => eprintln!("vantage: reading the last commit: {error:#}"),
+                Err(error) => eprintln!("vantage: reading {}: {error:#}", self.base),
             }
         }
         changes
@@ -136,12 +184,53 @@ impl Changes {
     }
 }
 
+/// The files `git diff --name-status -z <base>` lists, which differ between the
+/// base and the working tree, and the untracked ones `status` has. A change is
+/// staged when the working tree has nothing the index does not, as `status`
+/// tells; one committed since the base has nothing unstaged either.
+fn files_since(diff: &[u8], repository: &Path, status: &[StatusEntry]) -> Vec<StatusEntry> {
+    let unstaged = status
+        .iter()
+        .filter(|entry| !entry.staged)
+        .map(|entry| entry.path.as_path())
+        .collect::<HashSet<_>>();
+    let mut files = diff
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty())
+        .collect::<Vec<_>>()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter_map(|[code, path]| {
+            let code = std::str::from_utf8(code).ok()?;
+            let path = repository.join(std::str::from_utf8(path).ok()?);
+            let change = match code {
+                "A" => FileChange::Added,
+                "D" => FileChange::Deleted,
+                _ => FileChange::Modified,
+            };
+            let staged = !unstaged.contains(path.as_path());
+            Some(StatusEntry {
+                path,
+                change,
+                staged,
+                untracked: false,
+            })
+        })
+        .collect::<Vec<_>>();
+    // `git diff` leaves out what git does not track yet.
+    files.extend(status.iter().filter(|entry| entry.untracked).cloned());
+    files
+}
+
 /// One `git status` entry: the file, how it changed, and whether all of the
 /// change is staged.
+#[derive(Clone)]
 struct StatusEntry {
     path: PathBuf,
     change: FileChange,
     staged: bool,
+    untracked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +259,7 @@ fn parse_status(status: &[u8], repository: &Path) -> Vec<StatusEntry> {
                 path: repository.join(path),
                 change,
                 staged: codes != "??" && codes.ends_with(' '),
+                untracked: codes == "??",
             })
         })
         .collect()
@@ -225,15 +315,16 @@ fn module_of(workspace: &Workspace, path: &Path) -> Option<(String, Option<Strin
     })
 }
 
-/// `path` as of the last commit and as staged, each `None` when the commit or
+/// `path` as of the base revision and as staged, each `None` when the base or
 /// the index does not have it (a new file, or one not added).
 pub(crate) struct Committed {
-    pub(crate) head: Option<String>,
+    pub(crate) base: Option<String>,
     pub(crate) index: Option<String>,
 }
 
-/// `path` as committed and staged; `None` outside a git repository, or without git.
-pub(crate) fn committed_text(path: &Path) -> Option<Committed> {
+/// `path` as of `base` (a revision as git names it) and as staged; `None`
+/// outside a git repository, or without git.
+pub(crate) fn committed_text(path: &Path, base: &str) -> Option<Committed> {
     let folder = path.parent()?;
     let repository = git_text(folder, &["rev-parse", "--show-toplevel"])
         .and_then(|top| PathBuf::from(top.trim()).canonicalize().ok())?;
@@ -247,7 +338,7 @@ pub(crate) fn committed_text(path: &Path) -> Option<Committed> {
         git(&repository, &["show", &object]).and_then(|bytes| String::from_utf8(bytes).ok())
     };
     Some(Committed {
-        head: show(format!("HEAD:{relative}")),
+        base: show(format!("{base}:{relative}")),
         index: show(format!(":{relative}")),
     })
 }
@@ -418,16 +509,16 @@ mod tests {
         run(root, &["add", "src/lib.rs"]);
         write(root, "src/lib.rs", "new\n");
         write(root, "src/fresh.rs", "fresh\n");
-        let lib = committed_text(&root.join("src/lib.rs")).unwrap();
+        let lib = committed_text(&root.join("src/lib.rs"), "HEAD").unwrap();
         assert_eq!(
-            (lib.head.as_deref(), lib.index.as_deref()),
+            (lib.base.as_deref(), lib.index.as_deref()),
             (Some("old\n"), Some("staged\n"))
         );
-        let fresh = committed_text(&root.join("src/fresh.rs")).unwrap();
-        assert_eq!((fresh.head, fresh.index), (None, None));
+        let fresh = committed_text(&root.join("src/fresh.rs"), "HEAD").unwrap();
+        assert_eq!((fresh.base, fresh.index), (None, None));
         let outside = tempfile::tempdir().unwrap();
         write(outside.path(), "a.rs", "a\n");
-        assert!(committed_text(&outside.path().join("a.rs")).is_none());
+        assert!(committed_text(&outside.path().join("a.rs"), "HEAD").is_none());
     }
 
     #[test]
@@ -446,5 +537,74 @@ mod tests {
                 .modules
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn counts_changes_from_another_revision() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let commit = |message: &str| {
+            run(root, &["add", "-A"]);
+            run(
+                root,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-q",
+                    "-m",
+                    message,
+                ],
+            );
+        };
+        write(
+            root,
+            "Cargo.toml",
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        );
+        write(root, "src/lib.rs", "mod engine;\nmod old;\n");
+        write(root, "src/engine.rs", "pub fn run() {}\n");
+        write(root, "src/old.rs", "");
+        run(root, &["init", "-q", "-b", "main"]);
+        commit("first");
+        run(root, &["checkout", "-q", "-b", "feature"]);
+        write(root, "src/lib.rs", "mod engine;\nmod fresh;\n");
+        write(root, "src/engine.rs", "pub fn run() { let _ = 1; }\n");
+        write(root, "src/fresh.rs", "");
+        fs::remove_file(root.join("src/old.rs")).unwrap();
+        commit("second");
+        write(root, "src/fresh.rs", "pub fn new() {}\n");
+
+        let workspace = Workspace::load(root).unwrap();
+        let changes = ChangeTracker::since("main".to_owned()).changes(&workspace);
+        assert_eq!(
+            changes.modules.into_iter().collect::<Vec<_>>(),
+            [
+                ("sample".to_owned(), ModuleChange::Modified),
+                ("sample::engine".to_owned(), ModuleChange::Modified),
+                ("sample::fresh".to_owned(), ModuleChange::Added),
+            ]
+        );
+        // What was committed since `main` is recorded; `fresh` was edited since.
+        assert_eq!(
+            changes
+                .staged
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["sample", "sample::engine"]
+        );
+        assert_eq!(
+            changes
+                .removed
+                .iter()
+                .map(|module| module.id.as_str())
+                .collect::<Vec<_>>(),
+            ["sample::old"]
+        );
+        let lib = committed_text(&root.join("src/lib.rs"), "main").unwrap();
+        assert_eq!(lib.base.as_deref(), Some("mod engine;\nmod old;\n"));
     }
 }

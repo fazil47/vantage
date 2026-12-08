@@ -412,6 +412,7 @@ fn app_state(workspace: &Workspace, notes: Notes, storage: Storage) -> Arc<AppSt
     Arc::new(AppState {
         root: root.clone(),
         token: "test-token".to_owned(),
+        comparison: None,
         model: RwLock::new(ModelState {
             revision: 1,
             workspace: workspace.clone(),

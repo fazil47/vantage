@@ -47,13 +47,22 @@ pub(crate) struct DocumentationServer {
     control: Arc<Control>,
 }
 
-/// Where the server listens, on 127.0.0.1, and the token its pages need:
-/// by default a free port and a fresh token. Fixed ones keep links working
-/// across restarts, as a proxy in front of the server needs.
+/// How the server runs. By default it listens on a free port of 127.0.0.1
+/// with a fresh token, and shows changes since the last commit.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Endpoint {
+pub(crate) struct Options {
+    /// A fixed port; with a fixed token too, links keep working across
+    /// restarts, as a proxy in front of the server needs.
     pub(crate) port: u16,
     pub(crate) token: Option<String>,
+    /// The revision changes are counted from, as git names it, instead of
+    /// `HEAD`.
+    pub(crate) base: Option<String>,
+    /// What the page says is compared, such as `main..feature`.
+    pub(crate) comparison: Option<String>,
+    /// Whose notes to show, when the root served is a copy of another one,
+    /// such as a worktree of a commit.
+    pub(crate) notes_root: Option<PathBuf>,
 }
 
 struct Control {
@@ -72,6 +81,8 @@ struct RunningServer {
 struct AppState {
     root: PathBuf,
     token: String,
+    /// What the page says changes are counted against, when not the last commit.
+    comparison: Option<String>,
     model: RwLock<ModelState>,
     refresh: Mutex<()>,
     revisions: broadcast::Sender<u64>,
@@ -99,11 +110,14 @@ impl DocumentationServer {
     pub(crate) async fn new(
         root: PathBuf,
         documents: HashMap<PathBuf, String>,
-        endpoint: Endpoint,
+        options: Options,
     ) -> anyhow::Result<Self> {
         let analysis_root = root.clone();
         let analysis_documents = documents.clone();
-        let tracker = Arc::new(ChangeTracker::default());
+        let tracker = Arc::new(match &options.base {
+            Some(base) => ChangeTracker::since(base.clone()),
+            None => ChangeTracker::default(),
+        });
         let analysis_tracker = tracker.clone();
         let (workspace, changes) = tokio::task::spawn_blocking(move || {
             let workspace = Workspace::load_with_documents(&analysis_root, &analysis_documents)?;
@@ -112,13 +126,12 @@ impl DocumentationServer {
         })
         .await??;
         let root = workspace.root().to_path_buf();
-        let notes = Notes::for_workspace(&root)?;
+        let notes = Notes::for_workspace(options.notes_root.as_deref().unwrap_or(&root))?;
         let (revisions, _) = broadcast::channel(32);
         let state = Arc::new(AppState {
             root: root.clone(),
-            token: endpoint
-                .token
-                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            token: options.token.unwrap_or_else(|| Uuid::new_v4().to_string()),
+            comparison: options.comparison,
             model: RwLock::new(ModelState {
                 revision: 1,
                 workspace,
@@ -140,7 +153,7 @@ impl DocumentationServer {
         Ok(Self {
             control: Arc::new(Control {
                 state,
-                port: endpoint.port,
+                port: options.port,
                 _watcher: watcher,
                 starting: Mutex::new(()),
                 running: StdMutex::new(None),
@@ -397,9 +410,13 @@ struct WorkspaceResponse {
     /// project's folder; the whole root if it has none, such as `/`.
     folder: String,
     workspace: Workspace,
-    /// What changed since the last commit: modules added or modified, and
-    /// modules removed, with the edges they had.
+    /// What changed since the base revision (the last commit unless the
+    /// server was told otherwise): modules added or modified, and modules
+    /// removed, with the edges they had.
     changes: Changes,
+    /// What the changes compare, such as `main..feature`; null for changes
+    /// since the last commit.
+    comparison: Option<String>,
     /// The notes about each subject: a module by its id, a crate or package by
     /// its name, and the workspace as a whole as `*`.
     notes: std::collections::BTreeMap<String, Vec<Note>>,
@@ -423,6 +440,7 @@ async fn get_workspace(
         .notes(note_subjects(&workspace).into_iter().map(str::to_owned));
     let folder = state.folder();
     Ok(Json(WorkspaceResponse {
+        comparison: state.comparison.clone(),
         revision,
         folder,
         workspace,
@@ -587,15 +605,15 @@ async fn get_source(
 
 #[derive(Serialize)]
 struct SourceBaseResponse {
-    /// Whether the file is in a git repository, so has a last commit to compare with.
+    /// Whether the file is in a git repository, so has a revision to compare with.
     repository: bool,
-    /// The file as of the last commit; null for a file it does not have.
+    /// The file as of the base revision; null for a file it does not have.
     base: Option<String>,
     /// The file as staged; null for a file the index does not have.
     index: Option<String>,
 }
 
-/// A source file as of the last commit, for showing what changed since.
+/// A source file as of the base revision, for showing what changed since.
 async fn get_source_base(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ModuleQuery>,
@@ -603,14 +621,15 @@ async fn get_source_base(
     state.authorize(&query.token)?;
     let path = source_path(&state, &query.module, query.file.as_deref()).await?;
     ensure_safe_existing_file(&state.root, &path)?;
-    let committed = tokio::task::spawn_blocking(move || committed_text(&path))
+    let base = state.tracker.base().to_owned();
+    let committed = tokio::task::spawn_blocking(move || committed_text(&path, &base))
         .await
         .map_err(|error| ApiError::internal("reading the last commit", error))?;
     Ok(Json(SourceBaseResponse {
         repository: committed.is_some(),
         base: committed
             .as_ref()
-            .and_then(|committed| committed.head.clone()),
+            .and_then(|committed| committed.base.clone()),
         index: committed.and_then(|committed| committed.index),
     }))
 }
@@ -1805,9 +1824,13 @@ mod tests {
     #[tokio::test]
     async fn unsaved_rust_documents_refresh_the_workspace_after_a_debounce() {
         let project = sample_project();
-        let server = DocumentationServer::new(project.path().to_path_buf(), HashMap::new(), Endpoint::default())
-            .await
-            .unwrap();
+        let server = DocumentationServer::new(
+            project.path().to_path_buf(),
+            HashMap::new(),
+            Options::default(),
+        )
+        .await
+        .unwrap();
         let mut revisions = server.control.state.revisions.subscribe();
         server
             .update_document(
@@ -1833,9 +1856,13 @@ mod tests {
     #[tokio::test]
     async fn concurrent_open_requests_reuse_one_server() {
         let project = sample_project();
-        let server = DocumentationServer::new(project.path().to_path_buf(), HashMap::new(), Endpoint::default())
-            .await
-            .unwrap();
+        let server = DocumentationServer::new(
+            project.path().to_path_buf(),
+            HashMap::new(),
+            Options::default(),
+        )
+        .await
+        .unwrap();
         let (left, right) = tokio::join!(server.open_url(), server.open_url());
         assert_eq!(left.unwrap(), right.unwrap());
     }
@@ -1912,6 +1939,7 @@ mod tests {
         router(Arc::new(AppState {
             root: root.clone(),
             token: "test-token".to_owned(),
+            comparison: None,
             model: RwLock::new(ModelState {
                 revision: 1,
                 workspace,

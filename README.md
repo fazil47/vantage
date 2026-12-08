@@ -63,6 +63,21 @@ authenticated URL as `vantage: serving <url>`, opens it in the default
 browser unless `--no-open` is given, and runs until `Ctrl-C`. File changes are
 picked up by the server's own watcher.
 
+The change colours compare the working tree with the last commit unless
+`--diff` says otherwise, reading revisions as `git diff` does:
+
+```sh
+vantage serve --diff main              # the working tree with main
+vantage serve --diff HEAD~3            # the working tree with three commits back
+vantage serve --diff main..feature     # commit feature with main (or "main feature")
+vantage serve --diff main...feature    # feature with where it branched from main
+```
+
+With two sides, the later commit is checked out in a temporary `git worktree`,
+which is served (notes still come from the workspace itself) and removed when
+the server stops. The top bar says what is compared, and source pages mark
+lines changed since the base.
+
 It listens on a free port of `127.0.0.1` with a new token each time, unless
 `--port <port>` fixes the port and the `VANTAGE_TOKEN` environment variable
 gives the token; then links keep working across restarts. Behind a proxy such
