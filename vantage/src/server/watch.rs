@@ -338,11 +338,7 @@ mod tests {
         }
     }
 
-    #[quint_connect::quint_run(
-        spec = "spec/debounce.qnt",
-        max_samples = 50,
-        max_steps = 12
-    )]
+    #[quint_connect::quint_run(spec = "spec/debounce.qnt", max_samples = 50, max_steps = 12)]
     fn debounces_as_its_model_does() -> impl quint_connect::Driver {
         DebounceDriver::default()
     }

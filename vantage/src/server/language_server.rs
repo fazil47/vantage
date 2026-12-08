@@ -887,10 +887,7 @@ mod tests {
         }
     }
 
-    #[quint_connect::quint_run(
-        spec = "spec/starting.qnt",
-        max_steps = 12
-    )]
+    #[quint_connect::quint_run(spec = "spec/starting.qnt", max_steps = 12)]
     fn starts_servers_as_its_model_does() -> impl quint_connect::Driver {
         StartingDriver::default()
     }

@@ -25,6 +25,7 @@ Events: started, stopped, memory, exited, error.
 
 import json
 import os
+import re
 import signal
 import sys
 
@@ -44,6 +45,7 @@ class Regions:
     """Which module a line of code belongs to."""
 
     def __init__(self, regions):
+        self.regions = regions
         self.by_file = {}
         for region in regions:
             path = os.path.realpath(region["file"])
@@ -102,6 +104,12 @@ class Session:
         self.place_breakpoints()
         info = lldb.SBLaunchInfo(command.get("args", []))
         info.SetWorkingDirectory(command["cwd"])
+        # The program gets the server's environment, as it would run from the
+        # same shell (a quint-connect test finds `quint` on its PATH); lldb
+        # otherwise starts it with none. Not this adapter's own Python path.
+        info.SetEnvironmentEntries(
+            [f"{name}={value}" for name, value in os.environ.items() if name != "PYTHONPATH"], False
+        )
         output = command["output"]
         info.AddOpenFileAction(0, "/dev/null", True, False)
         info.AddOpenFileAction(1, output, False, True)
@@ -112,8 +120,15 @@ class Session:
             raise RuntimeError(error.GetCString() or "could not launch")
 
     def place_breakpoints(self):
+        # Only the workspace's crates' functions, by name: the crate's own
+        # (`app::run`), its types' impls (`<app::World as Debug>::fmt`), and
+        # its traits' impls (`<Vec<T> as app::Store>::put`). Asking for every
+        # function takes minutes on a binary with large dependencies.
+        crates = sorted({region["module"].split("::")[0] for region in self.regions.regions})
+        names = "|".join(re.escape(name) for name in crates)
+        pattern = rf"^<?({names})::| as ({names})::"
         seen = set()
-        for context in self.target.FindGlobalFunctions(".", 0, lldb.eMatchTypeRegex):
+        for context in self.target.FindGlobalFunctions(pattern, 0, lldb.eMatchTypeRegex):
             function = context.GetFunction()
             if not function.IsValid() or function.GetName() in self.skip:
                 continue

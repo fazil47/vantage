@@ -120,8 +120,8 @@ impl Debugger {
         let root = self.root.clone();
         let build_target = target.clone();
         let built = tokio::task::spawn_blocking(move || build(&root, &build_target)).await?;
-        let program = match built {
-            Ok(program) => program,
+        let (program, package) = match built {
+            Ok(built) => built,
             Err(error) => {
                 self.publish(
                     json!({ "event": "failed", "target": label, "message": format!("{error:#}") }),
@@ -171,7 +171,7 @@ impl Debugger {
                 "cmd": "start",
                 "program": program,
                 "args": args,
-                "cwd": self.root,
+                "cwd": package,
                 "regions": regions,
                 "skip": skip,
                 "output": output,
@@ -292,16 +292,22 @@ async fn lldb_python_path() -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Builds what `target` runs, returning the executable cargo made: the test
-/// harness of the test's crate, or the crate's program.
-fn build(root: &Path, target: &Target) -> anyhow::Result<PathBuf> {
+/// Builds what `target` runs, returning the executable cargo made (the test
+/// harness of the test's crate, or the crate's program) and its package's
+/// folder, where `cargo test` and `cargo run` run it from.
+fn build(root: &Path, target: &Target) -> anyhow::Result<(PathBuf, PathBuf)> {
     let (args, crate_name, test): (&[&str], &str, bool) = match target {
         Target::Test(test) => (
-            &["test", "--no-run", "--message-format=json"],
+            // Every member, not only a workspace's default ones.
+            &["test", "--no-run", "--workspace", "--message-format=json"],
             &test.crate_name,
             true,
         ),
-        Target::Program { crate_name } => (&["build", "--message-format=json"], crate_name, false),
+        Target::Program { crate_name } => (
+            &["build", "--workspace", "--message-format=json"],
+            crate_name,
+            false,
+        ),
     };
     let output = std::process::Command::new("cargo")
         .args(args)
@@ -328,9 +334,15 @@ fn build(root: &Path, target: &Target) -> anyhow::Result<PathBuf> {
                         .any(|kind| kind.as_str().unwrap_or_default().contains(wanted_kind))
                 })
         })
-        .find_map(|message| message["executable"].as_str().map(PathBuf::from));
+        .find_map(|message| {
+            let program = PathBuf::from(message["executable"].as_str()?);
+            let package = Path::new(message["manifest_path"].as_str()?)
+                .parent()?
+                .to_path_buf();
+            Some((program, package))
+        });
     match found {
-        Some(program) => Ok(program),
+        Some(built) => Ok(built),
         None if !output.status.success() => {
             let errors = String::from_utf8_lossy(&output.stderr);
             let tail = errors.lines().rev().take(30).collect::<Vec<_>>();

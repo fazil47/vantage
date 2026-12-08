@@ -833,11 +833,7 @@ impl quint_connect::State<NoteSavingDriver> for ServerState {
     }
 }
 
-#[quint_connect::quint_run(
-    spec = "spec/note_saving.qnt",
-    max_samples = 200,
-    max_steps = 20
-)]
+#[quint_connect::quint_run(spec = "spec/note_saving.qnt", max_samples = 200, max_steps = 20)]
 fn saves_and_reloads_as_the_model_does() -> impl quint_connect::Driver {
     NoteSavingDriver::default()
 }
