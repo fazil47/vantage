@@ -328,6 +328,10 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/drawing-file", get(get_drawing_file))
         .fallback(get(web_asset))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        // The workspace's JSON is large, and some browsers reach the server
+        // through a proxy. Server-sent events stay uncompressed, so each live
+        // update arrives when it is sent.
+        .layer(tower_http::compression::CompressionLayer::new())
         .with_state(state)
 }
 
@@ -1744,6 +1748,37 @@ mod tests {
             .unwrap();
         let (left, right) = tokio::join!(server.open_url(), server.open_url());
         assert_eq!(left.unwrap(), right.unwrap());
+    }
+
+    #[tokio::test]
+    async fn compresses_responses_but_not_the_live_updates() {
+        let project = sample_project();
+        let app = test_router(project.path());
+        let encoding = |uri: &'static str| {
+            let app = app.clone();
+            async move {
+                let response = app
+                    .oneshot(
+                        Request::builder()
+                            .uri(uri)
+                            .header("accept-encoding", "gzip")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), StatusCode::OK);
+                response
+                    .headers()
+                    .get("content-encoding")
+                    .map(|value| value.to_str().unwrap().to_owned())
+            }
+        };
+        assert_eq!(
+            encoding("/api/workspace?token=test-token").await.as_deref(),
+            Some("gzip")
+        );
+        assert_eq!(encoding("/api/events?token=test-token").await, None);
     }
 
     fn test_router(root: &Path) -> Router {
