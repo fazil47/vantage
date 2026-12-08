@@ -276,6 +276,7 @@ class Session:
         self.regions = Regions(command["regions"])
         self.skip = set(command.get("skip", []))
         self.breakpoints = {}  # module -> [SBBreakpoint]
+        self.sources = {}  # path -> its lines, to tell the compiler's code
         self.wanted = set()  # modules to stop on entering
         # What the arguments of the module last entered pointed to, to show
         # what it changed when control leaves it.
@@ -321,7 +322,7 @@ class Session:
             if not path:
                 continue
             module = self.regions.module(path, entry.GetLine())
-            if module is None or start.GetFileAddress() in seen:
+            if module is None or start.GetFileAddress() in seen or self.generated(path, entry.GetLine()):
                 continue
             seen.add(start.GetFileAddress())
             # Past the prologue, the arguments are in place.
@@ -330,6 +331,20 @@ class Session:
             )
             breakpoint = self.target.BreakpointCreateBySBAddress(address)
             self.breakpoints.setdefault(module, []).append(breakpoint)
+
+    def generated(self, path, line):
+        """Whether the code at `line` of `path` is the compiler's, written by an
+        attribute such as `#[derive(Hash)]`: nobody steps into it, and code
+        like a hash runs so often that stopping there would stall the program."""
+        lines = self.sources.get(path)
+        if lines is None:
+            try:
+                with open(path, encoding="utf-8", errors="replace") as source:
+                    lines = source.read().splitlines()
+            except OSError:
+                lines = []
+            self.sources[path] = lines
+        return 0 < line <= len(lines) and lines[line - 1].lstrip().startswith("#[")
 
     def enable(self, modules):
         for module, breakpoints in self.breakpoints.items():
