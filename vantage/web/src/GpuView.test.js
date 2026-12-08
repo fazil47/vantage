@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+
+import { gpuSummary, resourceName, written } from "./GpuView.jsx";
+
+const gpu = {
+  calls: [
+    { op: "render pass", attachments: [
+      { role: "color 0", store: 1, texture: { id: "0xa" } },
+      { role: "depth", store: 0, texture: { id: "0xb" } },
+    ] },
+    { op: "end pass", counts: { draws: 3 } },
+    { op: "copy", from: "0xc", to: "0xd" },
+    { op: "write texture", id: "0xe" },
+    { op: "commit" },
+    { op: "present" },
+  ],
+  resources: { "0xa": { kind: "texture", label: "color target" }, "0xd": { kind: "buffer" } },
+};
+
+describe("the GPU view", () => {
+  it("counts kept render targets, copy destinations and CPU writes as written", () => {
+    expect(written(gpu)).toEqual(["0xa", "0xd", "0xe"]);
+  });
+
+  it("sums a step's GPU work up", () => {
+    expect(gpuSummary(gpu)).toBe(" · GPU: 1 render pass, 1 copy, 1 commit, 1 present");
+    expect(gpuSummary({ calls: [] })).toBe("");
+    expect(gpuSummary(null)).toBe("");
+  });
+
+  it("names resources by their labels, or by what they are", () => {
+    expect(resourceName(gpu.resources, "0xa")).toBe("color target");
+    expect(resourceName(gpu.resources, "0xd")).toBe("buffer 0xd");
+    expect(resourceName(gpu.resources, "0xf")).toBe("resource 0xf");
+  });
+});

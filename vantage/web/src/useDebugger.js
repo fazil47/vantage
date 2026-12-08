@@ -13,6 +13,8 @@ export const initialDebugState = {
   stop: null,
   breakpoints: new Set(),
   memory: null,
+  // Textures read back at this stop, by the recorder's id.
+  textures: {},
   // An exited program's code and the end of its output, or why a run failed.
   exit: null,
   message: null,
@@ -31,7 +33,9 @@ export function debugReducer(state, event) {
     case "running":
       return { ...state, status: "running", target: event.target ?? state.target, message: null };
     case "stopped":
-      return { ...state, status: "stopped", stop: event, memory: null };
+      return { ...state, status: "stopped", stop: event, memory: null, textures: {} };
+    case "texture":
+      return { ...state, textures: { ...state.textures, [event.id]: event } };
     case "memory":
       return { ...state, memory: event };
     case "exited":
@@ -71,6 +75,7 @@ export function useDebugger() {
     resume: useCallback(() => post("/api/debug/command", { cmd: "continue" }), [post]),
     stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),
     readMemory: useCallback((address, size) => post("/api/debug/command", { cmd: "memory", address, size }), [post]),
+    readTexture: useCallback((id) => post("/api/debug/command", { cmd: "texture", id }), [post]),
     toggleBreakpoint: useCallback((module) => {
       const modules = new Set(state.breakpoints);
       if (modules.has(module)) modules.delete(module);

@@ -2,6 +2,7 @@
 // module call stack, and the views of where control just crossed.
 import { useState } from "react";
 
+import GpuView, { gpuSummary } from "./GpuView.jsx";
 import { shortFunction } from "./useDebugger.js";
 
 // A value from the debugger (`render` in `server/debugger/adapter.py`): its
@@ -91,18 +92,19 @@ function changeSummary(stop) {
 
 // What the latest stop shows: going down, what the module was given; going
 // up, what the module left changed, what it returned, and where control is.
-function Views({ stop, memory, memoryOf, onMemory }) {
+function Views({ stop, memory, memoryOf, onMemory, textures, onShowTexture }) {
   const [tab, setTab] = useState("values");
   return (
     <div className="debug-views">
       <div className="debug-tabs" role="tablist">
-        {["values", "memory"].map((name) => (
+        {["values", "memory", ...(stop.gpu ? ["gpu"] : [])].map((name) => (
           <button key={name} type="button" role="tab" aria-selected={tab === name} className={tab === name ? "active" : ""} onClick={() => setTab(name)}>
-            {name === "values" ? "Values" : "Memory"}
+            {{ values: "Values", memory: "Memory", gpu: "GPU" }[name]}
           </button>
         ))}
       </div>
-      {tab === "memory" ? <Memory memory={memory} value={memoryOf} /> : stop.crossing === "up" ? (
+      {tab === "gpu" ? <GpuView gpu={stop.gpu} textures={textures} onShow={onShowTexture} />
+        : tab === "memory" ? <Memory memory={memory} value={memoryOf} /> : stop.crossing === "up" ? (
         <>
           <h4>What {stop.from} changed</h4>
           <Changes stop={stop} />
@@ -130,7 +132,7 @@ function Views({ stop, memory, memoryOf, onMemory }) {
 function headline(state) {
   const { status, stop, target, exit, message } = state;
   if (status === "building") return `Building ${target}…`;
-  if (status === "running") return `Running ${target ?? ""}…`;
+  if (status === "running") return `Running ${target ?? ""}… (a program's window may open behind others; its icon is in the Dock)`;
   if (status === "failed") return `Could not debug ${target ?? ""}: ${message}`;
   if (status === "exited") return `${target ?? "The program"} exited${exit?.code != null ? ` with code ${exit.code}` : ""}`;
   if (status === "stopped" && stop) {
@@ -139,11 +141,11 @@ function headline(state) {
     const at = here ? `${shortFunction(here.function, here.module)} in ${here.module}` : stop.module;
     if (stop.crossing === "up") {
       const returned = stop.returning ? `${shortFunction(stop.returning, stop.from)} in ${stop.from}` : stop.from;
-      return `Back in ${at} from ${returned}${changeSummary(stop)}`;
+      return `Back in ${at} from ${returned}${changeSummary(stop)}${gpuSummary(stop.gpu)}`;
     }
     if (!stop.from) return `Entered ${at}`;
     const from = caller ? `${shortFunction(caller.function, caller.module)} in ${caller.module}` : stop.from;
-    return `Entered ${at} from ${from}`;
+    return `Entered ${at} from ${from}${gpuSummary(stop.gpu)}`;
   }
   return "";
 }
@@ -187,7 +189,8 @@ export default function DebugPanel({ debug, onSelectModule }) {
               </li>
             ))}
           </ol>
-          <Views key={state.stop.stack?.[0]?.function + state.stop.crossing} stop={state.stop} memory={state.memory} memoryOf={memoryOf} onMemory={onMemory} />
+          <Views key={state.stop.stack?.[0]?.function + state.stop.crossing} stop={state.stop} memory={state.memory} memoryOf={memoryOf} onMemory={onMemory}
+            textures={state.textures} onShowTexture={debug.readTexture} />
         </div>
       )}
       {open && state.status === "exited" && state.exit?.output && <pre className="debug-output">{state.exit.output}</pre>}
