@@ -1,0 +1,425 @@
+// Records what a program asks Metal to do, for Vantage's debugger, the way
+// GPU debuggers such as RenderDoc see a program: by sitting between it and the
+// graphics API. The debugger injects this library at launch
+// (DYLD_INSERT_LIBRARIES); it hooks Metal's methods through the Objective-C
+// runtime, so it sees every Metal call whatever made it (wgpu, or Metal used
+// directly), and appends one JSON line per call to a log in memory. At each
+// stop the debugger reads the log from where it last stopped reading, so each
+// step of the program is shown with the Metal calls it made.
+//
+// Metal's classes are private and differ per GPU, so each is hooked the first
+// time an object of it turns up: the device's at load, and then the classes of
+// what the device makes (queues, command buffers, encoders, textures, buffers).
+//
+// `vantage_metal_snapshot` copies a texture into memory the debugger can read,
+// for showing it as an image; the debugger calls it while the program is
+// stopped.
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <objc/runtime.h>
+#import <os/lock.h>
+
+// The log: JSON lines, and how many bytes of it there are. Read by the debugger.
+__attribute__((visibility("default"))) char *vantage_metal_log = NULL;
+__attribute__((visibility("default"))) size_t vantage_metal_log_length = 0;
+static size_t log_capacity = 0;
+static unsigned long long sequence = 0;
+static os_unfair_lock log_lock = OS_UNFAIR_LOCK_INIT;
+
+// The last texture snapshot: its pixels, rows of `bytes_per_row` bytes.
+__attribute__((visibility("default"))) void *vantage_metal_pixels = NULL;
+__attribute__((visibility("default"))) size_t vantage_metal_pixels_length = 0;
+
+static id<MTLCommandQueue> snapshot_queue = nil;
+// Set while Vantage itself uses Metal, which is not the program's doing.
+static BOOL quiet = NO;
+static NSMutableSet<NSString *> *hooked = nil;
+
+static void append(NSString *line) {
+    const char *bytes = line.UTF8String;
+    size_t length = strlen(bytes);
+    os_unfair_lock_lock(&log_lock);
+    if (vantage_metal_log_length + length + 1 > log_capacity) {
+        size_t capacity = log_capacity ? log_capacity * 2 : 1 << 20;
+        while (capacity < vantage_metal_log_length + length + 1) capacity *= 2;
+        char *grown = realloc(vantage_metal_log, capacity);
+        if (!grown) {
+            os_unfair_lock_unlock(&log_lock);
+            return;
+        }
+        vantage_metal_log = grown;
+        log_capacity = capacity;
+    }
+    memcpy(vantage_metal_log + vantage_metal_log_length, bytes, length);
+    vantage_metal_log[vantage_metal_log_length + length] = '\n';
+    vantage_metal_log_length += length + 1;
+    os_unfair_lock_unlock(&log_lock);
+}
+
+// One call, as a JSON object: `op` and the fields given.
+static void record(NSString *op, NSDictionary *fields) {
+    if (quiet) return;
+    NSMutableDictionary *entry = [fields mutableCopy] ?: [NSMutableDictionary dictionary];
+    entry[@"op"] = op;
+    os_unfair_lock_lock(&log_lock);
+    entry[@"n"] = @(++sequence);
+    os_unfair_lock_unlock(&log_lock);
+    NSData *json = [NSJSONSerialization dataWithJSONObject:entry options:0 error:nil];
+    if (json) append([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding]);
+}
+
+static NSString *ref(id object) {
+    return object ? [NSString stringWithFormat:@"0x%lx", (unsigned long)(uintptr_t)(__bridge void *)object] : @"";
+}
+
+// The original implementations of hooked methods, by class and selector:
+// classes can share a selector (every encoder has `endEncoding`) and each
+// keeps its own.
+typedef struct {
+    Class cls;
+    SEL selector;
+    IMP original;
+} Hooked;
+static Hooked originals[256];
+static int original_count = 0;
+
+// The original implementation of `selector` for `object`, looked up through
+// its class and superclasses.
+static IMP original(id object, SEL selector) {
+    for (Class cls = object_getClass(object); cls; cls = class_getSuperclass(cls)) {
+        for (int index = 0; index < original_count; index++) {
+            if (originals[index].cls == cls && originals[index].selector == selector) return originals[index].original;
+        }
+    }
+    return NULL;
+}
+
+// Replaces `selector`'s method on `cls` with `block`, which reaches the
+// original through `original`. Each class and selector once.
+static void hook(Class cls, SEL selector, id block) {
+    @synchronized(hooked) {
+        NSString *key = [NSString stringWithFormat:@"%s %s", class_getName(cls), sel_getName(selector)];
+        if ([hooked containsObject:key] || original_count == 256) return;
+        Method method = class_getInstanceMethod(cls, selector);
+        if (!method) return;
+        [hooked addObject:key];
+        IMP previous = method_getImplementation(method);
+        // On the class itself, so a superclass shared with others is untouched.
+        IMP replacement = imp_implementationWithBlock(block);
+        if (!class_addMethod(cls, selector, replacement, method_getTypeEncoding(method))) {
+            method_setImplementation(method, replacement);
+        }
+        originals[original_count++] = (Hooked){cls, selector, previous};
+    }
+}
+
+static NSDictionary *describeTexture(id<MTLTexture> texture) {
+    return @{
+        @"id": ref(texture),
+        @"label": texture.label ?: @"",
+        @"width": @(texture.width),
+        @"height": @(texture.height),
+        @"format": @(texture.pixelFormat),
+        @"usage": @(texture.usage),
+        @"storage": @(texture.storageMode),
+        @"framebufferOnly": @(texture.framebufferOnly),
+    };
+}
+
+static void hookResource(id object);
+static void hookEncoder(id encoder);
+static void hookCommandBuffer(id buffer);
+
+// --- Resources -------------------------------------------------------------
+
+
+static void hookResource(id object) {
+    Class cls = object_getClass(object);
+    if ([object conformsToProtocol:@protocol(MTLTexture)]) {
+        hook(cls, @selector(setLabel:), ^(id self, NSString *label) {
+            ((void (*)(id, SEL, NSString *))original(self, @selector(setLabel:)))(self, @selector(setLabel:), label);
+            record(@"label", @{@"id": ref(self), @"label": label ?: @""});
+        });
+        hook(cls, @selector(replaceRegion:mipmapLevel:withBytes:bytesPerRow:),
+             ^(id self, MTLRegion region, NSUInteger level, const void *bytes, NSUInteger perRow) {
+                 ((void (*)(id, SEL, MTLRegion, NSUInteger, const void *, NSUInteger))original(self, @selector(replaceRegion:mipmapLevel:withBytes:bytesPerRow:)))(self, @selector(replaceRegion:mipmapLevel:withBytes:bytesPerRow:), region, level, bytes, perRow);
+                 record(@"write texture", @{@"id": ref(self), @"width": @(region.size.width), @"height": @(region.size.height)});
+             });
+    } else if ([object conformsToProtocol:@protocol(MTLBuffer)]) {
+        hook(cls, @selector(setLabel:), ^(id self, NSString *label) {
+            ((void (*)(id, SEL, NSString *))original(self, @selector(setLabel:)))(self, @selector(setLabel:), label);
+            record(@"label", @{@"id": ref(self), @"label": label ?: @""});
+        });
+    }
+}
+
+// --- Device ----------------------------------------------------------------
+
+
+static void hookDevice(id<MTLDevice> device) {
+    Class cls = object_getClass(device);
+    hook(cls, @selector(newTextureWithDescriptor:), ^id(id self, MTLTextureDescriptor *descriptor) {
+        id texture = ((id (*)(id, SEL, MTLTextureDescriptor *))original(self, @selector(newTextureWithDescriptor:)))(self, @selector(newTextureWithDescriptor:), descriptor);
+        if (texture) {
+            hookResource(texture);
+            record(@"new texture", describeTexture(texture));
+        }
+        return texture;
+    });
+    hook(cls, @selector(newBufferWithLength:options:), ^id(id self, NSUInteger length, MTLResourceOptions options) {
+        id buffer = ((id (*)(id, SEL, NSUInteger, MTLResourceOptions))original(self, @selector(newBufferWithLength:options:)))(self, @selector(newBufferWithLength:options:), length, options);
+        if (buffer) {
+            hookResource(buffer);
+            record(@"new buffer", @{@"id": ref(buffer), @"length": @(length), @"options": @(options)});
+        }
+        return buffer;
+    });
+    hook(cls, @selector(newBufferWithBytes:length:options:),
+         ^id(id self, const void *bytes, NSUInteger length, MTLResourceOptions options) {
+             id buffer = ((id (*)(id, SEL, const void *, NSUInteger, MTLResourceOptions))original(self, @selector(newBufferWithBytes:length:options:)))(self, @selector(newBufferWithBytes:length:options:), bytes, length, options);
+             if (buffer) {
+                 hookResource(buffer);
+                 record(@"new buffer", @{@"id": ref(buffer), @"length": @(length), @"options": @(options)});
+             }
+             return buffer;
+         });
+    id (^queue)(id) = ^id(id made) {
+        if (made) {
+            if (!snapshot_queue && !quiet) {
+                quiet = YES;
+                snapshot_queue = [device newCommandQueue];
+                quiet = NO;
+            }
+            Class queueClass = object_getClass(made);
+            hook(queueClass, @selector(commandBuffer), ^id(id self) {
+                id buffer = ((id (*)(id, SEL))original(self, @selector(commandBuffer)))(self, @selector(commandBuffer));
+                if (buffer) hookCommandBuffer(buffer);
+                return buffer;
+            });
+            hook(queueClass, @selector(commandBufferWithUnretainedReferences), ^id(id self) {
+                id buffer = ((id (*)(id, SEL))original(self, @selector(commandBufferWithUnretainedReferences)))(self, @selector(commandBufferWithUnretainedReferences));
+                if (buffer) hookCommandBuffer(buffer);
+                return buffer;
+            });
+            hook(queueClass, @selector(commandBufferWithDescriptor:), ^id(id self, id descriptor) {
+                id buffer = ((id (*)(id, SEL, id))original(self, @selector(commandBufferWithDescriptor:)))(self, @selector(commandBufferWithDescriptor:), descriptor);
+                if (buffer) hookCommandBuffer(buffer);
+                return buffer;
+            });
+        }
+        return made;
+    };
+    hook(cls, @selector(newCommandQueue), ^id(id self) {
+        return queue(((id (*)(id, SEL))original(self, @selector(newCommandQueue)))(self, @selector(newCommandQueue)));
+    });
+    hook(cls, @selector(newCommandQueueWithMaxCommandBufferCount:), ^id(id self, NSUInteger count) {
+        return queue(((id (*)(id, SEL, NSUInteger))original(self, @selector(newCommandQueueWithMaxCommandBufferCount:)))(self, @selector(newCommandQueueWithMaxCommandBufferCount:), count));
+    });
+}
+
+// --- Command buffers -------------------------------------------------------
+
+
+static NSArray *attachments(MTLRenderPassDescriptor *pass) {
+    NSMutableArray *written = [NSMutableArray array];
+    for (NSUInteger index = 0; index < 8; index++) {
+        MTLRenderPassColorAttachmentDescriptor *color = pass.colorAttachments[index];
+        if (!color.texture) continue;
+        [written addObject:@{@"role": [NSString stringWithFormat:@"color %lu", (unsigned long)index],
+                             @"texture": describeTexture(color.texture),
+                             @"load": @(color.loadAction), @"store": @(color.storeAction)}];
+    }
+    if (pass.depthAttachment.texture) {
+        [written addObject:@{@"role": @"depth", @"texture": describeTexture(pass.depthAttachment.texture),
+                             @"load": @(pass.depthAttachment.loadAction), @"store": @(pass.depthAttachment.storeAction)}];
+    }
+    return written;
+}
+
+static void hookCommandBuffer(id buffer) {
+    Class cls = object_getClass(buffer);
+    hook(cls, @selector(renderCommandEncoderWithDescriptor:), ^id(id self, MTLRenderPassDescriptor *pass) {
+        id encoder = ((id (*)(id, SEL, MTLRenderPassDescriptor *))original(self, @selector(renderCommandEncoderWithDescriptor:)))(self, @selector(renderCommandEncoderWithDescriptor:), pass);
+        if (encoder) {
+            hookEncoder(encoder);
+            record(@"render pass", @{@"encoder": ref(encoder), @"commands": ref(self), @"attachments": attachments(pass)});
+        }
+        return encoder;
+    });
+    hook(cls, @selector(computeCommandEncoder), ^id(id self) {
+        id encoder = ((id (*)(id, SEL))original(self, @selector(computeCommandEncoder)))(self, @selector(computeCommandEncoder));
+        if (encoder) {
+            hookEncoder(encoder);
+            record(@"compute pass", @{@"encoder": ref(encoder), @"commands": ref(self)});
+        }
+        return encoder;
+    });
+    hook(cls, @selector(computeCommandEncoderWithDispatchType:), ^id(id self, MTLDispatchType type) {
+        id encoder = ((id (*)(id, SEL, MTLDispatchType))original(self, @selector(computeCommandEncoderWithDispatchType:)))(self, @selector(computeCommandEncoderWithDispatchType:), type);
+        if (encoder) {
+            hookEncoder(encoder);
+            record(@"compute pass", @{@"encoder": ref(encoder), @"commands": ref(self)});
+        }
+        return encoder;
+    });
+    hook(cls, @selector(blitCommandEncoder), ^id(id self) {
+        id encoder = ((id (*)(id, SEL))original(self, @selector(blitCommandEncoder)))(self, @selector(blitCommandEncoder));
+        if (encoder) {
+            hookEncoder(encoder);
+            record(@"copy pass", @{@"encoder": ref(encoder), @"commands": ref(self)});
+        }
+        return encoder;
+    });
+    hook(cls, @selector(commit), ^(id self) {
+        id commands = self;
+        [self addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            record(@"completed", @{@"commands": ref(commands), @"error": done.error.localizedDescription ?: @""});
+        }];
+        ((void (*)(id, SEL))original(self, @selector(commit)))(self, @selector(commit));
+        record(@"commit", @{@"commands": ref(self)});
+    });
+    hook(cls, @selector(presentDrawable:), ^(id self, id drawable) {
+        ((void (*)(id, SEL, id))original(self, @selector(presentDrawable:)))(self, @selector(presentDrawable:), drawable);
+        record(@"present", @{@"commands": ref(self)});
+    });
+}
+
+// --- Encoders --------------------------------------------------------------
+
+static NSMutableDictionary<NSString *, NSNumber *> *draws = nil;
+
+static void counted(id encoder, NSString *what) {
+    @synchronized(draws) {
+        NSString *key = [NSString stringWithFormat:@"%@ %@", ref(encoder), what];
+        draws[key] = @(draws[key].integerValue + 1);
+    }
+}
+
+static void hookEncoder(id encoder) {
+    Class cls = object_getClass(encoder);
+    hook(cls, @selector(endEncoding), ^(id self) {
+        ((void (*)(id, SEL))original(self, @selector(endEncoding)))(self, @selector(endEncoding));
+        NSMutableDictionary *counts = [NSMutableDictionary dictionary];
+        @synchronized(draws) {
+            NSString *prefix = [ref(self) stringByAppendingString:@" "];
+            for (NSString *key in draws.allKeys) {
+                if (![key hasPrefix:prefix]) continue;
+                counts[[key substringFromIndex:prefix.length]] = draws[key];
+                [draws removeObjectForKey:key];
+            }
+        }
+        record(@"end pass", @{@"encoder": ref(self), @"counts": counts});
+    });
+    if ([encoder conformsToProtocol:@protocol(MTLRenderCommandEncoder)]) {
+        hook(cls, @selector(drawPrimitives:vertexStart:vertexCount:),
+             ^(id self, MTLPrimitiveType type, NSUInteger start, NSUInteger count) {
+                 ((void (*)(id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger))original(self, @selector(drawPrimitives:vertexStart:vertexCount:)))(self, @selector(drawPrimitives:vertexStart:vertexCount:), type, start, count);
+                 counted(self, @"draws");
+             });
+        hook(cls, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:),
+             ^(id self, MTLPrimitiveType type, NSUInteger start, NSUInteger count, NSUInteger instances) {
+                 ((void (*)(id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger, NSUInteger))original(self, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:)))(self, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:), type, start, count, instances);
+                 counted(self, @"draws");
+             });
+        hook(cls, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:),
+             ^(id self, MTLPrimitiveType type, NSUInteger count, MTLIndexType indexType, id indices, NSUInteger offset) {
+                 ((void (*)(id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType, id, NSUInteger))original(self, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:)))(self, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:), type, count, indexType, indices, offset);
+                 counted(self, @"draws");
+             });
+        hook(cls, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:),
+             ^(id self, MTLPrimitiveType type, NSUInteger count, MTLIndexType indexType, id indices, NSUInteger offset, NSUInteger instances) {
+                 ((void (*)(id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType, id, NSUInteger, NSUInteger))original(self, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:)))(self, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:), type, count,
+                     indexType, indices, offset, instances);
+                 counted(self, @"draws");
+             });
+    } else if ([encoder conformsToProtocol:@protocol(MTLComputeCommandEncoder)]) {
+        hook(cls, @selector(dispatchThreadgroups:threadsPerThreadgroup:), ^(id self, MTLSize groups, MTLSize threads) {
+            ((void (*)(id, SEL, MTLSize, MTLSize))original(self, @selector(dispatchThreadgroups:threadsPerThreadgroup:)))(self, @selector(dispatchThreadgroups:threadsPerThreadgroup:), groups, threads);
+            counted(self, @"dispatches");
+        });
+        hook(cls, @selector(dispatchThreads:threadsPerThreadgroup:), ^(id self, MTLSize grid, MTLSize threads) {
+            ((void (*)(id, SEL, MTLSize, MTLSize))original(self, @selector(dispatchThreads:threadsPerThreadgroup:)))(self, @selector(dispatchThreads:threadsPerThreadgroup:), grid, threads);
+            counted(self, @"dispatches");
+        });
+    } else if ([encoder conformsToProtocol:@protocol(MTLBlitCommandEncoder)]) {
+        hook(cls, @selector(copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:),
+             ^(id self, id source, NSUInteger sourceOffset, id destination, NSUInteger destinationOffset, NSUInteger size) {
+                 ((void (*)(id, SEL, id, NSUInteger, id, NSUInteger, NSUInteger))original(self, @selector(copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:)))(self, @selector(copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:), source, sourceOffset, destination, destinationOffset, size);
+                 record(@"copy", @{@"encoder": ref(self), @"from": ref(source), @"to": ref(destination), @"bytes": @(size)});
+             });
+        hook(cls, @selector(copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:),
+             ^(id self, id source, NSUInteger offset, NSUInteger perRow, NSUInteger perImage, MTLSize size, id texture, NSUInteger slice,
+               NSUInteger level, MTLOrigin origin) {
+                 ((void (*)(id, SEL, id, NSUInteger, NSUInteger, NSUInteger, MTLSize, id, NSUInteger, NSUInteger, MTLOrigin))original(self, @selector(copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:)))(self, @selector(copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:),
+                     source, offset, perRow, perImage, size, texture, slice, level, origin);
+                 record(@"copy", @{@"encoder": ref(self), @"from": ref(source), @"to": ref(texture),
+                                   @"width": @(size.width), @"height": @(size.height)});
+             });
+        hook(cls, @selector(copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:),
+             ^(id self, id source, NSUInteger sourceSlice, NSUInteger sourceLevel, MTLOrigin sourceOrigin, MTLSize size, id destination,
+               NSUInteger destinationSlice, NSUInteger destinationLevel, MTLOrigin destinationOrigin) {
+                 ((void (*)(id, SEL, id, NSUInteger, NSUInteger, MTLOrigin, MTLSize, id, NSUInteger, NSUInteger, MTLOrigin))original(self, @selector(copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:)))(self, @selector(copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:),
+                     source, sourceSlice, sourceLevel, sourceOrigin, size, destination, destinationSlice, destinationLevel, destinationOrigin);
+                 record(@"copy", @{@"encoder": ref(self), @"from": ref(source), @"to": ref(destination),
+                                   @"width": @(size.width), @"height": @(size.height)});
+             });
+    }
+}
+
+// --- Snapshots ---------------------------------------------------------------
+
+// Copies level 0 of `texture` into `vantage_metal_pixels`, waiting for the GPU,
+// and returns how many bytes there are per row; 0 if it cannot be read (a
+// drawable the program only renders to, or no queue yet).
+__attribute__((visibility("default"))) size_t vantage_metal_snapshot(uintptr_t address) {
+    id<MTLTexture> texture = (__bridge id<MTLTexture>)(void *)address;
+    if (!texture || !snapshot_queue || texture.framebufferOnly) return 0;
+    NSUInteger width = texture.width, height = texture.height;
+    // Up to 16 bytes a pixel covers the usual colour and depth formats.
+    NSUInteger perPixel = 16;
+    switch (texture.pixelFormat) {
+        case MTLPixelFormatRGBA8Unorm:
+        case MTLPixelFormatRGBA8Unorm_sRGB:
+        case MTLPixelFormatBGRA8Unorm:
+        case MTLPixelFormatBGRA8Unorm_sRGB:
+        case MTLPixelFormatDepth32Float:
+        case MTLPixelFormatR32Float:
+            perPixel = 4;
+            break;
+        case MTLPixelFormatRGBA16Float:
+            perPixel = 8;
+            break;
+        default:
+            break;
+    }
+    NSUInteger perRow = width * perPixel;
+    quiet = YES;
+    id<MTLBuffer> copy = [snapshot_queue.device newBufferWithLength:perRow * height options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> commands = [snapshot_queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+    [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(width, height, 1)
+                 toBuffer:copy destinationOffset:0 destinationBytesPerRow:perRow destinationBytesPerImage:perRow * height];
+    [blit endEncoding];
+    [commands commit];
+    [commands waitUntilCompleted];
+    quiet = NO;
+    if (commands.error) return 0;
+    free(vantage_metal_pixels);
+    vantage_metal_pixels = malloc(perRow * height);
+    memcpy(vantage_metal_pixels, copy.contents, perRow * height);
+    vantage_metal_pixels_length = perRow * height;
+    return perRow;
+}
+
+__attribute__((constructor)) static void start(void) {
+    hooked = [NSMutableSet set];
+    draws = [NSMutableDictionary dictionary];
+    @autoreleasepool {
+        // Every device the program can get: the default, and the others.
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        if (device) hookDevice(device);
+        for (id<MTLDevice> other in MTLCopyAllDevices()) hookDevice(other);
+        record(@"loaded", @{@"device": device.name ?: @""});
+    }
+}

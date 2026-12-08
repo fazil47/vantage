@@ -23,6 +23,7 @@ Commands:
 Events: started, stopped, memory, exited, error.
 """
 
+import base64
 import json
 import os
 import re
@@ -153,6 +154,117 @@ def differences(before, after, path):
     return found
 
 
+MAX_GPU_CALLS = 400
+
+
+class Gpu:
+    """What the program asks Metal to do, from the log `metal.m` keeps in its
+    memory, and its textures read back as images."""
+
+    def __init__(self, session):
+        self.session = session
+        self.read = 0
+        # Every texture and buffer seen, by id: as made, with its label.
+        self.resources = {}
+
+    def address(self, name):
+        target = self.session.target
+        for context in target.FindSymbols(name):
+            address = context.GetSymbol().GetStartAddress().GetLoadAddress(target)
+            if address != lldb.LLDB_INVALID_ADDRESS:
+                return address
+        return None
+
+    def read_unsigned(self, name):
+        address = self.address(name)
+        if address is None:
+            return None
+        error = lldb.SBError()
+        value = self.session.process.ReadUnsignedFromMemory(address, 8, error)
+        return value if error.Success() else None
+
+    def since_last_stop(self):
+        """The Metal calls made since the last stop, and the resources they
+        name; None when the recorder is not in the program."""
+        length = self.read_unsigned("vantage_metal_log_length")
+        log = self.read_unsigned("vantage_metal_log")
+        if length is None or log is None:
+            return None
+        calls = []
+        if length > self.read and log:
+            error = lldb.SBError()
+            data = self.session.process.ReadMemory(log + self.read, length - self.read, error)
+            if error.Success():
+                self.read = length
+                for line in data.decode("utf-8", "replace").splitlines():
+                    try:
+                        calls.append(json.loads(line))
+                    except ValueError:
+                        continue
+        named = set()
+        for call in calls:
+            self.learn(call)
+            for key in ("id", "to", "from"):
+                if call.get(key):
+                    named.add(call[key])
+            for attachment in call.get("attachments", []):
+                named.add(attachment["texture"]["id"])
+        return {
+            "calls": calls[:MAX_GPU_CALLS],
+            "more": max(0, len(calls) - MAX_GPU_CALLS),
+            "resources": {id: self.resources[id] for id in named if id in self.resources},
+        }
+
+    def learn(self, call):
+        op = call.get("op")
+        if op == "new texture":
+            self.resources[call["id"]] = dict(call, kind="texture")
+        elif op == "new buffer":
+            self.resources[call["id"]] = dict(call, kind="buffer")
+        elif op == "label" and call["id"] in self.resources:
+            self.resources[call["id"]]["label"] = call["label"]
+        for attachment in call.get("attachments", []):
+            texture = attachment["texture"]
+            known = self.resources.setdefault(texture["id"], dict(texture, kind="texture"))
+            if texture.get("label"):
+                known["label"] = texture["label"]
+
+    def texture(self, id):
+        """Reads texture `id` back, the GPU's work on it done, and sends its
+        pixels."""
+        thread = self.session.thread()
+        frame = thread.GetFrameAtIndex(0)
+        options = lldb.SBExpressionOptions()
+        options.SetLanguage(lldb.eLanguageTypeC)
+        # The GPU's own threads must run for its work to finish.
+        options.SetTryAllThreads(True)
+        options.SetTimeoutInMicroSeconds(10_000_000)
+        result = frame.EvaluateExpression(f"(unsigned long)vantage_metal_snapshot((unsigned long){int(id, 16)})", options)
+        per_row = result.GetValueAsUnsigned(0) if result.GetError().Success() else 0
+        info = self.resources.get(id, {})
+        if not per_row:
+            reason = "it is only ever drawn to (a window's drawable)" if info.get("framebufferOnly") else (
+                result.GetError().GetCString() or "Metal could not copy it")
+            send({"event": "texture", "id": id, "error": f"cannot read this texture: {reason}"})
+            return
+        length = self.read_unsigned("vantage_metal_pixels_length") or 0
+        pixels = self.read_unsigned("vantage_metal_pixels")
+        error = lldb.SBError()
+        data = self.session.process.ReadMemory(pixels, length, error) if pixels and length else b""
+        if not error.Success():
+            send({"event": "texture", "id": id, "error": error.GetCString() or "could not read its pixels"})
+            return
+        send({
+            "event": "texture",
+            "id": id,
+            "width": info.get("width"),
+            "height": info.get("height"),
+            "format": info.get("format"),
+            "perRow": per_row,
+            "pixels": base64.b64encode(data).decode("ascii"),
+        })
+
+
 class Session:
     def __init__(self, command):
         self.debugger = lldb.SBDebugger.Create()
@@ -174,9 +286,13 @@ class Session:
         # The program gets the server's environment, as it would run from the
         # same shell (a quint-connect test finds `quint` on its PATH); lldb
         # otherwise starts it with none. Not this adapter's own Python path.
-        info.SetEnvironmentEntries(
-            [f"{name}={value}" for name, value in os.environ.items() if name != "PYTHONPATH"], False
-        )
+        environment = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+        # Vantage's Metal recorder (`metal.m`), when the server built it.
+        if command.get("metal"):
+            inserted = environment.get("DYLD_INSERT_LIBRARIES")
+            environment["DYLD_INSERT_LIBRARIES"] = command["metal"] + (":" + inserted if inserted else "")
+        info.SetEnvironmentEntries([f"{name}={value}" for name, value in environment.items()], False)
+        self.gpu = Gpu(self)
         output = command["output"]
         info.AddOpenFileAction(0, "/dev/null", True, False)
         info.AddOpenFileAction(1, output, False, True)
@@ -333,6 +449,8 @@ class Session:
             "stack": stack,
             # Going up, the function of the module left that returned.
             "returning": returning,
+            # What the program asked Metal to do since the last stop.
+            "gpu": self.gpu.since_last_stop(),
         }
         if crossing == "up":
             event["changed"], event["values"] = self.changes(left, frame)
@@ -447,6 +565,8 @@ def main():
                 session.step()
             elif kind == "memory":
                 session.memory(command["address"], command["size"])
+            elif kind == "texture":
+                session.gpu.texture(command["id"])
             elif kind == "stop":
                 session.stop()
                 send({"event": "exited", "code": None})

@@ -22,6 +22,8 @@ use tokio::sync::{Mutex, broadcast};
 use crate::analysis::{CodeRegion, RustTest};
 
 const ADAPTER: &str = include_str!("debugger/adapter.py");
+/// Records the program's Metal calls; see the file.
+const METAL_RECORDER: &str = include_str!("debugger/metal.m");
 
 /// What to run: one test of a crate, or a crate's program.
 #[derive(Debug, Clone)]
@@ -38,6 +40,8 @@ pub(super) enum Request {
     Step,
     Stop,
     Memory { address: u64, size: u64 },
+    /// Read a Metal texture back, by the id the recorder gave it.
+    Texture { id: String },
 }
 
 pub(super) struct Debugger {
@@ -146,6 +150,7 @@ impl Debugger {
         let adapter = folder.path().join("adapter.py");
         std::fs::write(&adapter, ADAPTER)?;
         let output = folder.path().join("output.txt");
+        let metal = build_metal_recorder(folder.path()).await;
         let python_path = lldb_python_path().await?;
         let mut child = Command::new("xcrun")
             .args(["python3", "-u"])
@@ -175,6 +180,7 @@ impl Debugger {
                 "regions": regions,
                 "skip": skip,
                 "output": output,
+                "metal": metal,
             }),
         )
         .await?;
@@ -246,6 +252,7 @@ impl Debugger {
             Request::Memory { address, size } => {
                 json!({ "cmd": "memory", "address": address, "size": size })
             }
+            Request::Texture { id } => json!({ "cmd": "texture", "id": id }),
             Request::Stop => unreachable!(),
         };
         send(session, message).await
@@ -277,6 +284,25 @@ async fn send(session: &mut Session, message: Value) -> anyhow::Result<()> {
         .write_all(line.as_bytes())
         .await
         .context("the debugger has ended")
+}
+
+/// The Metal recorder built into `folder` with the command line tools' clang,
+/// for the adapter to inject; none if it cannot be built, and the program
+/// runs without it.
+async fn build_metal_recorder(folder: &Path) -> Option<PathBuf> {
+    let source = folder.join("metal.m");
+    let library = folder.join("libvantage_metal.dylib");
+    std::fs::write(&source, METAL_RECORDER).ok()?;
+    let built = Command::new("xcrun")
+        .args(["clang", "-dynamiclib", "-fobjc-arc", "-framework", "Metal", "-framework", "Foundation", "-o"])
+        .arg(&library)
+        .arg(&source)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .ok()?;
+    built.success().then_some(library)
 }
 
 /// Where lldb's Python module is (`xcrun lldb -P`).
