@@ -1,6 +1,6 @@
-# documenter
+# Vantage
 
-`documenter` is an editor-agnostic Rust language server that opens a local,
+`vantage` is an editor-agnostic Rust language server that opens a local,
 documentation-centric view of a codebase: its Rust crates and the JavaScript
 packages alongside them. Its web workspace combines an interactive module
 dependency graph, native module documentation, the module source in an editor
@@ -10,11 +10,11 @@ drawings.
 ## Build
 
 The generated web application is embedded in the Rust binary. Rebuild it after
-changing anything under `documenter/web/src`:
+changing anything under `vantage/web/src`:
 
 ```sh
-npm --prefix documenter/web ci
-npm --prefix documenter/web run build
+npm --prefix vantage/web ci
+npm --prefix vantage/web run build
 cargo build
 ```
 
@@ -23,13 +23,13 @@ Run the checks with:
 ```sh
 cargo test --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
-cargo build -p documenter_zed --target wasm32-wasip2
-npm --prefix documenter/web test
-npm --prefix documenter/web run models
-npm --prefix documenter/web audit --omit=dev
+cargo build -p vantage_zed --target wasm32-wasip2
+npm --prefix vantage/web test
+npm --prefix vantage/web run models
+npm --prefix vantage/web audit --omit=dev
 ```
 
-The Rust and web tests compare parts of documenter with Lean oracles (the
+The Rust and web tests compare parts of vantage with Lean oracles (the
 analysis, path safety, notes folder names, and Helix's change sets), which need
 [Lean](https://lean-lang.org) (`brew install elan-init`); `lake build` checks
 the oracles' proofs. Without Lake, those comparisons are skipped. The Quint
@@ -40,10 +40,10 @@ tools come with `npm ci`.
 Configure an LSP client to start this command for Rust workspaces:
 
 ```sh
-documenter lsp
+vantage lsp
 ```
 
-The editor supplies the workspace root through LSP. `documenter lsp --root
+The editor supplies the workspace root through LSP. `vantage lsp --root
 /path/to/workspace` is available for clients that cannot do that. Invoke the
 **Open documentation workspace** code action from a Rust file; the server starts
 on a random `127.0.0.1` port and opens the authenticated URL in the default
@@ -54,12 +54,12 @@ browser.
 Serve the documentation workspace directly from a terminal:
 
 ```sh
-documenter serve
+vantage serve
 ```
 
 The server analyzes the Cargo workspace at or above the current directory, or
 at `--root /path/to/workspace`, and fails if none is found. It prints the
-authenticated URL as `documenter: serving <url>`, opens it in the default
+authenticated URL as `vantage: serving <url>`, opens it in the default
 browser unless `--no-open` is given, and runs until `Ctrl-C`. File changes are
 picked up by the server's own watcher.
 
@@ -69,28 +69,28 @@ The same analysis answers questions as plain text, without a server or a
 browser. Module names are full ids or unique suffixes such as `server::watch`:
 
 ```sh
-documenter modules              # every module as a tree, with its file and summary
-documenter module server        # docs, items, tests, dependencies, notes
-documenter graph                # each module and the modules it uses
-documenter graph --json         # every module with its docs and items, and every edge
-documenter path lsp watch       # the shortest chain of dependencies between two modules
+vantage modules              # every module as a tree, with its file and summary
+vantage module server        # docs, items, tests, dependencies, notes
+vantage graph                # each module and the modules it uses
+vantage graph --json         # every module with its docs and items, and every edge
+vantage path lsp watch       # the shortest chain of dependencies between two modules
 ```
 
-A module can also be named by its file, such as `documenter/src/server.rs`.
-Each command takes `--root` like `documenter serve`. A module's notes folder is
-listed by `documenter module`, and the workspace's own by `documenter modules`,
+A module can also be named by its file, such as `vantage/src/server.rs`.
+Each command takes `--root` like `vantage serve`. A module's notes folder is
+listed by `vantage module`, and the workspace's own by `vantage modules`,
 so an agent can read or add notes there.
 
 ### Zed
 
 Install the native language server, then install the adapter in
-`documenter_zed` as a Zed dev extension:
+`vantage_zed` as a Zed dev extension:
 
 ```sh
-cargo install --path documenter --locked --force
+cargo install --path vantage --locked --force
 ```
 
-In Zed, run **zed: install dev extension** and select the `documenter_zed`
+In Zed, run **zed: install dev extension** and select the `vantage_zed`
 directory. Open a Rust file and invoke **Open documentation workspace** from the
 code actions menu (`Cmd+.` on macOS or `Ctrl+.` on Windows/Linux).
 
@@ -102,8 +102,8 @@ They are personal, so they live outside the repository, in a folder per
 workspace and module:
 
 ```text
-~/.documenter/notes/<workspace>/<crate>/<module_path>/<note>.md
-~/.documenter/notes/<workspace>/<note>.md        # about the whole workspace
+~/.vantage/notes/<workspace>/<crate>/<module_path>/<note>.md
+~/.vantage/notes/<workspace>/<note>.md        # about the whole workspace
 ```
 
 `<workspace>` is the workspace's absolute path with each `/` replaced by `-`
@@ -114,6 +114,12 @@ title is edited. The explanations and explorations that older versions kept in
 the repository (`src/**/explanations/`, `src/**/explorations/`, and drawings
 under `.documenter/`) are no longer read; move any you want to keep into the
 folder above.
+
+Vantage was called documenter before. On first use it moves
+`~/.documenter/notes` to `~/.vantage/notes` and
+`~/.config/documenter/settings.json` to `~/.config/vantage/settings.json`, and
+it still reads a project's `.documenter/config.toml` when there is no
+`.vantage/config.toml`.
 
 The module graph's dependency edges come from `use` declarations and from module
 paths used in code, such as `child::run()`.
@@ -171,7 +177,7 @@ Projects can contract structural modules into their parents in the graph by
 matching exact final module names:
 
 ```toml
-# .documenter/config.toml
+# .vantage/config.toml
 [module_graph]
 fold = ["interface", "internal"]
 ```
@@ -189,7 +195,7 @@ Drawings are editable SVG files with their Excalidraw scene embedded in the same
 file. They sit beside the notes that embed them, linked as `![Name](name.svg)`.
 
 Project-owned directory, module, and crate names use underscores. The Zed
-extension directory and Cargo package are named `documenter_zed`; reinstall a
+extension directory and Cargo package are named `vantage_zed`; reinstall a
 previous dev extension from this directory after updating an older checkout.
 
 Notes have **Source** and **Preview** modes; Source edits the Markdown in the
@@ -208,7 +214,7 @@ shows the module's Rust file with syntax highlighting and edits it in place. Sav
 follows the system's light or dark appearance.
 
 The source page's **Helix** toggle turns on Helix-style modal editing. The
-setting is saved in `~/.config/documenter/settings.json` (or under
+setting is saved in `~/.config/vantage/settings.json` (or under
 `$XDG_CONFIG_HOME`), so it survives restarts. It supports normal, insert, and select
 modes, counts, registers, macros, `.` repeat, search, multiple selections, match
 mode (`m`), `gw` jump labels, and a `:` command line (`:w`, `:q`, `:wq`,
@@ -219,7 +225,7 @@ note's drawings.
 Helix's language-server goto keys use rust-analyzer in Rust files and
 TypeScript 7's built-in server (`tsc --lsp`) in JavaScript and TypeScript
 files, when they are on `PATH` (`rustup component add rust-analyzer`,
-`npm install --global typescript@7`). Like Helix, documenter starts a file's
+`npm install --global typescript@7`). Like Helix, vantage starts a file's
 server when its source page opens in Helix mode, and the status line shows its
 progress while it indexes. A server that crashes or fails to start waits for
 the next goto key to start again:
@@ -251,12 +257,12 @@ workspace members yet.
 
 ## Tests, models and oracles
 
-`documenter module` lists a module's tests, including those in its inline
+`vantage module` lists a module's tests, including those in its inline
 `#[cfg(test)]` submodules (a test module in a file of its own is not read) and
 in `proptest!` blocks, which are marked as property tests; a JavaScript module's
 test files appear in its sidebar's file tree.
 
-Documenter checks parts of itself with Quint state models and Lean oracles,
+Vantage checks parts of itself with Quint state models and Lean oracles,
 kept in folders beside the modules they describe (`src/server/quint/`,
 `src/analysis/cfg/oracle/`). `npm run models` checks the models' invariants on
 random runs. Tests also replay random runs of a model against the code it

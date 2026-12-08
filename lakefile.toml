@@ -1,4 +1,4 @@
-# Lean oracles: reference definitions of what parts of documenter mean, kept in
+# Lean oracles: reference definitions of what parts of vantage mean, kept in
 # `oracle/` folders beside the modules they describe. Module names follow paths
 # under the library's source folder, e.g. `analysis.cfg.oracle.Cfg`. Add a glob
 # for each top-level module folder that holds oracles.
@@ -7,13 +7,13 @@ defaultTargets = ["oracle"]
 
 [[lean_lib]]
 name = "Oracles"
-srcDir = "documenter/src"
+srcDir = "vantage/src"
 globs = ["analysis.+", "notes.+", "server.+"]
 
 # Oracles for the web app's JavaScript modules.
 [[lean_lib]]
 name = "WebOracles"
-srcDir = "documenter/web/src"
+srcDir = "vantage/web/src"
 globs = ["helix.+"]
 
 # Answers queries from the Rust and web differential tests, one JSON object per line.

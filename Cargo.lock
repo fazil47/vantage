@@ -437,46 +437,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "documenter"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "base64",
- "clap",
- "convert_case",
- "http-body-util",
- "mime_guess",
- "notify",
- "open",
- "oxc_allocator",
- "oxc_ast",
- "oxc_ast_visit",
- "oxc_parser",
- "oxc_span",
- "proc-macro2",
- "proptest",
- "rust-embed",
- "serde",
- "serde_json",
- "syn 2.0.119",
- "tempfile",
- "tokio",
- "tokio-stream",
- "toml",
- "tower 0.5.3",
- "tower-lsp",
- "uuid",
-]
-
-[[package]]
-name = "documenter_zed"
-version = "0.1.0"
-dependencies = [
- "zed_extension_api",
-]
-
-[[package]]
 name = "dragonbox_ecma"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2307,6 +2267,46 @@ dependencies = [
  "getrandom",
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "vantage"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64",
+ "clap",
+ "convert_case",
+ "http-body-util",
+ "mime_guess",
+ "notify",
+ "open",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_span",
+ "proc-macro2",
+ "proptest",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "toml",
+ "tower 0.5.3",
+ "tower-lsp",
+ "uuid",
+]
+
+[[package]]
+name = "vantage_zed"
+version = "0.1.0"
+dependencies = [
+ "zed_extension_api",
 ]
 
 [[package]]
