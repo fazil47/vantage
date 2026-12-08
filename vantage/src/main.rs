@@ -27,6 +27,10 @@ enum Command {
         /// Print the URL without opening a browser.
         #[arg(long)]
         no_open: bool,
+        /// Listen on this port of 127.0.0.1 instead of any free one. With
+        /// `VANTAGE_TOKEN` set, links keep working across restarts.
+        #[arg(long, default_value_t = 0)]
+        port: u16,
     },
     /// List every module as a tree, with its file and a one-line summary.
     Modules {
@@ -67,7 +71,11 @@ struct WorkspaceArg {
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Lsp { root } => vantage::run(root),
-        Command::Serve { root, no_open } => vantage::serve(root, !no_open),
+        Command::Serve {
+            root,
+            no_open,
+            port,
+        } => vantage::serve(root, !no_open, port),
         Command::Modules { workspace } => vantage::inspect(workspace.root, Query::Modules),
         Command::Module { name, workspace } => {
             vantage::inspect(workspace.root, Query::Module(name))

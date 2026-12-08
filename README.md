@@ -63,6 +63,20 @@ authenticated URL as `vantage: serving <url>`, opens it in the default
 browser unless `--no-open` is given, and runs until `Ctrl-C`. File changes are
 picked up by the server's own watcher.
 
+It listens on a free port of `127.0.0.1` with a new token each time, unless
+`--port <port>` fixes the port and the `VANTAGE_TOKEN` environment variable
+gives the token; then links keep working across restarts. Behind a proxy such
+as an Amp portal, which gives the port in `$PORT`, run:
+
+```sh
+PORT=8123 scripts/serve_portal.sh <name> [--root /path/to/workspace]
+```
+
+It keeps one token per `<name>` in `~/.vantage/tokens/` and passes it through
+the environment, so `ps` does not show it. A page remembers the token from the
+link it was opened with, so after the first visit the bare address works too,
+even when the proxy's sign-in redirect drops `?token=`.
+
 ### From a terminal or a coding agent
 
 The same analysis answers questions as plain text, without a server or a

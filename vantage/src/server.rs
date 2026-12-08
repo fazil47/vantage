@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use axum::extract::{DefaultBodyLimit, OriginalUri, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -46,8 +47,18 @@ pub(crate) struct DocumentationServer {
     control: Arc<Control>,
 }
 
+/// Where the server listens, on 127.0.0.1, and the token its pages need:
+/// by default a free port and a fresh token. Fixed ones keep links working
+/// across restarts, as a proxy in front of the server needs.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Endpoint {
+    pub(crate) port: u16,
+    pub(crate) token: Option<String>,
+}
+
 struct Control {
     state: Arc<AppState>,
+    port: u16,
     _watcher: watch::WorkspaceWatcher,
     starting: Mutex<()>,
     running: StdMutex<Option<RunningServer>>,
@@ -88,6 +99,7 @@ impl DocumentationServer {
     pub(crate) async fn new(
         root: PathBuf,
         documents: HashMap<PathBuf, String>,
+        endpoint: Endpoint,
     ) -> anyhow::Result<Self> {
         let analysis_root = root.clone();
         let analysis_documents = documents.clone();
@@ -104,7 +116,9 @@ impl DocumentationServer {
         let (revisions, _) = broadcast::channel(32);
         let state = Arc::new(AppState {
             root: root.clone(),
-            token: Uuid::new_v4().to_string(),
+            token: endpoint
+                .token
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
             model: RwLock::new(ModelState {
                 revision: 1,
                 workspace,
@@ -126,6 +140,7 @@ impl DocumentationServer {
         Ok(Self {
             control: Arc::new(Control {
                 state,
+                port: endpoint.port,
                 _watcher: watcher,
                 starting: Mutex::new(()),
                 running: StdMutex::new(None),
@@ -179,7 +194,10 @@ impl DocumentationServer {
             return Ok(address);
         }
 
-        let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
+        let wanted = SocketAddr::from(([127, 0, 0, 1], self.control.port));
+        let listener = tokio::net::TcpListener::bind(wanted)
+            .await
+            .with_context(|| format!("listening on {wanted}"))?;
         let address = listener.local_addr()?;
         let router = router(self.control.state.clone());
         let task = tokio::spawn(async move {
@@ -616,10 +634,10 @@ async fn put_source(
     }
     ensure_safe_existing_file(&state.root, &path)?;
     save_if_unchanged(&state, &path, &body.content, &body.revision, "source file").await?;
-    state
-        .refresh_workspace()
-        .await
-        .map_err(|error| ApiError::internal("refreshing workspace", error))?;
+    // The save answers once the file is written; analysing the workspace
+    // again can take seconds on a large one, and the page hears of the new
+    // revision over the event stream when it is done.
+    state.schedule_refresh();
     Ok(Json(SourceResponse {
         path: relative_path(&state.root, &path),
         revision: content_revision(&body.content),
@@ -1787,7 +1805,7 @@ mod tests {
     #[tokio::test]
     async fn unsaved_rust_documents_refresh_the_workspace_after_a_debounce() {
         let project = sample_project();
-        let server = DocumentationServer::new(project.path().to_path_buf(), HashMap::new())
+        let server = DocumentationServer::new(project.path().to_path_buf(), HashMap::new(), Endpoint::default())
             .await
             .unwrap();
         let mut revisions = server.control.state.revisions.subscribe();
@@ -1815,7 +1833,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_open_requests_reuse_one_server() {
         let project = sample_project();
-        let server = DocumentationServer::new(project.path().to_path_buf(), HashMap::new())
+        let server = DocumentationServer::new(project.path().to_path_buf(), HashMap::new(), Endpoint::default())
             .await
             .unwrap();
         let (left, right) = tokio::join!(server.open_url(), server.open_url());

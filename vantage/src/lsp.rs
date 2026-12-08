@@ -11,7 +11,7 @@ use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
 use crate::browser;
-use crate::server::DocumentationServer;
+use crate::server::{DocumentationServer, Endpoint};
 
 const OPEN_WORKSPACE_COMMAND: &str = "vantage.openWorkspace";
 
@@ -59,7 +59,7 @@ impl Backend {
         let root = state.root.clone().unwrap_or(std::env::current_dir()?);
         let documents = state.documents.clone();
         drop(state);
-        let created = DocumentationServer::new(root, documents).await?;
+        let created = DocumentationServer::new(root, documents, Endpoint::default()).await?;
         let mut state = self.state.write().await;
         Ok(state.server.get_or_insert(created).clone())
     }

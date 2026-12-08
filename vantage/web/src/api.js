@@ -1,6 +1,21 @@
-const params = new URLSearchParams(window.location.search);
+const TOKEN_KEY = "session-token";
 
-export const token = params.get("token") || "";
+// The token the server's pages need: the one in the address, remembered in
+// `storage` for later visits, or else the one remembered. A proxy in front of
+// the server (an Amp portal) may sign in through a redirect that drops it, so
+// once a browser has opened the link with the token, the bare address works.
+export function sessionToken(search, storage) {
+  const given = new URLSearchParams(search).get("token");
+  try {
+    if (given) storage?.setItem(TOKEN_KEY, given);
+    return given || storage?.getItem(TOKEN_KEY) || "";
+  } catch {
+    // Storage can be off, as in a private window.
+    return given || "";
+  }
+}
+
+export const token = sessionToken(window.location.search, window.localStorage);
 
 // The subject of notes about the workspace as a whole, as the server names it.
 export const WORKSPACE = "*";
