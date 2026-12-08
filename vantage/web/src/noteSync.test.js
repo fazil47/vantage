@@ -1,7 +1,7 @@
 // Deterministic simulation of note pages saving one note, with fast-check's
 // scheduler deciding when every request arrives, every reply returns, and
 // every change notification lands. The invariants are those of
-// `src/server/quint/note_saving.qnt`: no edit is lost unless a user discards
+// `spec/note_saving.qnt`: no edit is lost unless a user discards
 // it, and a page only warns of an outside change when the disk holds something
 // it has not loaded. Once things settle, a page without unsaved edits shows
 // what is on disk.
@@ -184,12 +184,12 @@ const noteText = (set) => `# Note\n${set["#set"].map((edit) => Number(edit["#big
 describe("NoteSync against its state model", () => {
   // Different runs each time; a failure names the seed to draw them again.
   const seed = Math.floor(Math.random() * 2 ** 31);
-  const runs = modelRuns("../src/server/quint/note_saving.qnt", 200, 20, seed);
+  const runs = modelRuns("../spec/note_saving.qnt", 200, 20, seed);
 
   // The model's runs replayed against the page: the test plays the user and a
   // server whose replies arrive exactly when the run's do, and after every step
   // the editor, the loaded note and the warning are the model's.
-  it.skipIf(runs.length === 0)("follows every run of quint/note_saving.qnt", async () => {
+  it.skipIf(runs.length === 0)("follows every run of spec/note_saving.qnt", async () => {
     for (const [index, run] of runs.entries()) {
       // A fetch sent before a save may be answered before its reply or after it;
       // runs take turns.

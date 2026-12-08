@@ -76,7 +76,7 @@ impl Drop for WorkspaceWatcher {
 const QUIET: Duration = Duration::from_millis(150);
 
 /// Reports each burst of `raw` changes as one change once `QUIET` passes
-/// without another, following `watch/quint/debounce.qnt`.
+/// without another, following `spec/debounce.qnt`.
 pub(super) async fn debounce(
     mut raw: mpsc::UnboundedReceiver<Change>,
     changes: mpsc::UnboundedSender<Change>,
@@ -251,7 +251,7 @@ mod tests {
     }
 
     /// Plays the watcher's file events into `debounce` as runs of its model
-    /// (`watch/quint/debounce.qnt`) do, on a paused clock: an event well within
+    /// (`spec/debounce.qnt`) do, on a paused clock: an event well within
     /// the quiet period, or the period passing.
     struct DebounceDriver {
         runtime: tokio::runtime::Runtime,
@@ -339,7 +339,7 @@ mod tests {
     }
 
     #[quint_connect::quint_run(
-        spec = "src/server/watch/quint/debounce.qnt",
+        spec = "spec/debounce.qnt",
         max_samples = 50,
         max_steps = 12
     )]

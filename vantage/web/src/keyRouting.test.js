@@ -1,4 +1,4 @@
-// Random runs of `useHelix/quint/key_routing.qnt` replayed against `routeKey`:
+// Random runs of `spec/key_routing.qnt` replayed against `routeKey`:
 // at every key in a run, the code sends it where the model does.
 import { describe, expect, it } from "vitest";
 
@@ -9,9 +9,9 @@ const ROUTES = { ToHelix: "helix", ToBrowser: "browser", Swallowed: "swallowed" 
 
 describe("routeKey against its state model", () => {
   const seed = Math.floor(Math.random() * 2 ** 31);
-  const runs = modelRuns("src/useHelix/quint/key_routing.qnt", 100, 20, seed);
+  const runs = modelRuns("spec/key_routing.qnt", 100, 20, seed);
 
-  it.skipIf(runs.length === 0)("routes every key as the runs of quint/key_routing.qnt do", () => {
+  it.skipIf(runs.length === 0)("routes every key as the runs of spec/key_routing.qnt do", () => {
     for (const run of runs) {
       let attached = true;
       for (const state of run.states) {

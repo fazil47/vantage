@@ -981,7 +981,7 @@ mod tests {
                 }
             }
             /// Replays its model.
-            #[quint_connect::quint_run(spec = "src/quint/door.qnt", max_samples = 5)]
+            #[quint_connect::quint_run(spec = "spec/door.qnt", max_samples = 5)]
             fn opens_as_modelled() -> impl Driver { DoorDriver }
             fn not_a_test() {}
             "#,
@@ -1000,7 +1000,7 @@ mod tests {
             (
                 "opens_as_modelled",
                 false,
-                Some("src/quint/door.qnt"),
+                Some("spec/door.qnt"),
                 "Replays its model.",
             ),
         ];

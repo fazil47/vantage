@@ -291,9 +291,12 @@ workspace members yet.
 in `proptest!` blocks, which are marked as property tests; a JavaScript module's
 test files appear in its sidebar's file tree.
 
-Vantage checks parts of itself with Quint state models and Lean oracles,
-kept in folders beside the modules they describe (`src/server/quint/`,
-`src/analysis/cfg/oracle/`). `npm run models` checks the models' invariants on
+Vantage checks parts of itself with Quint state models and Lean oracles. A
+model covers one concern, which can span modules, so models live in a `spec/`
+folder beside the `src/` of the crate or package whose tests replay them
+(`vantage/spec/`, `vantage/web/spec/`), as quint-connect's examples keep them;
+oracles sit in `oracle/` folders beside the modules they describe
+(`src/analysis/cfg/oracle/`). `npm run models` checks the models' invariants on
 random runs. Tests also replay random runs of a model against the code it
 describes, checking after every step that the code is in the state the run is
 in. The Rust ones use [quint-connect](https://docs.rs/quint-connect) (marked

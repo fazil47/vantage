@@ -682,7 +682,7 @@ function toggleRecording(cx) {
   const state = cx.state;
   if (state.recording) {
     // Without the keys of the command that stopped it, those the user pressed
-    // (a replay's are not recorded; see `quint/macros.qnt`).
+    // (a replay's are not recorded; see `spec/macros.qnt`).
     const keys = state.recording.keys.slice(0, state.recording.commandStart);
     state.setRegister(state.recording.register, [encodeKeys(keys)]);
     cx.message(`recorded ${keys.length} keys to register ${state.recording.register}`);

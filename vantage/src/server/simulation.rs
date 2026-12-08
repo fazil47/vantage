@@ -4,7 +4,7 @@
 //! seed decides every delay, choice, and write failure, and time is Tokio's
 //! paused clock, so a failing run replays exactly from its seed.
 //!
-//! The invariants are those of `quint/note_saving.qnt`: no edit is lost unless
+//! The invariants are those of `spec/note_saving.qnt`: no edit is lost unless
 //! a user discards it, and a page only warns of an outside change when the disk
 //! holds something it has not loaded. Once things settle, a page without
 //! unsaved edits shows the note as it is on disk.
@@ -588,7 +588,7 @@ async fn a_seed_replays_exactly() {
     assert_eq!(simulate(7).await, simulate(7).await);
 }
 
-/// A note's text in the model of `quint/note_saving.qnt`: the set of edits in it.
+/// A note's text in the model of `spec/note_saving.qnt`: the set of edits in it.
 fn note_text(edits: &[u64]) -> String {
     let mut text = "# Note\n".to_owned();
     for edit in edits {
@@ -604,7 +604,7 @@ fn model_text(text: &str) -> Text {
         .collect()
 }
 
-/// A text of `quint/note_saving.qnt`: the set of edits in it.
+/// A text of `spec/note_saving.qnt`: the set of edits in it.
 type Text = BTreeSet<u64>;
 
 /// The model's save request, from sending to its reply.
@@ -627,7 +627,7 @@ enum Reload {
     Read(Text),
 }
 
-/// Plays runs of `quint/note_saving.qnt` against the real server on the real
+/// Plays runs of `spec/note_saving.qnt` against the real server on the real
 /// disk. It plays the page and the outside editor itself, as the model does;
 /// the server answers each save and reload, which must write, refuse and read
 /// as the model's does. (`noteSync.test.js` replays the same runs against the page.)
@@ -834,7 +834,7 @@ impl quint_connect::State<NoteSavingDriver> for ServerState {
 }
 
 #[quint_connect::quint_run(
-    spec = "src/server/quint/note_saving.qnt",
+    spec = "spec/note_saving.qnt",
     max_samples = 200,
     max_steps = 20
 )]

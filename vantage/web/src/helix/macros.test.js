@@ -1,4 +1,4 @@
-// Random runs of `quint/macros.qnt` replayed against the engine: the test
+// Random runs of `spec/macros.qnt` replayed against the engine: the test
 // presses the run's keys, feeds a replay's keys back one at a time as the page
 // does, and after every step the engine's mode, recording and register are the
 // model's.
@@ -17,9 +17,9 @@ const encoded = (list) => keys(list).map((key) => (key.length > 1 ? `<${key}>` :
 describe("Helix macros against their state model", () => {
   // Different runs each time; a failure names the seed to draw them again.
   const seed = Math.floor(Math.random() * 2 ** 31);
-  const runs = modelRuns("src/helix/quint/macros.qnt", 200, 30, seed);
+  const runs = modelRuns("spec/macros.qnt", 200, 30, seed);
 
-  it.skipIf(runs.length === 0)("follows every run of quint/macros.qnt", () => {
+  it.skipIf(runs.length === 0)("follows every run of spec/macros.qnt", () => {
     for (const run of runs) {
       const engine = new Engine();
       const snapshot = { text: "one two\n", selections: [] };

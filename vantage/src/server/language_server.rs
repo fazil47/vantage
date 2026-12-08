@@ -200,7 +200,7 @@ pub(super) struct LanguageServers {
 /// leaves it, since trying again is cheap and finds it once installed: at most
 /// a stub such as rustup's proxy runs and exits), started (alive or exited), or
 /// failed while starting. Only a goto restarts an
-/// exited or failed one; `quint/starting.qnt` models why.
+/// exited or failed one; `spec/starting.qnt` models why.
 enum Slot<C = Arc<Client>> {
     NotStarted,
     Started(C),
@@ -787,7 +787,7 @@ mod tests {
         }
     }
 
-    /// Plays runs of `quint/starting.qnt` through the slot's own decisions:
+    /// Plays runs of `spec/starting.qnt` through the slot's own decisions:
     /// whether a poll or a goto starts the server, and what starting leaves.
     /// The model picks how a start ends (`after`); the slot decides whether
     /// there is one, so a start the model does not make has no pick and fails.
@@ -888,7 +888,7 @@ mod tests {
     }
 
     #[quint_connect::quint_run(
-        spec = "src/server/language_server/quint/starting.qnt",
+        spec = "spec/starting.qnt",
         max_steps = 12
     )]
     fn starts_servers_as_its_model_does() -> impl quint_connect::Driver {

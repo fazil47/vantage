@@ -1,5 +1,5 @@
 // A note page's copy of a note, and how it saves and reloads it while the file
-// may also change on disk: the protocol `src/server/quint/note_saving.qnt`
+// may also change on disk: the protocol `spec/note_saving.qnt` (beside the crate's `src`)
 // models. Kept apart from React so tests can drive every interleaving.
 //
 // `server.fetch()` and `server.save(content, revision)` resolve to the note as
