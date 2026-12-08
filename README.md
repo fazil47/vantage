@@ -166,7 +166,7 @@ source view), and its notes. Clicking a crate's or package's
 box focuses it as a whole, with all its modules' files and its own notes.
 **Notes** in the top bar shows the notes about the workspace as a whole, about
 no one module; the API names their subject `*`.
-The camera stays where it is; **Fit** shows the whole graph, and search, opened
+The camera stays where it is; search, opened
 with `Cmd+F`/`Ctrl+F` below the top bar and closed with Escape, brings the
 module it finds into view. Escape, the sidebar's close button, clicking the
 background, or the browser's back button leave focus. Dragging with the right

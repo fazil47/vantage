@@ -31,9 +31,8 @@ const layoutOptions = {
     : {}),
 };
 
-// Camera moves, and Reset layout's node moves.
-const animation = { animate: true, animationDuration: 450, animationEasing: "ease-in-out-cubic" };
-const cameraMove = { duration: animation.animationDuration, easing: animation.animationEasing };
+// How search moves the camera to what it found.
+const cameraMove = { duration: 450, easing: "ease-in-out-cubic" };
 
 const PADDING = 48;
 
@@ -414,26 +413,11 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
     graphRef.current.animate({ center: { eles: match } }, cameraMove);
   }
 
-  function resetLayout() {
-    const graph = graphRef.current;
-    focusOn(null);
-    if (!graph) return;
-    graph.stop(true);
-    graph.nodes().stop(true);
-    clearFocus(graph);
-    // The camera follows once the nodes have moved, so it never races the layout's own.
-    const layout = graph.layout({ ...layoutOptions, ...animation, fit: false });
-    layout.one("layoutstop", () => graph.animate(fullView(graph), cameraMove));
-    layout.run();
-  }
-
   return (
     <main className="graph-page">
       <header className="topbar graph-toolbar">
         <a className="brand" href={routes.graph()}>{folder}</a>
-        <button className="toolbar-end" type="button" onClick={() => graphRef.current?.animate(fullView(graphRef.current), cameraMove)}>Fit</button>
-        <button type="button" onClick={resetLayout}>Reset layout</button>
-        <button className={focus === WORKSPACE ? "toggle active" : "toggle"} type="button" aria-pressed={focus === WORKSPACE} onClick={() => focusOn(focus === WORKSPACE ? null : WORKSPACE)}>Notes</button>
+        <button className={focus === WORKSPACE ? "toggle toolbar-end active" : "toggle toolbar-end"} type="button" aria-pressed={focus === WORKSPACE} onClick={() => focusOn(focus === WORKSPACE ? null : WORKSPACE)}>Notes</button>
       </header>
       {workspace.warnings.length > 0 && (
         <div className="warning-strip">{workspace.warnings.length} analysis warning(s)</div>
