@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
-use anyhow::Context as _;
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, broadcast, mpsc};
 use tokio::time::{Instant, sleep};
@@ -680,7 +680,10 @@ impl NoteSavingDriver {
             let response = router.oneshot(request).await.unwrap();
             let status = response.status();
             let bytes = response.into_body().collect().await.unwrap().to_bytes();
-            (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            )
         })
     }
 
@@ -720,7 +723,11 @@ impl NoteSavingDriver {
         let mut disk = model_text(&std::fs::read_to_string(&self.path).unwrap());
         disk.insert(self.next_edit);
         self.next_edit += 1;
-        atomic_write(&self.path, &note_text(&disk.into_iter().collect::<Vec<_>>())).unwrap();
+        atomic_write(
+            &self.path,
+            &note_text(&disk.into_iter().collect::<Vec<_>>()),
+        )
+        .unwrap();
     }
 
     fn send_save(&mut self) -> quint_connect::Result {

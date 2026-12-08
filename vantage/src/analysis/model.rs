@@ -83,6 +83,10 @@ pub(crate) struct Test {
     pub(super) line: usize,
     /// Whether it checks a property on generated inputs.
     pub(super) property: bool,
+    /// The Quint model a model-based test replays (quint-connect's
+    /// `#[quint_run]` and `#[quint_test]`), as its `spec` names it: relative
+    /// to the test's package.
+    pub(super) model: Option<String>,
     pub(super) summary: String,
 }
 
@@ -101,6 +105,10 @@ impl Test {
 
     pub(crate) fn is_property(&self) -> bool {
         self.property
+    }
+
+    pub(crate) fn model(&self) -> Option<&str> {
+        self.model.as_deref()
     }
 
     /// The first paragraph of its docs.

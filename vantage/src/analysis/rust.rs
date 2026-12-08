@@ -280,6 +280,7 @@ fn collect_tests(items: &[Item], cfg: &CfgSet, in_test_module: bool) -> Vec<Test
                     file: None,
                     line: function.sig.ident.span().start().line,
                     property: false,
+                    model: function.attrs.iter().find_map(replayed_model),
                     summary: summary(&doc_text(&function.attrs)),
                 });
             }
@@ -305,11 +306,30 @@ fn collect_tests(items: &[Item], cfg: &CfgSet, in_test_module: bool) -> Vec<Test
 }
 
 fn is_test_attribute(attribute: &Attribute) -> bool {
-    attribute
-        .path()
-        .segments
-        .last()
-        .is_some_and(|segment| segment.ident == "test")
+    attribute.path().segments.last().is_some_and(|segment| {
+        ["test", "quint_run", "quint_test"]
+            .iter()
+            .any(|name| segment.ident == name)
+    })
+}
+
+/// The model a quint-connect attribute replays: its `spec`.
+fn replayed_model(attribute: &Attribute) -> Option<String> {
+    let last = attribute.path().segments.last()?;
+    if last.ident != "quint_run" && last.ident != "quint_test" {
+        return None;
+    }
+    let mut spec = None;
+    let _ = attribute.parse_nested_meta(|meta| {
+        if meta.path.is_ident("spec") {
+            spec = Some(meta.value()?.parse::<syn::LitStr>()?.value());
+        } else if meta.input.peek(syn::Token![=]) {
+            // Other settings, such as `max_samples = 50`.
+            meta.value()?.parse::<syn::Expr>()?;
+        }
+        Ok(())
+    });
+    spec
 }
 
 /// The functions a `proptest! { ... }` block declares, with their docs. Their
@@ -339,6 +359,7 @@ fn property_tests(tokens: proc_macro2::TokenStream) -> Vec<Test> {
                         file: None,
                         line: name.span().start().line,
                         property: true,
+                        model: None,
                         summary: summary(&docs.join("\n")),
                     });
                 }
@@ -919,6 +940,9 @@ mod tests {
                     fn holds(x in 0..3) { fn helper() {} }
                 }
             }
+            /// Replays its model.
+            #[quint_connect::quint_run(spec = "src/quint/door.qnt", max_samples = 5)]
+            fn opens_as_modelled() -> impl Driver { DoorDriver }
             fn not_a_test() {}
             "#,
         )
@@ -926,19 +950,26 @@ mod tests {
         let cfg = CfgSet::for_target(None).unwrap();
         let found = tests(&file.items, &cfg)
             .into_iter()
-            .map(|test| (test.name, test.property, test.summary))
+            .map(|test| (test.name, test.property, test.model, test.summary))
             .collect::<Vec<_>>();
         let expected = [
-            ("plain", false, ""),
-            ("asynchronous", false, ""),
-            ("deep", false, ""),
-            ("holds", true, "Holds."),
+            ("plain", false, None, ""),
+            ("asynchronous", false, None, ""),
+            ("deep", false, None, ""),
+            ("holds", true, None, "Holds."),
+            (
+                "opens_as_modelled",
+                false,
+                Some("src/quint/door.qnt"),
+                "Replays its model.",
+            ),
         ];
         assert_eq!(
             found,
-            expected.map(|(name, property, summary)| (
+            expected.map(|(name, property, model, summary)| (
                 name.to_owned(),
                 property,
+                model.map(str::to_owned),
                 summary.to_owned()
             ))
         );

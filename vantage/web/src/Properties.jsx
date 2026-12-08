@@ -216,7 +216,56 @@ function GroupProperties({ name, workspace, notes }) {
   );
 }
 
-// A module: its documentation, its and its submodules' files, and its notes.
+// A place in a module's code, opening its source page there: in the module's
+// own file, or in `file` (a JavaScript test file). Lines count from 1. An
+// inline module has no page of its own, so its places are not links.
+function CodeLink({ module, file, line, children }) {
+  if (!module.path && !file) return <span className="code-link">{children}</span>;
+  return <a className="code-link" href={routes.code(module.id, { file, line: line - 1 })}>{children}</a>;
+}
+
+// What a module makes visible outside itself, as declared.
+function Interface({ module }) {
+  return (
+    <Section title="Interface">
+      {module.items.length > 0 ? (
+        <ul className="code-list">
+          {module.items.map((item) => (
+            <li key={`${item.kind} ${item.name} ${item.line}`}>
+              <CodeLink module={module} line={item.line}><code>{item.visibility} {item.kind} {item.name}</code></CodeLink>
+              {item.summary && <span>{item.summary}</span>}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="empty-copy">Nothing visible outside it.</p>}
+    </Section>
+  );
+}
+
+// A module's tests, property tests and those replaying a Quint model marked.
+function Tests({ module }) {
+  return (
+    <Section title="Tests">
+      {module.tests.length > 0 ? (
+        <ul className="code-list">
+          {module.tests.map((test) => (
+            <li key={`${test.file ?? ""} ${test.name} ${test.line}`}>
+              <CodeLink module={module} file={test.file ?? undefined} line={test.line}>
+                <code>{test.name}</code>
+                {test.property && <span className="tag">property</span>}
+                {test.model && <span className="tag" title={`Replays ${test.model}`}>Quint model</span>}
+              </CodeLink>
+              {test.summary && <span>{test.summary}</span>}
+            </li>
+          ))}
+        </ul>
+      ) : <p className="empty-copy">No tests.</p>}
+    </Section>
+  );
+}
+
+// A module: its documentation, interface and tests, its and its submodules'
+// files, and its notes.
 function ModuleProperties({ module, workspace, notes }) {
   const members = workspace.modules.filter((other) => other.id === module.id || other.id.startsWith(`${module.id}::`));
   return (
@@ -230,6 +279,8 @@ function ModuleProperties({ module, workspace, notes }) {
           ? <Markdown module={module.id}>{module.docs}</Markdown>
           : <p className="empty-copy">No module documentation.</p>}
       </Section>
+      <Interface module={module} />
+      <Tests module={module} />
       <Files modules={members} />
       <Notes subject={module.id} notes={notes} />
     </>

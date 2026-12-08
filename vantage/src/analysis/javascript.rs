@@ -645,6 +645,7 @@ impl<'a> Visit<'a> for TestFinder<'_> {
                     file: Some(self.file.clone()),
                     line: line(self.source, call.span.start),
                     property: body.contains("fc.assert"),
+                    model: None,
                     summary: self.describes.join(" › "),
                 });
             }

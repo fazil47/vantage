@@ -804,7 +804,8 @@ mod tests {
         }
 
         fn start(&mut self, after: Option<ModelSlot>) -> quint_connect::Result {
-            let after = after.ok_or_else(|| anyhow::anyhow!("the model did not start the server"))?;
+            let after =
+                after.ok_or_else(|| anyhow::anyhow!("the model did not start the server"))?;
             let started = if !self.installed {
                 Err(NavigationError::Unavailable("not installed".to_owned()))
             } else if after == ModelSlot::Running {
@@ -886,7 +887,10 @@ mod tests {
         }
     }
 
-    #[quint_connect::quint_run(spec = "src/server/language_server/quint/starting.qnt", max_steps = 12)]
+    #[quint_connect::quint_run(
+        spec = "src/server/language_server/quint/starting.qnt",
+        max_steps = 12
+    )]
     fn starts_servers_as_its_model_does() -> impl quint_connect::Driver {
         StartingDriver::default()
     }

@@ -993,11 +993,8 @@ fn content_type(name: &str) -> &'static str {
 }
 
 fn asset_response(name: &str, bytes: &[u8]) -> Response {
-    let mut response = (
-        [(header::CONTENT_TYPE, content_type(name))],
-        bytes.to_vec(),
-    )
-        .into_response();
+    let mut response =
+        ([(header::CONTENT_TYPE, content_type(name))], bytes.to_vec()).into_response();
     security_headers(response.headers_mut());
     response
 }
@@ -1797,7 +1794,10 @@ mod tests {
         assert_eq!(file_stem("HTTP Request Parser"), "http_request_parser");
         assert_eq!(file_stem("frame_loop"), "frame_loop");
         assert_eq!(file_stem("  State / Preview  "), "state_preview");
-        assert_eq!(file_stem("renderGraph v2Pass HTMLParser"), "render_graph_v2_pass_html_parser");
+        assert_eq!(
+            file_stem("renderGraph v2Pass HTMLParser"),
+            "render_graph_v2_pass_html_parser"
+        );
     }
 
     #[test]

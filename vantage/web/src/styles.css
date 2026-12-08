@@ -170,6 +170,13 @@ input:focus, textarea:focus { border-color: var(--focus); box-shadow: 0 0 0 3px 
 .section-heading-row h3 { margin: 0; font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-faint); }
 .section-heading-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 .empty-copy { color: var(--text-faint); }
+.code-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.45rem; font-size: 0.86rem; }
+.code-list li { display: grid; gap: 0.15rem; min-width: 0; }
+.code-list li > span { color: var(--text-muted); }
+.code-link { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; min-width: 0; color: var(--link); text-decoration: none; }
+a.code-link:hover code { text-decoration: underline; }
+.code-link code { overflow-wrap: anywhere; font-size: 0.82rem; }
+.code-list .tag { padding: 0 0.4rem; color: var(--text-muted); border: 1px solid var(--border); border-radius: 999px; font-size: 0.7rem; }
 .document-list { list-style: none; padding: 0; margin: 1rem 0 0; display: grid; gap: 0.55rem; }
 .document-list a { display: flex; justify-content: space-between; gap: 1rem; padding: 0.9rem 1rem; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; }
 .document-list a:hover { background: var(--surface-hover); border-color: var(--border-hover); }

@@ -132,10 +132,10 @@ fn module(workspace: &Workspace, notes: &anyhow::Result<Notes>, id: &str) -> Str
     if !tests.is_empty() {
         out.push_str("tests (line):\n");
         for test in tests {
-            let kind = if test.is_property() {
-                " [property]"
-            } else {
-                ""
+            let kind = match test.model() {
+                Some(model) => format!(" [replays {model}]"),
+                None if test.is_property() => " [property]".to_owned(),
+                None => String::new(),
             };
             let at = match test.file() {
                 Some(file) => format!("{file}:{}", test.line()),

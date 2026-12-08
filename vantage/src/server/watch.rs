@@ -158,10 +158,18 @@ mod tests {
     fn ignores_files_being_opened_and_closed() {
         use notify::EventKind;
         use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, ModifyKind};
-        assert!(!changes_content(&EventKind::Access(AccessKind::Open(AccessMode::Read))));
-        assert!(!changes_content(&EventKind::Access(AccessKind::Close(AccessMode::Read))));
-        assert!(!changes_content(&EventKind::Access(AccessKind::Close(AccessMode::Write))));
-        assert!(changes_content(&EventKind::Modify(ModifyKind::Data(DataChange::Content))));
+        assert!(!changes_content(&EventKind::Access(AccessKind::Open(
+            AccessMode::Read
+        ))));
+        assert!(!changes_content(&EventKind::Access(AccessKind::Close(
+            AccessMode::Read
+        ))));
+        assert!(!changes_content(&EventKind::Access(AccessKind::Close(
+            AccessMode::Write
+        ))));
+        assert!(changes_content(&EventKind::Modify(ModifyKind::Data(
+            DataChange::Content
+        ))));
         assert!(changes_content(&EventKind::Create(CreateKind::File)));
     }
 
