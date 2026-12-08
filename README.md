@@ -266,11 +266,14 @@ Vantage checks parts of itself with Quint state models and Lean oracles,
 kept in folders beside the modules they describe (`src/server/quint/`,
 `src/analysis/cfg/oracle/`). `npm run models` checks the models' invariants on
 random runs. Tests also replay random runs of a model against the code it
-describes (`quint run --mbt` writes them as JSON traces), checking after every
-step that the code is in the state the run is in: the watcher's debounce, the
-server's saves and reloads, the note page's `NoteSync`, Helix's macros, and
-where Helix sends keys while a source page saves (no key types into the code
-while the save swaps Pierre's editor). Saving notes is also simulated
+describes, checking after every step that the code is in the state the run is
+in. The Rust ones use [quint-connect](https://docs.rs/quint-connect) (marked
+`#[quint_run]`), which needs `quint` on `PATH`
+(`npm install --global @informalsystems/quint@0.33.1`): the watcher's debounce,
+the server's saves and reloads, and when a language server starts. The web ones
+read `quint run --mbt` traces themselves: the note page's `NoteSync`, Helix's
+macros, and where Helix sends keys while a source page saves (no key types into
+the code while the save swaps Pierre's editor). Saving notes is also simulated
 deterministically, checking the same invariants on real code: `cargo test` runs
 note pages and an outside editor against the real server on a simulated disk,
 one seed deciding every delay and failure (`SIMULATION_SEEDS=2000` runs more),

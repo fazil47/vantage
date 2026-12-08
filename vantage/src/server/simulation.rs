@@ -18,6 +18,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use anyhow::Context as _;
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, broadcast, mpsc};
 use tokio::time::{Instant, sleep};
@@ -594,24 +595,81 @@ fn note_text(edits: &[u64]) -> String {
     text
 }
 
-/// Replays runs of `quint/note_saving.qnt` against the real server on the real
-/// disk, playing the page and the outside editor as each run does: after
-/// every step the file holds what the model's disk does, each save is written
-/// or refused as the model's is, and each reload reads what the model's does.
-/// (`noteSync.test.js` replays the same runs against the page.)
-#[tokio::test]
-async fn saves_and_reloads_as_the_model_does() {
-    use crate::model_runs::{model_runs, numbers};
+/// A note's text in the model: the edits in it, from its `edit <n>` lines.
+fn model_text(text: &str) -> Text {
+    lines(text)
+        .filter_map(|line| line.strip_prefix("edit ")?.parse().ok())
+        .collect()
+}
 
-    let (_, workspace) = workspace();
-    let seed = crate::model_runs::seed();
-    for run in model_runs("src/server/quint/note_saving.qnt", 200, 20, seed) {
-        let store = tempfile::tempdir().unwrap();
-        let notes = Notes::at(store.path().to_path_buf(), workspace.root()).unwrap();
-        let path = notes.folder(MODULE).join(NOTE);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let router = router(app_state(workspace, notes, Storage::disk()));
-        let request = async |method: &str, body: Option<Value>| {
+/// A text of `quint/note_saving.qnt`: the set of edits in it.
+type Text = BTreeSet<u64>;
+
+/// The model's save request, from sending to its reply.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(tag = "tag", content = "value")]
+#[expect(clippy::enum_variant_names, reason = "named as the model names them")]
+enum Save {
+    NoSave,
+    Written(Text),
+    Refused,
+}
+
+/// The model's reload request, from asking to its reply.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(tag = "tag", content = "value")]
+#[expect(clippy::enum_variant_names, reason = "named as the model names them")]
+enum Reload {
+    NoReload,
+    Requested,
+    Read(Text),
+}
+
+/// Plays runs of `quint/note_saving.qnt` against the real server on the real
+/// disk. It plays the page and the outside editor itself, as the model does;
+/// the server answers each save and reload, which must write, refuse and read
+/// as the model's does. (`noteSync.test.js` replays the same runs against the page.)
+struct NoteSavingDriver {
+    runtime: tokio::runtime::Runtime,
+    store: tempfile::TempDir,
+    router: Option<Router>,
+    path: PathBuf,
+    /// The revision the server gave for each text it sent, which the page
+    /// saves over once it has loaded that text.
+    revisions: HashMap<Text, String>,
+    loaded: Text,
+    editor: Text,
+    warning: bool,
+    save: Save,
+    reload: Reload,
+    next_edit: u64,
+}
+
+impl Default for NoteSavingDriver {
+    fn default() -> Self {
+        Self {
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
+            store: tempfile::tempdir().unwrap(),
+            router: None,
+            path: PathBuf::new(),
+            revisions: HashMap::new(),
+            loaded: Text::new(),
+            editor: Text::new(),
+            warning: false,
+            save: Save::NoSave,
+            reload: Reload::NoReload,
+            next_edit: 1,
+        }
+    }
+}
+
+impl NoteSavingDriver {
+    fn request(&self, method: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let router = self.router.clone().expect("initialised");
+        self.runtime.block_on(async move {
             let uri = format!("/api/note?token=test-token&module={MODULE}&file={NOTE}");
             let request = Request::builder()
                 .method(method)
@@ -619,67 +677,158 @@ async fn saves_and_reloads_as_the_model_does() {
                 .header("content-type", "application/json")
                 .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
                 .unwrap();
-            let response = router.clone().oneshot(request).await.unwrap();
+            let response = router.oneshot(request).await.unwrap();
             let status = response.status();
             let bytes = response.into_body().collect().await.unwrap().to_bytes();
-            (
-                status,
-                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
-            )
-        };
-        // The revision the server gave for each text it sent, which the page
-        // saves over once it has loaded that text.
-        let mut revisions = HashMap::new();
-        let mut steps = Vec::new();
-        for state in run["states"].as_array().unwrap() {
-            let text = |name: &str| note_text(&numbers(&state[name]));
-            let action = state["mbt::actionTaken"].as_str().unwrap();
-            steps.push(action);
-            let context = format!("after {} (Quint seed {seed})", steps.join(", "));
-            match action {
-                "init" => {
-                    std::fs::write(&path, text("disk")).unwrap();
-                    let (_, note) = request("GET", None).await;
-                    revisions.insert(text("disk"), note["revision"].as_str().unwrap().to_owned());
-                }
-                "editOutside" => atomic_write(&path, &text("disk")).unwrap(),
-                "sendSave" => {
-                    let revision = revisions.get(&text("loaded")).unwrap_or_else(|| {
-                        panic!("the server never sent the loaded text, {context}")
-                    });
-                    let body = json!({ "content": text("editor"), "revision": revision });
-                    let (status, saved) = request("PUT", Some(body)).await;
-                    let written = state["save"]["tag"] == "Written";
-                    let expected = if written {
-                        StatusCode::OK
-                    } else {
-                        StatusCode::CONFLICT
-                    };
-                    assert_eq!(status, expected, "save {context}");
-                    if written {
-                        assert_eq!(saved["content"], text("editor").as_str(), "saved {context}");
-                        revisions.insert(
-                            text("editor"),
-                            saved["revision"].as_str().unwrap().to_owned(),
-                        );
-                    }
-                }
-                "readForReload" => {
-                    let (status, note) = request("GET", None).await;
-                    assert_eq!(status, StatusCode::OK, "reload {context}");
-                    let read = note_text(&numbers(&state["reload"]["value"]));
-                    assert_eq!(note["content"], read.as_str(), "reload {context}");
-                    revisions.insert(read, note["revision"].as_str().unwrap().to_owned());
-                }
-                // The page's own steps.
-                "typeEdit" | "receiveSave" | "notify" | "discard" | "receiveReload" => {}
-                other => panic!("unknown action {other}, {context}"),
+            (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        })
+    }
+
+    /// The note as the server sent it: its text, whose revision it remembers.
+    fn received(&mut self, note: &Value) -> Text {
+        let text = model_text(note["content"].as_str().unwrap());
+        self.revisions
+            .insert(text.clone(), note["revision"].as_str().unwrap().to_owned());
+        text
+    }
+
+    fn init(&mut self) {
+        let (_, workspace) = workspace();
+        self.store = tempfile::tempdir().unwrap();
+        let notes = Notes::at(self.store.path().to_path_buf(), workspace.root()).unwrap();
+        self.path = notes.folder(MODULE).join(NOTE);
+        std::fs::create_dir_all(self.path.parent().unwrap()).unwrap();
+        std::fs::write(&self.path, note_text(&[])).unwrap();
+        let _runtime = self.runtime.enter();
+        self.router = Some(router(app_state(workspace, notes, Storage::disk())));
+        self.revisions.clear();
+        let (_, note) = self.request("GET", None);
+        self.loaded = self.received(&note);
+        self.editor = self.loaded.clone();
+        self.warning = false;
+        self.save = Save::NoSave;
+        self.reload = Reload::NoReload;
+        self.next_edit = 1;
+    }
+
+    fn type_edit(&mut self) {
+        self.editor.insert(self.next_edit);
+        self.next_edit += 1;
+    }
+
+    fn edit_outside(&mut self) {
+        let mut disk = model_text(&std::fs::read_to_string(&self.path).unwrap());
+        disk.insert(self.next_edit);
+        self.next_edit += 1;
+        atomic_write(&self.path, &note_text(&disk.into_iter().collect::<Vec<_>>())).unwrap();
+    }
+
+    fn send_save(&mut self) -> quint_connect::Result {
+        let revision = self
+            .revisions
+            .get(&self.loaded)
+            .context("the server never sent the loaded text")?
+            .clone();
+        let content = note_text(&self.editor.iter().copied().collect::<Vec<_>>());
+        let body = json!({ "content": content, "revision": revision });
+        let (status, saved) = self.request("PUT", Some(body));
+        self.save = match status {
+            StatusCode::OK => {
+                anyhow::ensure!(saved["content"] == content.as_str(), "saved {saved}");
+                Save::Written(self.received(&saved))
             }
-            assert_eq!(
-                std::fs::read_to_string(&path).unwrap(),
-                text("disk"),
-                "disk {context}"
-            );
+            StatusCode::CONFLICT => Save::Refused,
+            other => anyhow::bail!("save answered {other}: {saved}"),
+        };
+        Ok(())
+    }
+
+    fn receive_save(&mut self) {
+        if let Save::Written(text) = &self.save {
+            self.loaded = text.clone();
+            self.warning = false;
+        }
+        self.save = Save::NoSave;
+        if self.reload != Reload::NoReload {
+            self.reload = Reload::Requested;
         }
     }
+
+    fn discard(&mut self) {
+        self.editor = self.loaded.clone();
+        self.warning = false;
+        if self.reload == Reload::NoReload {
+            self.reload = Reload::Requested;
+        }
+    }
+
+    fn read_for_reload(&mut self) -> quint_connect::Result {
+        let (status, note) = self.request("GET", None);
+        anyhow::ensure!(status == StatusCode::OK, "reload answered {status}");
+        self.reload = Reload::Read(self.received(&note));
+        Ok(())
+    }
+
+    fn receive_reload(&mut self) {
+        let Reload::Read(text) = std::mem::replace(&mut self.reload, Reload::NoReload) else {
+            return;
+        };
+        if self.save != Save::NoSave {
+            self.reload = Reload::Requested;
+        } else if text != self.loaded {
+            if self.editor == self.loaded {
+                self.loaded = text.clone();
+                self.editor = text;
+            } else {
+                self.warning = true;
+            }
+        }
+    }
+}
+
+impl quint_connect::Driver for NoteSavingDriver {
+    type State = ServerState;
+
+    fn step(&mut self, step: &quint_connect::Step) -> quint_connect::Result {
+        use quint_connect::switch;
+        switch!(step {
+            init,
+            typeEdit => self.type_edit(),
+            editOutside => self.edit_outside(),
+            sendSave => self.send_save()?,
+            receiveSave => self.receive_save(),
+            notify => self.reload = Reload::Requested,
+            discard,
+            readForReload => self.read_for_reload()?,
+            receiveReload => self.receive_reload(),
+        })
+    }
+}
+
+/// What the server decides: the file on disk, and its answers to the page's
+/// save and reload. The page's own variables are the driver's copy of the model's.
+#[derive(Debug, PartialEq, serde::Deserialize)]
+struct ServerState {
+    disk: Text,
+    save: Save,
+    reload: Reload,
+}
+
+impl quint_connect::State<NoteSavingDriver> for ServerState {
+    fn from_driver(driver: &NoteSavingDriver) -> quint_connect::Result<Self> {
+        Ok(Self {
+            disk: model_text(&std::fs::read_to_string(&driver.path)?),
+            save: driver.save.clone(),
+            reload: driver.reload.clone(),
+        })
+    }
+}
+
+#[quint_connect::quint_run(
+    spec = "src/server/quint/note_saving.qnt",
+    max_samples = 200,
+    max_steps = 20
+)]
+fn saves_and_reloads_as_the_model_does() -> impl quint_connect::Driver {
+    NoteSavingDriver::default()
 }

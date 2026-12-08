@@ -14,7 +14,9 @@
 //
 // The point: a server that crashed, while starting or after, is started again
 // only by a goto, however many pages poll, so a crashing server is never
-// respawned in a loop. Checked with `quint run --invariant=invariant`.
+// respawned in a loop. Checked with `quint run --invariant=invariant`; a Rust
+// test (`starts_servers_as_its_model_does`) also replays runs of it through the
+// slot's own decisions.
 //
 // participants:
 //   page: vantage_web::CodePage
@@ -36,8 +38,8 @@ module starting {
   var starts: int
 
   action init = all {
-    nondet isInstalled = Set(true, false).oneOf()
-    installed' = isInstalled,
+    nondet present = Set(true, false).oneOf()
+    installed' = present,
     slot' = NotStarted,
     broken' = false,
     restartedByPoll' = false,

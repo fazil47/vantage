@@ -201,10 +201,47 @@ pub(super) struct LanguageServers {
 /// a stub such as rustup's proxy runs and exits), started (alive or exited), or
 /// failed while starting. Only a goto restarts an
 /// exited or failed one; `quint/starting.qnt` models why.
-enum Slot {
+enum Slot<C = Arc<Client>> {
     NotStarted,
-    Started(Arc<Client>),
+    Started(C),
     Failed(String),
+}
+
+/// A started language server, which may have exited since.
+trait Process: Clone {
+    fn alive(&self) -> bool;
+}
+
+impl Process for Arc<Client> {
+    fn alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+}
+
+impl<C: Process> Slot<C> {
+    /// Whether a status poll starts the server: only one never started (or
+    /// not installed). A crashed one waits for a goto.
+    fn starts_on_poll(&self) -> bool {
+        matches!(self, Self::NotStarted)
+    }
+
+    /// The server, if it is running; a goto starts it otherwise.
+    fn running(&self) -> Option<&C> {
+        match self {
+            Self::Started(process) if process.alive() => Some(process),
+            _ => None,
+        }
+    }
+
+    /// The slot after starting gave `started`: a server not installed leaves
+    /// it not started, so the next poll looks for it again.
+    fn after_start(started: &Result<C, NavigationError>) -> Self {
+        match started {
+            Ok(process) => Self::Started(process.clone()),
+            Err(NavigationError::Unavailable(_)) => Self::NotStarted,
+            Err(error) => Self::Failed(error.to_string()),
+        }
+    }
 }
 
 impl LanguageServers {
@@ -255,14 +292,14 @@ impl LanguageServers {
     pub(super) async fn status(&self, path: &Path) -> Option<ServerStatus> {
         let (program, _) = Program::for_file(path)?;
         let mut slot = self.clients[&program].lock().await;
-        if matches!(*slot, Slot::NotStarted) {
+        if slot.starts_on_poll() {
             // Starting either works or fails; it never reports indexing.
             let _ = self.start(program, &mut slot).await;
         }
         let state = match &*slot {
             // Still not started: not installed.
             Slot::NotStarted => ServerState::Missing,
-            Slot::Started(client) if !client.alive.load(Ordering::SeqCst) => ServerState::Failed {
+            Slot::Started(client) if !client.alive() => ServerState::Failed {
                 message: format!("{} exited; a goto command restarts it", program.name()),
             },
             Slot::Started(client) => client.status(),
@@ -278,9 +315,7 @@ impl LanguageServers {
 
     async fn client(&self, program: Program) -> Result<Arc<Client>, NavigationError> {
         let mut slot = self.clients[&program].lock().await;
-        if let Slot::Started(client) = &*slot
-            && client.alive.load(Ordering::SeqCst)
-        {
+        if let Some(client) = slot.running() {
             return Ok(client.clone());
         }
         self.start(program, &mut slot).await
@@ -292,11 +327,7 @@ impl LanguageServers {
         slot: &mut Slot,
     ) -> Result<Arc<Client>, NavigationError> {
         let started = Client::start(program, &self.root).await;
-        *slot = match &started {
-            Ok(client) => Slot::Started(client.clone()),
-            Err(NavigationError::Unavailable(_)) => Slot::NotStarted,
-            Err(error) => Slot::Failed(error.to_string()),
-        };
+        *slot = Slot::after_start(&started);
         started
     }
 }
@@ -492,7 +523,10 @@ impl Client {
             .lock()
             .expect("pending mutex poisoned")
             .insert(id, sender);
-        // The reader marks the client dead before it drops pending requests.
+        // Registered first, then checked: the reader marks the client dead
+        // before it drops pending requests, so a request registering after the
+        // drop sees the client dead here, rather than waiting until its timeout
+        // for a reply that cannot come.
         if !self.alive.load(Ordering::SeqCst) {
             self.pending
                 .lock()
@@ -660,6 +694,8 @@ async fn read_messages(
             _ => {}
         }
     }
+    // Dead first, then the drop, which fails every request waiting; see
+    // `Client::request` for why the order matters.
     alive.store(false, Ordering::SeqCst);
     pending.lock().expect("pending mutex poisoned").clear();
 }
@@ -738,6 +774,122 @@ fn parse_locations(value: Value) -> Result<Vec<Location>, NavigationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server process for the model: running until it exits.
+    #[derive(Clone)]
+    struct FakeProcess {
+        alive: bool,
+    }
+
+    impl Process for FakeProcess {
+        fn alive(&self) -> bool {
+            self.alive
+        }
+    }
+
+    /// Plays runs of `quint/starting.qnt` through the slot's own decisions:
+    /// whether a poll or a goto starts the server, and what starting leaves.
+    /// The model picks how a start ends (`after`); the slot decides whether
+    /// there is one, so a start the model does not make has no pick and fails.
+    #[derive(Default)]
+    struct StartingDriver {
+        slot: Option<Slot<FakeProcess>>,
+        installed: bool,
+        starts: i64,
+    }
+
+    impl StartingDriver {
+        fn slot(&self) -> &Slot<FakeProcess> {
+            self.slot.as_ref().expect("initialised")
+        }
+
+        fn start(&mut self, after: Option<ModelSlot>) -> quint_connect::Result {
+            let after = after.ok_or_else(|| anyhow::anyhow!("the model did not start the server"))?;
+            let started = if !self.installed {
+                Err(NavigationError::Unavailable("not installed".to_owned()))
+            } else if after == ModelSlot::Running {
+                Ok(FakeProcess { alive: true })
+            } else {
+                Err(NavigationError::Failed("crashed while starting".to_owned()))
+            };
+            if self.installed {
+                self.starts += 1;
+            }
+            self.slot = Some(Slot::after_start(&started));
+            Ok(())
+        }
+    }
+
+    impl quint_connect::Driver for StartingDriver {
+        type State = StartingState;
+
+        fn step(&mut self, step: &quint_connect::Step) -> quint_connect::Result {
+            use quint_connect::switch;
+            switch!(step {
+                init(present: bool) => {
+                    *self = Self { slot: Some(Slot::NotStarted), installed: present, starts: 0 };
+                },
+                poll(after: ModelSlot?) => {
+                    if self.slot().starts_on_poll() {
+                        self.start(after)?;
+                    } else {
+                        anyhow::ensure!(after.is_none(), "the model started the server on a poll");
+                    }
+                },
+                goto(after: ModelSlot?) => {
+                    if self.slot().running().is_none() {
+                        self.start(after)?;
+                    } else {
+                        anyhow::ensure!(after.is_none(), "the model restarted a running server");
+                    }
+                },
+                exit => {
+                    if let Some(Slot::Started(process)) = &mut self.slot {
+                        process.alive = false;
+                    }
+                },
+                install => self.installed = true,
+            })
+        }
+    }
+
+    /// A slot as the model names it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+    #[serde(tag = "tag")]
+    enum ModelSlot {
+        NotStarted,
+        Running,
+        Exited,
+        Failed,
+    }
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct StartingState {
+        slot: ModelSlot,
+        installed: bool,
+        starts: i64,
+    }
+
+    impl quint_connect::State<StartingDriver> for StartingState {
+        fn from_driver(driver: &StartingDriver) -> quint_connect::Result<Self> {
+            let slot = match driver.slot() {
+                Slot::NotStarted => ModelSlot::NotStarted,
+                Slot::Started(process) if process.alive => ModelSlot::Running,
+                Slot::Started(_) => ModelSlot::Exited,
+                Slot::Failed(_) => ModelSlot::Failed,
+            };
+            Ok(Self {
+                slot,
+                installed: driver.installed,
+                starts: driver.starts,
+            })
+        }
+    }
+
+    #[quint_connect::quint_run(spec = "src/server/language_server/quint/starting.qnt", max_steps = 12)]
+    fn starts_servers_as_its_model_does() -> impl quint_connect::Driver {
+        StartingDriver::default()
+    }
 
     #[test]
     fn parses_locations_and_links() {

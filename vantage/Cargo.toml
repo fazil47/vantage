@@ -33,3 +33,4 @@ proptest = "1.12"
 tokio = { version = "1", features = ["test-util"] }
 http-body-util = "0.1"
 tower = "0.5"
+quint-connect = "0.1.2"

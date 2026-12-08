@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Deserialize), serde(tag = "tag"))]
 pub(super) enum Change {
     /// Sources, manifests, or graph settings changed: analyze again.
     Workspace,
@@ -151,8 +152,6 @@ fn ignored_path(root: &Path, relative: &Path) -> bool {
 mod tests {
     use std::path::PathBuf;
 
-    use crate::model_runs::model_runs;
-
     use super::*;
 
     #[test]
@@ -243,56 +242,100 @@ mod tests {
         assert_eq!(next().await, Some(Change::Workspace));
     }
 
-    fn model_change(value: &serde_json::Value) -> Change {
-        match value["tag"].as_str() {
-            Some("Workspace") => Change::Workspace,
-            Some("Notes") => Change::Notes,
-            other => panic!("not a change: {other:?}"),
+    /// Plays the watcher's file events into `debounce` as runs of its model
+    /// (`watch/quint/debounce.qnt`) do, on a paused clock: an event well within
+    /// the quiet period, or the period passing.
+    struct DebounceDriver {
+        runtime: tokio::runtime::Runtime,
+        events: Option<mpsc::UnboundedSender<Change>>,
+        reported: Option<mpsc::UnboundedReceiver<Change>>,
+        task: Option<JoinHandle<()>>,
+        seen: Vec<Change>,
+    }
+
+    impl Default for DebounceDriver {
+        fn default() -> Self {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            Self {
+                runtime,
+                events: None,
+                reported: None,
+                task: None,
+                seen: Vec::new(),
+            }
         }
     }
 
-    /// Lets the debouncer handle what it has been sent and any timeout that is due.
-    async fn settle() {
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-    }
-
-    /// Replays runs of the model against `debounce`: after every step, it has
-    /// reported exactly the changes the model has.
-    #[tokio::test(start_paused = true)]
-    async fn debounces_as_its_model_does() {
-        let seed = crate::model_runs::seed();
-        for run in model_runs("src/server/watch/quint/debounce.qnt", 50, 12, seed) {
+    impl DebounceDriver {
+        fn init(&mut self) {
+            if let Some(task) = self.task.take() {
+                task.abort();
+            }
             let (events, raw) = mpsc::unbounded_channel();
-            let (changes, mut reported) = mpsc::unbounded_channel();
-            let task = tokio::spawn(debounce(raw, changes));
-            let mut seen = Vec::new();
-            for state in run["states"].as_array().unwrap() {
-                match state["mbt::actionTaken"].as_str().unwrap() {
-                    "init" => {}
-                    "event" => {
-                        let pick = &state["mbt::nondetPicks"]["change"]["value"];
-                        events.send(model_change(pick)).unwrap();
-                        // Well within the quiet period, so the burst goes on.
-                        tokio::time::advance(Duration::from_millis(1)).await;
-                    }
-                    "quiet" => tokio::time::advance(QUIET + Duration::from_millis(1)).await,
-                    other => panic!("unknown action {other}"),
+            let (changes, reported) = mpsc::unbounded_channel();
+            self.task = Some(self.runtime.spawn(debounce(raw, changes)));
+            self.events = Some(events);
+            self.reported = Some(reported);
+            self.seen.clear();
+        }
+
+        /// Lets `duration` pass, then collects what the debouncer reported.
+        fn wait(&mut self, duration: Duration) {
+            let reported = self.reported.as_mut().unwrap();
+            let seen = &mut self.seen;
+            self.runtime.block_on(async {
+                tokio::time::advance(duration).await;
+                // Lets the debouncer handle what it was sent and any timeout due.
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
                 }
-                settle().await;
                 while let Ok(change) = reported.try_recv() {
                     seen.push(change);
                 }
-                let expected = state["reported"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(model_change)
-                    .collect::<Vec<_>>();
-                assert_eq!(seen, expected, "after {state} (Quint seed {seed})");
-            }
-            task.abort();
+            });
         }
+    }
+
+    impl quint_connect::Driver for DebounceDriver {
+        type State = DebounceState;
+
+        fn step(&mut self, step: &quint_connect::Step) -> quint_connect::Result {
+            use quint_connect::switch;
+            switch!(step {
+                init,
+                event(change: Change) => {
+                    self.events.as_ref().unwrap().send(change)?;
+                    self.wait(Duration::from_millis(1));
+                },
+                quiet => self.wait(QUIET + Duration::from_millis(1)),
+            })
+        }
+    }
+
+    /// What has been reported so far, which must match the model's after every step.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    struct DebounceState {
+        reported: Vec<Change>,
+    }
+
+    impl quint_connect::State<DebounceDriver> for DebounceState {
+        fn from_driver(driver: &DebounceDriver) -> quint_connect::Result<Self> {
+            Ok(Self {
+                reported: driver.seen.clone(),
+            })
+        }
+    }
+
+    #[quint_connect::quint_run(
+        spec = "src/server/watch/quint/debounce.qnt",
+        max_samples = 50,
+        max_steps = 12
+    )]
+    fn debounces_as_its_model_does() -> impl quint_connect::Driver {
+        DebounceDriver::default()
     }
 }
