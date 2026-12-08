@@ -1,5 +1,4 @@
-//! Debounced change notifications for the workspace's sources, the specs
-//! beside them, and its notes.
+//! Debounced change notifications for the workspace's sources and its notes.
 
 use std::path::{Component, Path};
 use std::time::Duration;
@@ -10,7 +9,7 @@ use tokio::task::JoinHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Change {
-    /// Sources, specs, manifests, or graph settings changed: analyze again.
+    /// Sources, manifests, or graph settings changed: analyze again.
     Workspace,
     /// Only notes or their drawings changed.
     Notes,
@@ -110,11 +109,9 @@ fn workspace_input(root: &Path, path: &Path) -> bool {
     path.file_name()
         .is_some_and(|name| name == "Cargo.toml" || name == "package.json")
         || relative == Path::new(".documenter/config.toml")
-        // Rust and JavaScript sources, and the specs beside them.
+        // Rust and JavaScript sources.
         || path.extension().is_some_and(|extension| {
-            [
-                "rs", "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "qnt", "tla", "lean",
-            ]
+            ["rs", "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts"]
                 .iter()
                 .any(|known| extension.eq_ignore_ascii_case(known))
         })
@@ -170,7 +167,7 @@ mod tests {
             project.path(),
             &project.path().join("src/dist/mod.rs")
         ));
-        assert!(workspace_input(
+        assert!(!workspace_input(
             root,
             Path::new("/workspace/src/server/quint/saving.qnt")
         ));

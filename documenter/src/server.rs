@@ -888,7 +888,7 @@ async fn ensure_note_subject(state: &AppState, module: &str) -> ApiResult<()> {
     }
 }
 
-/// The module's source file, or `file` if it is one of its test files or specs.
+/// The module's source file, or `file` if it is one of its test files.
 async fn source_path(state: &AppState, module: &str, file: Option<&str>) -> ApiResult<PathBuf> {
     let model = state.model.read().await;
     match file {

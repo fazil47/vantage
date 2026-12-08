@@ -165,16 +165,6 @@ fn module_id(package: &str, base: &Path, file: &Path) -> String {
     segments.join("::")
 }
 
-/// Where the specs beside a module file are: `x.js` has `x/`, and `index.js`
-/// the folder it is in.
-pub(super) fn module_directory(file: &Path) -> PathBuf {
-    let parent = file.parent().unwrap_or_else(|| Path::new("."));
-    match file.file_stem().and_then(|stem| stem.to_str()) {
-        Some("index") | None => parent.to_path_buf(),
-        Some(stem) => parent.join(stem),
-    }
-}
-
 fn analyze_package(root: &Path, package: &Path, name: &str, analysis: &mut Analysis) {
     let base = source_folder(package);
     let files = sources(&base);
@@ -262,8 +252,6 @@ fn analyze_package(root: &Path, package: &Path, name: &str, analysis: &mut Analy
                 folded: false,
                 items: exports(program),
                 tests: Vec::new(),
-                state_models: Vec::new(),
-                oracles: Vec::new(),
                 source_path: Some(file.clone()),
                 path: None,
             },

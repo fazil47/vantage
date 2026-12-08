@@ -188,8 +188,6 @@ impl<'a> ContextState<'a> {
                 folded: false,
                 items,
                 tests,
-                state_models: Vec::new(),
-                oracles: Vec::new(),
                 source_path: Some(file_path.to_path_buf()),
                 path: None,
             },
@@ -212,8 +210,6 @@ impl<'a> ContextState<'a> {
             folded: false,
             items,
             tests,
-            state_models: Vec::new(),
-            oracles: Vec::new(),
             source_path: None,
             path: None,
         });
@@ -244,8 +240,8 @@ impl<'a> ContextState<'a> {
     }
 }
 
-/// Where a module file's submodules, and the specs beside it, live.
-pub(super) fn module_directory(file_path: &Path) -> PathBuf {
+/// Where a module file's submodules live.
+fn module_directory(file_path: &Path) -> PathBuf {
     let parent = file_path.parent().unwrap_or_else(|| Path::new("."));
     match file_path.file_stem().and_then(|stem| stem.to_str()) {
         Some("lib" | "main" | "mod") | None => parent.to_path_buf(),

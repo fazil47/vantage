@@ -5,7 +5,7 @@ import elk from "cytoscape-elk";
 import { routes, WORKSPACE } from "./api.js";
 import LanguageIcon from "./LanguageIcon.jsx";
 import Properties from "./Properties.jsx";
-import { behaviourElements, boxId, boxName, graphElements, machineChain, machineElements, machineName, rootMachine, shownModule } from "./graph.js";
+import { boxId, boxName, graphElements, shownModule } from "./graph.js";
 
 cytoscape.use(elk);
 
@@ -31,59 +31,6 @@ const layoutOptions = {
     : {}),
 };
 
-// The behaviour map is laid out by its links, top down: protocols above their
-// participants, and what uses something above it. What nothing links is packed
-// into its own box.
-const behaviourLayout = {
-  ...layoutOptions,
-  elk: {
-    ...layoutOptions.elk,
-    "elk.direction": "DOWN",
-    "elk.spacing.nodeNode": "56",
-    "elk.layered.spacing.nodeNodeBetweenLayers": "88",
-    "elk.edgeRouting": "POLYLINE",
-  },
-  nodeLayoutOptions: (node) => (node.isParent()
-    ? { "elk.padding": "[top=60,left=32,bottom=32,right=32]", "elk.hierarchyHandling": "SEPARATE_CHILDREN", "elk.algorithm": "rectpacking" }
-    : {}),
-};
-
-// A state diagram reads left to right, from its initial state.
-const machineLayout = {
-  ...layoutOptions,
-  elk: {
-    ...layoutOptions.elk,
-    "elk.spacing.nodeNode": "64",
-    "elk.layered.spacing.nodeNodeBetweenLayers": "140",
-    "elk.edgeRouting": "POLYLINE",
-    // States flow from the start dot: arrows leading back to where a run
-    // has been are the ones turned around.
-    "elk.layered.cycleBreaking.strategy": "DEPTH_FIRST",
-  },
-  // The frame, regions and states holding machines lay out what they hold as
-  // roomily as a diagram without them.
-  nodeLayoutOptions: (node) => (node.isParent()
-    ? { "elk.padding": "[top=64,left=48,bottom=48,right=48]", "elk.spacing.nodeNode": "72", "elk.layered.spacing.nodeNodeBetweenLayers": "150", "elk.layered.cycleBreaking.strategy": "DEPTH_FIRST" }
-    : {}),
-};
-
-// Where the machines shown open or as boxes against a diagram's choice are kept.
-const OPENED_KEY = "documenter.opened";
-
-function storedOpened() {
-  try {
-    return JSON.parse(window.localStorage.getItem(OPENED_KEY) ?? "{}");
-  } catch {
-    return {};
-  }
-}
-
-// The machine a view shows its state diagram of (`machine:<path>`), or null.
-const viewedMachine = (view) => (view.startsWith("machine:") ? view.slice("machine:".length) : null);
-
-// `machine` is the machine whose diagram the view shows, if any.
-const layoutFor = (view, machine) => (machine ? machineLayout : view === "behaviour" ? behaviourLayout : layoutOptions);
-
 // Camera moves, and Reset layout's node moves.
 const animation = { animate: true, animationDuration: 450, animationEasing: "ease-in-out-cubic" };
 const cameraMove = { duration: animation.animationDuration, easing: animation.animationEasing };
@@ -106,13 +53,6 @@ function focusedGroup(workspace, focus) {
 
 function focusFromUrl() {
   return new URLSearchParams(window.location.search).get("focus");
-}
-
-// Which map the page shows: the modules, their behaviour (`?view=behaviour`), or
-// one machine's state diagram (`?view=machine:<path>`).
-function viewFromUrl() {
-  const view = new URLSearchParams(window.location.search).get("view") ?? "";
-  return view === "behaviour" || viewedMachine(view) ? view : "modules";
 }
 
 // The viewport that centers the whole graph, zoomed to fit but never past full
@@ -229,152 +169,10 @@ function graphStyle() {
       selector: "edge[change = 'removed']",
       style: { "line-color": color("--git-removed"), "target-arrow-color": color("--git-removed"), "line-style": "dashed", opacity: 0.45 },
     },
-    // The behaviour map's kinds of element (see `behaviourElements`).
-    {
-      selector: "node[kind]",
-      style: { "text-wrap": "wrap" },
-    },
-    {
-      // A double border tells a machine, which opens, from a state beside it.
-      selector: "node[kind = 'machine']",
-      style: { height: 48, "border-width": 5, "border-style": "double", "border-color": "#0f766e", shape: "round-rectangle" },
-    },
-    {
-      selector: "node[kind = 'protocol']",
-      style: { "background-color": "#c2410c", "border-width": 0, color: "#ffffff", shape: "round-rectangle" },
-    },
-    {
-      selector: "node[kind = 'computation']",
-      // With room for the slanted sides instead of padding.
-      style: { shape: "round-hexagon", height: 52, padding: 0, width: (node) => labelWidth(node) + 48, "background-color": "#ede9fe", "border-width": 0, color: "#3b0f8a" },
-    },
-    {
-      selector: "node[kind = 'boundary']",
-      style: { "border-style": "dashed", "border-color": color("--text-faint") },
-    },
-    {
-      // A machine containing others: its name above them.
-      selector: "node[kind = 'machine']:parent",
-      style: { "text-valign": "top", "text-halign": "center", "text-margin-y": -6, padding: "24px", "background-color": color("--surface"), "background-opacity": 0.6 },
-    },
-    // A machine's state diagram (see `machineElements`).
-    {
-      selector: "node[kind = 'state']",
-      style: { shape: "round-rectangle", height: 40, "border-width": 2, "border-color": "#0f766e" },
-    },
-    {
-      // A state holding the machines that live in it: its name above them.
-      selector: "node[kind = 'state']:parent",
-      style: { "text-valign": "top", "text-halign": "center", "text-margin-y": -6, padding: "24px", "background-color": color("--surface"), "background-opacity": 0.6 },
-    },
-    {
-      selector: "node[?initial]",
-      style: { "border-width": 3 },
-    },
-    {
-      // A machine holding only data: a plain box, nothing to open.
-      selector: "node[kind = 'data']",
-      style: { shape: "round-rectangle", "border-width": 1.5, "border-color": "#0f766e", "text-wrap": "wrap", "text-justification": "left", height: (node) => 22 + 16 * String(node.data("label")).split("\n").length },
-    },
-    {
-      // The frame of a state diagram, standing for its machine, as UML's
-      // “stm <name>”: its name on a tab above it.
-      selector: "node[kind = 'frame']",
-      style: {
-        shape: "rectangle", "border-width": 1.5, "border-color": color("--text-faint"), "background-opacity": 0,
-        "text-valign": "top", "text-halign": "center", "text-margin-y": -4,
-        "text-background-color": color("--surface"), "text-background-opacity": 1, "text-background-padding": "4px",
-        "text-border-width": 1, "text-border-color": color("--text-faint"), "text-border-opacity": 1,
-        padding: "40px", "font-family": "IBM Plex Mono, ui-monospace, monospace", "font-weight": 700,
-      },
-    },
-    {
-      // A parallel region of a state diagram: a machine running beside the others.
-      selector: "node[kind = 'region']",
-      style: { shape: "round-rectangle", "border-width": 1.5, "border-style": "dashed", "border-color": color("--text-faint"), "background-opacity": 0, "text-valign": "top", "text-halign": "center", "text-margin-y": -6, padding: "28px", "font-family": "IBM Plex Mono, ui-monospace, monospace" },
-    },
-    {
-      // Where a transition starts several machines together, as UML's fork.
-      selector: "node[kind = 'fork']",
-      style: { shape: "rectangle", width: 5, height: 28, "background-color": color("--text"), "border-width": 0, label: "" },
-    },
-    {
-      selector: "node[kind = 'start']",
-      style: { shape: "ellipse", width: 14, height: 14, "background-color": color("--text"), "border-width": 0 },
-    },
-    {
-      selector: "edge[?transition]",
-      style: {
-        label: "data(label)",
-        // A click on the label selects the arrow too.
-        "text-events": "yes",
-        "text-wrap": "wrap",
-        "font-family": "IBM Plex Mono, ui-monospace, monospace",
-        "font-size": 10,
-        color: color("--text-soft"),
-        "text-background-color": color("--bg"),
-        "text-background-opacity": 0.85,
-        "text-background-padding": "2px",
-        "loop-direction": "-45deg",
-        "loop-sweep": "-60deg",
-        "control-point-step-size": 60,
-      },
-    },
-    // Changes since the last commit, over each kind's own colours.
-    {
-      selector: "node[kind][change = 'added']",
-      style: { "border-color": color("--git-added"), "border-width": 3, "background-color": color("--git-added-bg") },
-    },
-    {
-      selector: "node[kind][change = 'modified']",
-      style: { "border-color": color("--git-modified"), "border-width": 3, "background-color": color("--git-modified-bg") },
-    },
-    {
-      selector: "node[kind][change = 'removed']",
-      style: { "border-color": color("--git-removed"), "border-width": 2, "border-style": "dashed", color: color("--git-removed"), "background-color": color("--git-removed-bg"), "text-decoration": "line-through" },
-    },
     {
       // Changes already staged in full: a little fainter, as editors show them.
       selector: "node[change][?staged]",
       style: { "border-opacity": 0.45, "background-opacity": 0.5 },
-    },
-    {
-      selector: "edge[?uses]",
-      style: { "target-arrow-shape": "triangle", "arrow-scale": 0.8 },
-    },
-    {
-      selector: "edge[?protocol]",
-      style: {
-        width: 2,
-        "line-color": "#c2410c",
-        "target-arrow-shape": "none",
-        // The role by the participant it names, so lines from one protocol do not
-        // pile their labels up midway.
-        "target-label": "data(label)",
-        "target-text-offset": 40,
-        "font-size": 10,
-        "font-family": "Inter, system-ui, sans-serif",
-        color: color("--text-muted"),
-        "text-background-color": color("--surface"),
-        "text-background-opacity": 1,
-        "text-background-padding": "2px",
-        opacity: 0.9,
-      },
-    },
-    // Data flowing between machines: dashed, apart from the transitions.
-    {
-      selector: "edge[?flow]",
-      style: {
-        label: "data(label)", "text-events": "yes", "text-wrap": "wrap", "line-style": "dashed", "line-dash-pattern": [6, 4],
-        "line-color": "#3b82f6", "target-arrow-color": "#3b82f6", "target-arrow-shape": "triangle", color: "#3b82f6",
-        "font-family": "IBM Plex Mono, ui-monospace, monospace", "font-size": 10, "curve-style": "bezier",
-        "text-background-color": color("--bg"), "text-background-opacity": 0.85, "text-background-padding": "2px",
-      },
-    },
-    // Hovering a transition lights every transition its events take, in every region.
-    {
-      selector: "edge.lit",
-      style: { "line-color": "#d9480f", "target-arrow-color": "#d9480f", width: 2.6, color: "#d9480f", "font-weight": 700, opacity: 1 },
     },
     // Focus mode: what the focused node does not depend on fades.
     {
@@ -401,14 +199,13 @@ function graphStyle() {
   ];
 }
 
-// The module graph, or the behaviour map. Clicking a node focuses it: everything
-// but it and what it depends on (in the behaviour map, what it is connected to)
-// fades, and the properties sidebar shows what it is. The camera stays put.
+// The module graph. Clicking a node focuses it: everything but it and what it
+// depends on fades, and the properties sidebar shows what it is. The camera
+// stays put.
 export default function GraphPage({ workspace, changes, notes, folder }) {
   const containerRef = useRef(null);
   const graphRef = useRef(null);
-  // Each box's label overlay (a crate's, a package's, or the behaviour map's
-  // box of what nothing links), by box id.
+  // Each box's label overlay (a crate's or a package's), by box id.
   const labelsRef = useRef(new Map());
   const [query, setQuery] = useState("");
   // Search floats below the top bar while open: Cmd/Ctrl+F opens it, Escape closes it.
@@ -425,41 +222,16 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
   // The graph whose initial layout has finished, so focus can be applied to it.
   const [readyGraph, setReadyGraph] = useState(null);
   const [focus, setFocus] = useState(focusFromUrl);
-  const [view, setView] = useState(viewFromUrl);
   // Kept by content: the workspace reloads on every change (a note saved, a
   // file edited), and a new graph is laid out afresh, losing what was moved.
-  // The machine whose state diagram the view shows, if any. With one outermost
-  // machine, the Behaviour view is just that machine, to open.
-  const root = useMemo(() => rootMachine(workspace), [workspace]);
-  const machine = viewedMachine(view) ?? (view === "behaviour" ? root : null);
-  // The view showing a machine's diagram: the Behaviour view for the outermost.
-  const viewOf = useCallback((path) => (path === root ? "behaviour" : `machine:${path}`), [root]);
-  // Machines shown open or as boxes against the diagram's own choice, by path.
-  const [opened, setOpened] = useState(storedOpened);
-  const showMachine = useCallback((path, how) => setOpened((current) => {
-    const next = { ...current, [path]: how };
-    try {
-      window.localStorage.setItem(OPENED_KEY, JSON.stringify(next));
-    } catch {
-      // Without storage, the choice lasts until the page reloads.
-    }
-    return next;
-  }), []);
-  const elementsJson = useMemo(
-    () => JSON.stringify(
-      machine ? machineElements(workspace, machine, opened)
-        : view === "behaviour" ? behaviourElements(workspace, changes)
-          : graphElements(workspace, changes),
-    ),
-    [workspace, changes, view, machine, opened],
-  );
+  const elementsJson = useMemo(() => JSON.stringify(graphElements(workspace, changes)), [workspace, changes]);
   const elements = useMemo(() => JSON.parse(elementsJson), [elementsJson]);
   const boxes = useMemo(() => elements.filter((element) => element.data.box).map((element) => element.data), [elements]);
-  // A crate or package focused as a whole, in the module graph.
-  const group = view === "modules" ? focusedGroup(workspace, focus) : null;
+  // A crate or package focused as a whole.
+  const group = focusedGroup(workspace, focus);
   // A folded module has no node of its own, so the node showing it is
   // highlighted; the sidebar still shows the folded module.
-  const focused = focus && (view !== "modules" ? focus : group ? boxId(group) : shownModule(workspace, focus));
+  const focused = focus && (group ? boxId(group) : shownModule(workspace, focus));
 
   // Focus changes are browser history entries, so back steps out of them.
   const focusOn = useCallback((id) => {
@@ -470,32 +242,14 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
     setFocus(id);
   }, []);
 
-  // A view change is a browser history entry too. `focusing` is what the new
-  // view opens focused on.
-  const showView = useCallback((next, focusing = null) => {
-    if (next === view && !focusing) return;
-    window.history.pushState(null, "", routes.graph({ view: next === "modules" ? "" : next, focus: focusing ?? "" }));
-    setFocus(focusing);
-    setView(next);
-  }, [view]);
-
-  // Shows a module's properties, in the module graph.
-  const selectModule = useCallback((id) => {
-    if (view === "modules") focusOn(id);
-    else showView("modules", id);
-  }, [view, focusOn, showView]);
-
   useEffect(() => {
-    // Links from before the Oracles view was removed name it; forget it.
+    // Links from before the other views were removed name one; forget it.
     const url = new URL(window.location.href);
-    if (url.searchParams.get("view") === "oracles") {
+    if (url.searchParams.has("view")) {
       url.searchParams.delete("view");
       window.history.replaceState(window.history.state, "", url);
     }
-    const restore = () => {
-      setFocus(focusFromUrl());
-      setView(viewFromUrl());
-    };
+    const restore = () => setFocus(focusFromUrl());
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, []);
@@ -527,14 +281,6 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
       event.stopPropagation();
       focusOn(event.target.data("item"));
     });
-    graph.on("tap", "edge[item]", (event) => {
-      event.stopPropagation();
-      const events = event.target.data("events") ?? [];
-      // An arrow taken by one event shows that event; by several, the arrow.
-      focusOn(events.length === 1 ? `action:${events[0]}` : event.target.data("item"));
-    });
-    // Double-clicking a machine drills into its state diagram.
-    graph.on("dbltap", "node[kind = 'machine'], node[kind = 'region'][path]", (event) => showView(viewOf(event.target.data("path"))));
     // A crate's or package's box focuses it as a whole.
     graph.on("tap", "node[box][language]", (event) => focusOn(event.target.id()));
     graph.on("tap", (event) => {
@@ -609,8 +355,7 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
     graphRef.current = graph;
     // Hidden until laid out and focused, so the unarranged graph never shows.
     containerRef.current.style.visibility = "hidden";
-    // Data flowing between machines is drawn over the layout, not part of it.
-    const initial = graph.elements().not("edge[?flow]").layout({ ...layoutFor(view, machine), fit: false });
+    const initial = graph.layout({ ...layoutOptions, fit: false });
     initial.one("layoutstop", () => {
       if (graphRef.current !== graph) return;
       setReadyGraph(graph);
@@ -629,7 +374,7 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
       graphRef.current = null;
       graph.destroy();
     };
-  }, [elements, view, machine, focusOn, showView, viewOf]);
+  }, [elements, focusOn]);
 
   // Before paint, so a page opened already focused never shows the full graph.
   useLayoutEffect(() => {
@@ -642,39 +387,27 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
     containerRef.current.style.visibility = "";
     // Shows the box labels, which stay hidden until now (see the render handler).
     graph.emit("render");
-    // A selected action lights every arrow it takes part in, in every region:
-    // they all move in one step.
-    graph.edges().removeClass("lit");
-    if (focused?.startsWith("action:")) {
-      const name = focused.slice("action:".length);
-      graph.edges("[steps]").filter((edge) => edge.data("steps").includes(name)).addClass("lit");
-    }
     const node = focused ? graph.getElementById(focused) : graph.collection();
     // A box keeps its modules, and what they depend on.
     const own = node.union(node.descendants());
-    // In the Behaviour view, also what is inside it, such as the machines a
-    // state holds, or a region's states, with the arrows between them.
-    const kept = view === "modules" ? own.union(own.successors())
-      // A selected arrow keeps the states at its ends.
-      : node.isEdge?.() ? node.union(node.connectedNodes())
-        : node.closedNeighborhood().union(node.descendants()).union(node.descendants().connectedEdges());
+    const kept = own.union(own.successors());
     graph.batch(() => {
       clearFocus(graph);
       if (node.empty()) return;
       graph.elements().not(kept.union(kept.nodes().ancestors())).addClass("faded");
       node.addClass("focus");
     });
-  }, [focused, readyGraph, view]);
+  }, [focused, readyGraph]);
 
   function search(event) {
     event.preventDefault();
     const normalized = query.trim().toLowerCase();
     if (!normalized || !graphRef.current) return;
     // Folded modules have no node of their own, so search the graph's nodes, by
-    // id, by what they show, and (in the behaviour map) by the module they model.
+    // id and by what they show.
     const match = graphRef.current
       .nodes("[item]")
-      .filter((node) => ["item", "label", "module"].some((field) => node.data(field)?.toLowerCase().includes(normalized)))[0];
+      .filter((node) => ["item", "label"].some((field) => node.data(field)?.toLowerCase().includes(normalized)))[0];
     if (!match) return;
     focusOn(match.data("item"));
     // Brought into view without zooming, as focusing does not move the camera.
@@ -689,7 +422,7 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
     graph.nodes().stop(true);
     clearFocus(graph);
     // The camera follows once the nodes have moved, so it never races the layout's own.
-    const layout = graph.elements().not("edge[?flow]").layout({ ...layoutFor(view, machine), ...animation, fit: false });
+    const layout = graph.layout({ ...layoutOptions, ...animation, fit: false });
     layout.one("layoutstop", () => graph.animate(fullView(graph), cameraMove));
     layout.run();
   }
@@ -698,22 +431,6 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
     <main className="graph-page">
       <header className="topbar graph-toolbar">
         <a className="brand" href={routes.graph()}>{folder}</a>
-        <div className="mode-toggle" role="group" aria-label="Map">
-          <button className={view === "modules" ? "active" : ""} type="button" onClick={() => showView("modules")}>Modules</button>
-          <button className={view !== "modules" ? "active" : ""} type="button" onClick={() => showView("behaviour")}>Behaviour</button>
-        </div>
-        {machine && (
-          <nav className="map-crumb" aria-label="Machines">
-            {machineChain(workspace, machine).map((path, index, chain) => (
-              <span key={path}>
-                {" › "}
-                {index === chain.length - 1
-                  ? <button type="button" className="crumb-current" onClick={() => focusOn(`frame:${path}`)}>{machineName(path)}</button>
-                  : <button type="button" className="crumb-link" onClick={() => showView(viewOf(path))}>{machineName(path)}</button>}
-              </span>
-            ))}
-          </nav>
-        )}
         <button className="toolbar-end" type="button" onClick={() => graphRef.current?.animate(fullView(graphRef.current), cameraMove)}>Fit</button>
         <button type="button" onClick={resetLayout}>Reset layout</button>
         <button className={focus === WORKSPACE ? "toggle active" : "toggle"} type="button" aria-pressed={focus === WORKSPACE} onClick={() => focusOn(focus === WORKSPACE ? null : WORKSPACE)}>Notes</button>
@@ -736,11 +453,11 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
                 event.stopPropagation();
                 setSearching(false);
               }}
-              placeholder={machine ? "Find a state…" : view === "behaviour" ? "Find a machine, protocol, module…" : "Find a module…"}
+              placeholder="Find a module…"
             />
           </form>
         )}
-        <div className="graph-canvas" ref={containerRef} aria-label={machine ? "State diagram" : view === "behaviour" ? "Behaviour map" : "Module dependency graph"} />
+        <div className="graph-canvas" ref={containerRef} aria-label="Module dependency graph" />
         {boxes.map((box) => (
           <div
             key={box.id}
@@ -757,20 +474,12 @@ export default function GraphPage({ workspace, changes, notes, folder }) {
         ))}
         {focus && (
           <Properties
-            machine={machine}
-            onOpenMachine={(path) => showView(viewOf(path))}
-            onShow={showMachine}
             whole={focus === WORKSPACE}
             folder={folder}
-            moduleId={view === "modules" && !group ? focus : null}
+            moduleId={group ? null : focus}
             group={group}
-            element={view !== "modules" ? elements.find((element) => element.data.id === focus)?.data : null}
-            action={focus?.startsWith("action:") ? focus.slice("action:".length) : null}
             workspace={workspace}
             notes={notes}
-            elements={elements}
-            onSelect={selectModule}
-            onSelectElement={focusOn}
             onClose={() => focusOn(null)}
           />
         )}

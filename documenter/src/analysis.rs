@@ -8,7 +8,6 @@ mod javascript;
 mod model;
 mod rust;
 mod settings;
-mod specs;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -17,7 +16,6 @@ use anyhow::Result;
 use serde::Serialize;
 
 pub(crate) use self::changes::{ChangeTracker, Changes, committed_text};
-pub(crate) use self::model::Spec;
 use self::model::{ApiItem, Edge, Module, Test, summary};
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,8 +77,6 @@ impl Workspace {
                 .as_deref()
                 .map(|path| relative_path(&root, path));
         }
-        let spec_warnings = specs::attach(&root, &mut analysis.modules);
-        analysis.warnings.extend(spec_warnings);
         Ok(Self {
             root,
             modules: analysis.modules,
@@ -164,34 +160,6 @@ impl Workspace {
             .map_or(&[], |module| module.tests.as_slice())
     }
 
-    /// The protocols `module_id` takes part in, wherever their models are.
-    pub(crate) fn protocols(&self, module_id: &str) -> Vec<&Spec> {
-        self.modules
-            .iter()
-            .flat_map(|module| &module.state_models)
-            .filter(|spec| {
-                spec.participants().iter().any(|participant| {
-                    participant
-                        .modules()
-                        .iter()
-                        .any(|module| module == module_id)
-                })
-            })
-            .collect()
-    }
-
-    /// The Quint and TLA+ state models beside a module.
-    pub(crate) fn state_models(&self, module_id: &str) -> &[Spec] {
-        self.module(module_id)
-            .map_or(&[], |module| module.state_models.as_slice())
-    }
-
-    /// The Lean oracles beside a module.
-    pub(crate) fn oracles(&self, module_id: &str) -> &[Spec] {
-        self.module(module_id)
-            .map_or(&[], |module| module.oracles.as_slice())
-    }
-
     /// The modules `module_id` depends on.
     pub(crate) fn uses(&self, module_id: &str) -> Vec<&str> {
         self.edges
@@ -255,21 +223,12 @@ impl Workspace {
     }
 
     /// The absolute path of `file`, given relative to the root, if it holds
-    /// tests of `module_id` or is a spec beside it: a state model or an oracle.
+    /// tests of `module_id`.
     pub(crate) fn module_file(&self, module_id: &str, file: &str) -> Option<PathBuf> {
-        let spec = self.module(module_id).is_some_and(|module| {
-            module
-                .state_models
-                .iter()
-                .chain(&module.oracles)
-                .any(|spec| spec.path == file)
-        });
-        (spec
-            || self
-                .tests(module_id)
-                .iter()
-                .any(|test| test.file() == Some(file)))
-        .then(|| self.root.join(file))
+        self.tests(module_id)
+            .iter()
+            .any(|test| test.file() == Some(file))
+            .then(|| self.root.join(file))
     }
 
     /// The module `path` belongs to: the module whose source it is, or whose
@@ -363,8 +322,6 @@ mod tests {
                             folded: false,
                             items: Vec::new(),
                             tests: Vec::new(),
-                            state_models: Vec::new(),
-                            oracles: Vec::new(),
                             source_path: None,
                             path: None,
                         })
@@ -484,114 +441,6 @@ mod tests {
         assert!(inline.source_path.is_none());
         assert_eq!(engine.path.as_deref(), Some("src/engine.rs"));
         assert!(inline.path.is_none());
-    }
-
-    #[test]
-    fn nests_machines_by_who_creates_them() {
-        let temp = tempdir().unwrap();
-        fs::write(
-            temp.path().join("Cargo.toml"),
-            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-        )
-        .unwrap();
-        fs::create_dir_all(temp.path().join("src/quint")).unwrap();
-        fs::write(temp.path().join("src/lib.rs"), "").unwrap();
-        // Starting the app creates a hub, a container with no states, which creates a door.
-        fs::write(
-            temp.path().join("src/quint/app.qnt"),
-            "module app {\n  import hub as hub from \"./hub\"\n  type AppState = Off | On\n  var appState: AppState\n  \
-             action init = all { appState' = Off, hub::init }\n  \
-             action start = all { appState == Off, appState' = On, hub::create }\n  \
-             action poke = all { appState == On, appState' = On, hub::open }\n}\n",
-        )
-        .unwrap();
-        fs::write(
-            temp.path().join("src/quint/hub.qnt"),
-            "module hub {\n  import door as door from \"./door\"\n  action init = door::init\n  \
-             action create = door::create\n  action open = door::swing\n}\n",
-        )
-        .unwrap();
-        fs::write(
-            temp.path().join("src/quint/door.qnt"),
-            "module door {\n  type DoorState = None | Shut | Open\n  var doorState: DoorState\n  \
-             action init = doorState' = None\n  action create = doorState' = Shut\n  action swing = doorState' = Open\n}\n",
-        )
-        .unwrap();
-        // A harness composing everything for checks owns nothing.
-        fs::write(
-            temp.path().join("src/quint/checks.qnt"),
-            "module checks {\n  import app as app from \"./app\"\n  import door as door from \"./door\"\n  \
-             action init = app::init\n  val invariant = true\n}\n",
-        )
-        .unwrap();
-
-        let workspace = Workspace::load(temp.path()).unwrap();
-        let machine = |name: &str| {
-            workspace
-                .state_models("sample")
-                .iter()
-                .find(|spec| spec.path().ends_with(name))
-                .unwrap()
-                .machine
-                .as_ref()
-        };
-        let app = &machine("app.qnt").unwrap().children;
-        assert_eq!(app.len(), 1);
-        assert_eq!(app[0].path, "src/quint/hub.qnt");
-        assert_eq!(app[0].state.as_deref(), Some("On"));
-        let hub = machine("hub.qnt").unwrap();
-        assert!(hub.states.is_empty());
-        assert_eq!(hub.children[0].path, "src/quint/door.qnt");
-        assert_eq!(hub.children[0].state, None);
-        assert!(machine("checks.qnt").is_none());
-    }
-
-    #[test]
-    fn finds_protocols_and_warns_of_participants_that_are_not_modules() {
-        let temp = tempdir().unwrap();
-        fs::write(
-            temp.path().join("Cargo.toml"),
-            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-        )
-        .unwrap();
-        fs::create_dir_all(temp.path().join("src/quint")).unwrap();
-        fs::write(temp.path().join("src/lib.rs"), "mod engine;\nmod frame;\n").unwrap();
-        fs::write(temp.path().join("src/engine.rs"), "").unwrap();
-        fs::write(temp.path().join("src/frame.rs"), "").unwrap();
-        fs::write(
-            temp.path().join("src/quint/handshake.qnt"),
-            "// A handshake.\n//\n// participants:\n//   engine: sample::engine\n//   frame: sample::fram\n\
-             //   user (boundary)\n//   the clock\nmodule handshake {}\n",
-        )
-        .unwrap();
-
-        let workspace = Workspace::load(temp.path()).unwrap();
-        let protocol = &workspace.state_models("sample")[0];
-        assert_eq!(protocol.participants().len(), 4);
-        assert_eq!(protocol.summary(), "A handshake.");
-        assert_eq!(
-            workspace.protocols("sample::engine")[0].path(),
-            protocol.path()
-        );
-        assert!(workspace.protocols("sample::frame").is_empty());
-        // A spec opens like a module's own file, but only beside its module.
-        assert!(
-            workspace
-                .module_file("sample", "src/quint/handshake.qnt")
-                .is_some()
-        );
-        assert!(
-            workspace
-                .module_file("sample::engine", "src/quint/handshake.qnt")
-                .is_none()
-        );
-        assert_eq!(
-            workspace.warnings(),
-            [
-                "src/quint/handshake.qnt names sample::fram as a participant, which is not a module",
-                "src/quint/handshake.qnt declares participant `the clock` with no module or `(boundary)`",
-            ]
-        );
     }
 
     #[test]

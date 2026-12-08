@@ -11,7 +11,7 @@ use anyhow::{Context, bail};
 use serde::Serialize;
 
 use super::Workspace;
-use super::model::{Edge, Module, Spec};
+use super::model::{Edge, Module};
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct Changes {
@@ -21,19 +21,9 @@ pub(crate) struct Changes {
     removed: Vec<Module>,
     /// The last commit's edges from or to a removed module.
     removed_edges: Vec<Edge>,
-    /// Each changed spec's change (state models and oracles), by path.
-    specs: BTreeMap<String, ModuleChange>,
-    /// The last commit's specs that are gone now, with the modules they were beside.
-    removed_specs: Vec<RemovedSpec>,
-    /// The changed modules (by id) and specs (by path) whose changes are all
-    /// staged, so the index has them in full.
+    /// The changed modules whose changes are all staged, so the index has
+    /// them in full.
     staged: BTreeSet<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct RemovedSpec {
-    module: String,
-    spec: Spec,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -41,7 +31,7 @@ pub(crate) struct RemovedSpec {
 pub(crate) enum ModuleChange {
     /// Its file is new: untracked, or added to the index.
     Added,
-    /// Its file, a test file of its, or a spec beside it changed.
+    /// Its file, or a test file of its, changed.
     Modified,
 }
 
@@ -80,16 +70,13 @@ impl ChangeTracker {
             return Changes::default();
         }
         let (modules, unstaged_modules) = module_changes(workspace, &files);
-        let (specs, unstaged_specs) = spec_changes(workspace, &files);
         let staged = modules
             .keys()
             .filter(|id| !unstaged_modules.contains(*id))
-            .chain(specs.keys().filter(|path| !unstaged_specs.contains(*path)))
             .cloned()
             .collect();
         let mut changes = Changes {
             modules,
-            specs,
             staged,
             ..Changes::default()
         };
@@ -146,62 +133,7 @@ impl Changes {
             })
             .cloned()
             .collect();
-        let specs = |workspace: &Workspace| {
-            workspace
-                .modules
-                .iter()
-                .flat_map(|module| {
-                    module
-                        .state_models
-                        .iter()
-                        .chain(&module.oracles)
-                        .map(move |spec| (module, spec))
-                })
-                .map(|(module, spec)| (module.id.clone(), spec.clone()))
-                .collect::<Vec<_>>()
-        };
-        let current = specs(workspace)
-            .into_iter()
-            .map(|(_, spec)| spec.path)
-            .collect::<HashSet<_>>();
-        self.removed_specs = specs(committed)
-            .into_iter()
-            .filter(|(_, spec)| !current.contains(&spec.path))
-            .map(|(module, spec)| RemovedSpec { module, spec })
-            .collect();
     }
-}
-
-/// The specs whose files changed: added when new, otherwise modified; and
-/// those with changes not staged yet.
-fn spec_changes(
-    workspace: &Workspace,
-    files: &[StatusEntry],
-) -> (BTreeMap<String, ModuleChange>, HashSet<String>) {
-    let paths = workspace
-        .modules
-        .iter()
-        .flat_map(|module| module.state_models.iter().chain(&module.oracles))
-        .map(|spec| spec.path.as_str())
-        .collect::<HashSet<_>>();
-    let mut changes = BTreeMap::new();
-    let mut unstaged = HashSet::new();
-    for entry in files {
-        let relative = super::relative_path(workspace.root(), &entry.path);
-        if !paths.contains(relative.as_str()) {
-            continue;
-        }
-        if !entry.staged {
-            unstaged.insert(relative.clone());
-        }
-        let change = if entry.change == FileChange::Added {
-            ModuleChange::Added
-        } else {
-            ModuleChange::Modified
-        };
-        changes.insert(relative, change);
-    }
-    (changes, unstaged)
 }
 
 /// One `git status` entry: the file, how it changed, and whether all of the
@@ -277,8 +209,7 @@ fn module_changes(
 }
 
 /// The module `path` belongs to: as its source or test file (see
-/// `Workspace::module_at`), or as a spec beside it. A deleted file is matched
-/// by its path alone.
+/// `Workspace::module_at`). A deleted file is matched by its path alone.
 fn module_of(workspace: &Workspace, path: &Path) -> Option<(String, Option<String>)> {
     if let Some((id, test_file)) = workspace.module_at(path) {
         return Some((id.to_owned(), test_file.map(str::to_owned)));
@@ -286,11 +217,6 @@ fn module_of(workspace: &Workspace, path: &Path) -> Option<(String, Option<Strin
     let relative = super::relative_path(workspace.root(), path);
     workspace.modules.iter().find_map(|module| {
         let owns = module.source_path.as_deref() == Some(path)
-            || module
-                .state_models
-                .iter()
-                .chain(&module.oracles)
-                .any(|spec| spec.path == relative)
             || module
                 .tests
                 .iter()
@@ -407,8 +333,6 @@ mod tests {
         write(root, "src/engine.rs", "pub fn run() {}\n");
         write(root, "src/old.rs", "use crate::engine;\n");
         write(root, "src/same.rs", "pub fn same() {}\n");
-        write(root, "src/quint/kept.qnt", "module kept {}\n");
-        write(root, "src/quint/gone.qnt", "module gone {}\n");
         run(root, &["init", "-q"]);
         run(root, &["add", "."]);
         run(
@@ -434,9 +358,6 @@ mod tests {
         write(root, "src/engine.rs", "pub fn run() { let _ = 1; }\n");
         write(root, "src/fresh.rs", "pub fn new() {}\n");
         fs::remove_file(root.join("src/old.rs")).unwrap();
-        write(root, "src/quint/kept.qnt", "module kept { val x = 1 }\n");
-        write(root, "src/quint/fresh.qnt", "module fresh {}\n");
-        fs::remove_file(root.join("src/quint/gone.qnt")).unwrap();
         run(root, &["add", "src/engine.rs"]);
         let workspace = Workspace::load(root).unwrap();
         let changes = tracker.changes(&workspace);
@@ -464,25 +385,6 @@ mod tests {
                 .map(|module| module.id.as_str())
                 .collect::<Vec<_>>(),
             ["sample::old"]
-        );
-        assert_eq!(
-            changes
-                .specs
-                .iter()
-                .map(|(path, change)| (path.as_str(), *change))
-                .collect::<Vec<_>>(),
-            [
-                ("src/quint/fresh.qnt", ModuleChange::Added),
-                ("src/quint/kept.qnt", ModuleChange::Modified)
-            ]
-        );
-        assert_eq!(
-            changes
-                .removed_specs
-                .iter()
-                .map(|removed| removed.spec.path.as_str())
-                .collect::<Vec<_>>(),
-            ["src/quint/gone.qnt"]
         );
         assert!(
             changes
