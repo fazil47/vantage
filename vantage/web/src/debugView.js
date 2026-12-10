@@ -1,6 +1,5 @@
 // What a debugger stop means for each module of the graph: which modules
 // own the values and GPU resources that changed, and so light up.
-import { written } from "./GpuView.jsx";
 import { shownModule } from "./graph.js";
 
 // The node showing module `id` in the graph: its own, the one it is folded
@@ -32,36 +31,22 @@ export function typeOwner(type, moduleIds) {
   return null;
 }
 
-// The ids of the resources a step's GPU calls name, created or used: a
-// resource is its creator's, or failing that, its first user's.
-function namedResources(gpu) {
-  const created = [];
-  const used = [];
-  for (const call of gpu?.calls ?? []) {
-    if (call.op === "new texture" || call.op === "new buffer") created.push(call.id);
-    for (const attachment of call.attachments ?? []) used.push(attachment.texture.id);
-    if (call.op === "copy") used.push(call.from, call.to);
-    if (call.op === "write texture") used.push(call.id);
-    if (call.frame) used.push(call.frame.id);
-  }
-  return { created, used: used.filter(Boolean) };
-}
-
-// `owners` (resource id to module) with the resources of a stop's step: the
-// step's work was the module control left's, `from`.
+// `owners` (resource id to module) with the resources of a stop's step: one
+// it created is the module control left's, `from`, as the step's work was;
+// one it only wrote keeps its owner, or else is `from`'s too.
 export function withGpuOwners(owners, stop) {
   const module = stop.from ?? stop.module;
-  if (!module || !stop.gpu) return owners;
-  const { created, used } = namedResources(stop.gpu);
+  const step = stop.gpu?.step;
+  if (!module || !step) return owners;
   const next = { ...owners };
-  for (const id of created) next[id] = module;
-  for (const id of used) next[id] ??= module;
+  for (const id of step.created) next[id] = module;
+  for (const id of [...step.modified, ...step.possibly]) next[id] ??= module;
   return next;
 }
 
-// What a stop changed, by the module each change is shown on: a value's,
-// the module that defines its type (or else the module that changed it); a
-// GPU resource's, the module that made it. Keyed by graph node.
+// What a stop changed, by the graph node of the module each change is
+// shown on: a value's, the module that defines its type (or else the module
+// that changed it); a GPU resource's, the module that made it.
 export function changesByNode(workspace, stop, owners) {
   const byNode = new Map();
   if (!stop) return byNode;
@@ -69,12 +54,18 @@ export function changesByNode(workspace, stop, owners) {
   const entry = (module) => {
     const node = debugNode(workspace, module);
     if (!node) return null;
-    if (!byNode.has(node)) byNode.set(node, { values: [], textures: [] });
+    if (!byNode.has(node)) byNode.set(node, { values: [], created: [], modified: [], possibly: [], destroyed: [] });
     return byNode.get(node);
   };
   for (const change of stop.changed ?? []) {
     entry(typeOwner(change.after?.type, moduleIds) ?? stop.from)?.values.push(change);
   }
-  for (const id of written(stop.gpu)) entry(owners[id] ?? stop.from)?.textures.push(id);
+  const step = stop.gpu?.step;
+  if (step) {
+    for (const id of step.created) entry(stop.from ?? stop.module)?.created.push(id);
+    for (const id of step.modified) entry(owners[id] ?? stop.from)?.modified.push(id);
+    for (const id of step.possibly) entry(owners[id] ?? stop.from)?.possibly.push(id);
+    for (const resource of step.destroyed) entry(owners[resource.id] ?? stop.from)?.destroyed.push(resource);
+  }
   return byNode;
 }

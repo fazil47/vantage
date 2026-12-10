@@ -27,16 +27,13 @@ describe("the debugger's view of the graph", () => {
     expect(debugNode(workspace, "other")).toBe(null);
   });
 
-  it("gives a GPU resource to the module that made it, or else first used it", () => {
+  it("gives a GPU resource to the module that made it, or else first wrote it", () => {
     const stop = {
       from: "app::render",
-      gpu: { calls: [
-        { op: "new texture", id: "0xa" },
-        { op: "render pass", attachments: [{ texture: { id: "0xb" }, store: 1 }] },
-      ] },
+      gpu: { step: { created: ["0xa"], modified: ["0xb", "0xc"], possibly: [], destroyed: [] } },
     };
     const owners = withGpuOwners({ "0xb": "app" }, stop);
-    expect(owners).toEqual({ "0xa": "app::render", "0xb": "app" });
+    expect(owners).toEqual({ "0xa": "app::render", "0xb": "app", "0xc": "app::render" });
   });
 
   it("puts each change on the node of the module owning it", () => {
@@ -46,11 +43,13 @@ describe("the debugger's view of the graph", () => {
         { name: "profile", after: { type: "app::shapes::Profile" } },
         { name: "count", after: { type: "u32" } },
       ],
-      gpu: { calls: [{ op: "write texture", id: "0xa" }] },
+      gpu: { step: { created: ["0xn"], modified: ["0xa"], possibly: [], destroyed: [{ id: "0xd", kind: "buffer" }] } },
     };
-    const byNode = changesByNode(workspace, stop, { "0xa": "app" });
+    const byNode = changesByNode(workspace, stop, { "0xa": "app", "0xd": "app::shapes" });
     expect(byNode.get("app::shapes").values.map((change) => change.name)).toEqual(["profile"]);
     expect(byNode.get("app::render").values.map((change) => change.name)).toEqual(["count"]);
-    expect(byNode.get("app").textures).toEqual(["0xa"]);
+    expect(byNode.get("app").modified).toEqual(["0xa"]);
+    expect(byNode.get("app::render").created).toEqual(["0xn"]);
+    expect(byNode.get("app::shapes").destroyed.map((resource) => resource.id)).toEqual(["0xd"]);
   });
 });

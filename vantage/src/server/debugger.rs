@@ -43,6 +43,8 @@ pub(super) enum Request {
         address: u64,
         size: u64,
     },
+    /// Read a Metal buffer's bytes, before the last step and now.
+    Buffer { id: String },
     /// Read a Metal texture back, by the id the recorder gave it; with
     /// `before`, what it held before the last step first wrote it.
     Texture {
@@ -300,6 +302,7 @@ impl Debugger {
             Request::Memory { address, size } => {
                 json!({ "cmd": "memory", "address": address, "size": size })
             }
+            Request::Buffer { id } => json!({ "cmd": "buffer", "id": id }),
             Request::Texture { id, before } => {
                 json!({ "cmd": "texture", "id": id, "before": before })
             }

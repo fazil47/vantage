@@ -1,5 +1,6 @@
-// What a step asked Metal to do (see `server/debugger/metal.m`): what it
-// wrote, each texture readable as an image, and the calls in order.
+// What the program's GPU resources are, and what a step did to them (see
+// `server/debugger/metal.m`): textures as images, buffers as bytes, each
+// change before and after, and the passes that made it.
 import { useEffect, useMemo, useRef, useState } from "react";
 
 // Metal's pixel formats this view can draw, by number (MTLPixelFormat).
@@ -15,11 +16,33 @@ const FORMATS = {
 
 const formatName = (format) => FORMATS[format]?.name ?? `format ${format}`;
 
-// A resource as people know it: its label, or what it is.
+const INTERNAL = "(wgpu internal) ";
+
+// A resource as people know it: its label, or what it is. wgpu's own
+// resources are named without the prefix wgpu labels them with.
 export function resourceName(resources, id) {
   const resource = resources?.[id];
-  if (resource?.label) return resource.label;
+  if (resource?.label) return resource.label.startsWith(INTERNAL) ? resource.label.slice(INTERNAL.length) : resource.label;
   return `${resource?.kind ?? "resource"} ${id}`;
+}
+
+// Whether wgpu made `resource` for itself rather than for the program.
+export const isInternal = (resource) => Boolean(resource?.label?.startsWith(INTERNAL));
+
+// A size in bytes, as people read it: 208 B, 512 KiB, 7.3 MiB.
+export function formatBytes(bytes) {
+  if (bytes == null) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  const [value, unit] = bytes < 1024 ** 2 ? [bytes / 1024, "KiB"] : [bytes / 1024 ** 2, "MiB"];
+  return `${Number.isInteger(value) ? value : value.toFixed(1)} ${unit}`;
+}
+
+// What a resource is, in a few words: a texture's size and format, a
+// buffer's length.
+export function resourceSize(resource) {
+  if (!resource) return "";
+  if (resource.kind === "texture") return `${resource.width}×${resource.height} ${formatName(resource.format)}`;
+  return formatBytes(resource.length);
 }
 
 function half(bits) {
@@ -141,22 +164,6 @@ function TextureChange({ before, after }) {
   );
 }
 
-// What the calls of a step wrote: render targets kept after their pass,
-// copies' destinations, and textures written from the CPU.
-export function written(gpu) {
-  const ids = new Set();
-  for (const call of gpu?.calls ?? []) {
-    if (call.op === "render pass") {
-      // MTLStoreActionDontCare (0) throws the result away.
-      for (const attachment of call.attachments ?? []) if (attachment.store !== 0) ids.add(attachment.texture.id);
-    } else if (call.op === "copy" && call.to) ids.add(call.to);
-    else if (call.op === "write texture") ids.add(call.id);
-    // The frame a present showed, as the recorder copied it.
-    else if (call.op === "present" && call.frame) ids.add(call.frame.id);
-  }
-  return [...ids];
-}
-
 // A step's GPU work in a few words, for the status line.
 export function gpuSummary(gpu) {
   const calls = gpu?.calls ?? [];
@@ -171,49 +178,103 @@ export function gpuSummary(gpu) {
   return parts.length ? ` · GPU: ${parts.join(", ")}` : "";
 }
 
-function describe(call, resources) {
-  const name = (id) => resourceName(resources, id);
-  switch (call.op) {
-    case "render pass": {
-      const targets = (call.attachments ?? []).map((a) => `${a.role} → ${name(a.texture.id)}`).join(", ");
-      return `render pass writing ${targets || "nothing"}`;
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// The passes of a step, in order, each as a line: what it wrote and how
+// much work it did.
+export function passList(gpu) {
+  const name = (id) => resourceName(gpu?.resources, id);
+  const passes = [];
+  const byEncoder = new Map();
+  for (const call of gpu?.calls ?? []) {
+    if (call.op === "render pass" || call.op === "compute pass" || call.op === "copy pass") {
+      const pass = { kind: call.op, targets: (call.attachments ?? []).map((a) => name(a.texture.id)), counts: {}, copies: [] };
+      passes.push(pass);
+      byEncoder.set(call.encoder, pass);
+    } else if (call.op === "end pass") {
+      const pass = byEncoder.get(call.encoder);
+      if (pass) pass.counts = call.counts ?? {};
+    } else if (call.op === "copy" || call.op === "fill") {
+      const line = call.op === "fill" ? `fill ${name(call.to)}` : `${name(call.from)} → ${name(call.to)}`;
+      // A copy pass begun in an earlier step goes on with its copies here.
+      if (!byEncoder.has(call.encoder)) {
+        const pass = { kind: "copy pass", targets: [], counts: {}, copies: [] };
+        passes.push(pass);
+        byEncoder.set(call.encoder, pass);
+      }
+      byEncoder.get(call.encoder).copies.push(line);
+    } else if (call.op === "present") {
+      passes.push({ kind: "present", targets: call.frame ? [name(call.frame.id)] : [], counts: {}, copies: [] });
     }
-    case "end pass": {
-      const counts = Object.entries(call.counts ?? {}).map(([what, n]) => `${n} ${what}`).join(", ");
-      return counts ? `  … ${counts}` : null;
-    }
-    case "copy": return `copy ${name(call.from)} → ${name(call.to)}${call.bytes ? ` (${call.bytes} bytes)` : ""}`;
-    case "new texture": return `new texture ${call.width}×${call.height} ${formatName(call.format)}`;
-    case "new buffer": return `new buffer, ${call.length} bytes`;
-    case "label": return `named ${call.id} “${call.label}”`;
-    case "write texture": return `write into ${name(call.id)} from the CPU`;
-    case "completed": return call.error ? `GPU finished, with an error: ${call.error}` : "GPU finished a command buffer";
-    case "loaded": return `Metal recorder loaded (${call.device})`;
-    case "present": return call.frame ? `present the frame (copied as “${name(call.frame.id)}”)` : "present the frame";
-    default: return call.op;
   }
+  return passes.map((pass) => {
+    if (pass.kind === "present") return "present the frame";
+    if (pass.kind === "render pass") {
+      const draws = pass.counts.draws ?? 0;
+      return `render pass into ${pass.targets.join(", ") || "nothing"} (${plural(draws, "draw", "draws")})`;
+    }
+    if (pass.kind === "compute pass") return `compute pass (${plural(pass.counts.dispatches ?? 0, "dispatch", "dispatches")})`;
+    return pass.copies.length ? `copy pass: ${pass.copies.join("; ")}` : "copy pass";
+  });
 }
 
-// Textures, by id: each one's name, size and format, and its image once
-// read back.
-// One the step wrote shows before and after, and their difference.
-export function GpuTextures({ ids, gpu, textures, written = [] }) {
+// The passes of a step in a few words: 1 copy pass, 2 render passes (5
+// draws), 1 present.
+export function passSummary(gpu) {
+  const calls = gpu?.calls ?? [];
+  const count = (op) => calls.filter((call) => call.op === op).length;
+  const draws = calls.filter((call) => call.op === "end pass").reduce((sum, call) => sum + (call.counts?.draws ?? 0), 0);
+  const parts = [];
+  // Copy passes, counting those begun in an earlier step.
+  const copyPasses = new Set(calls.filter((call) => call.op === "copy pass" || call.op === "copy" || call.op === "fill").map((call) => call.encoder)).size;
+  if (copyPasses) parts.push(plural(copyPasses, "copy pass", "copy passes"));
+  if (count("render pass")) parts.push(`${plural(count("render pass"), "render pass", "render passes")} (${plural(draws, "draw", "draws")})`);
+  if (count("compute pass")) parts.push(plural(count("compute pass"), "compute pass", "compute passes"));
+  if (count("present")) parts.push(plural(count("present"), "present", "presents"));
+  return parts.join(", ");
+}
+
+// A texture: its image once read back, or, when the step changed it, what
+// it held before and after, and where they differ.
+export function GpuTexture({ id, gpu, textures, changed }) {
+  const resource = gpu?.resources?.[id] ?? {};
+  const after = textures[id];
+  let body;
+  if (resource.framebufferOnly) body = <p className="empty-copy">Only drawn to; it cannot be read.</p>;
+  else if (changed) body = <TextureChange before={textures[`${id} before`]} after={after} />;
+  else body = after ? <TextureImage texture={after} /> : <p className="empty-copy">Reading…</p>;
   return (
-    <ul className="gpu-textures">
+    <li className="gpu-texture">
+      <ResourceHead id={id} gpu={gpu} />
+      {body}
+    </li>
+  );
+}
+
+function ResourceHead({ id, gpu }) {
+  const resource = gpu?.resources?.[id];
+  const name = resourceName(gpu?.resources, id);
+  return (
+    <div className="gpu-resource-head">
+      <span className="gpu-name" title={name}>{name}</span>
+      {isInternal(resource) && <span className="gpu-tag">wgpu</span>}
+      <span className="debug-value-type">{resourceSize(resource)}</span>
+    </div>
+  );
+}
+
+// Buffers, one row each: name and size.
+export function BufferRows({ ids, gpu, resources }) {
+  const all = resources ?? gpu?.resources;
+  return (
+    <ul className="gpu-rows">
       {ids.map((id) => {
-        const resource = gpu?.resources?.[id] ?? {};
-        const texture = textures[id];
+        const name = resourceName(all, id);
         return (
           <li key={id}>
-            <div className="gpu-texture-head">
-              <span className="gpu-name">{resourceName(gpu?.resources, id)}</span>
-              <span className="debug-value-type">{resource.width}×{resource.height} {formatName(resource.format)}</span>
-            </div>
-            {resource.framebufferOnly
-              ? <p className="empty-copy">Only drawn to; it cannot be read.</p>
-              : written.includes(id)
-                ? <TextureChange before={textures[`${id} before`]} after={texture} />
-                : texture ? <TextureImage texture={texture} /> : <p className="empty-copy">Reading…</p>}
+            <span className="gpu-name" title={name}>{name}</span>
+            {isInternal(all?.[id]) && <span className="gpu-tag">wgpu</span>}
+            <span className="debug-value-type">{resourceSize(all?.[id])}</span>
           </li>
         );
       })}
@@ -221,23 +282,56 @@ export function GpuTextures({ ids, gpu, textures, written = [] }) {
   );
 }
 
-// Buffers, by id: each one's name and size.
-export function GpuBuffers({ ids, gpu }) {
-  return (
-    <ul className="gpu-buffers">
-      {ids.map((id) => (
-        <li key={id}>
-          <span className="gpu-name">{resourceName(gpu?.resources, id)}</span>
-          {gpu?.resources?.[id]?.length != null && <span className="debug-value-type">{gpu.resources[id].length} bytes</span>}
-        </li>
-      ))}
-    </ul>
-  );
+// The rows of 16 bytes where `before` and `after` (hex) differ, each byte
+// marked if it changed; every row when there is nothing to compare with.
+export function changedRows(before, after) {
+  const bytes = (hex) => hex?.match(/../g) ?? [];
+  const old = bytes(before);
+  const now = bytes(after);
+  const rows = [];
+  for (let offset = 0; offset < now.length; offset += 16) {
+    const cells = now.slice(offset, offset + 16).map((byte, index) => ({ byte, changed: before != null && old[offset + index] !== byte }));
+    if (before == null || cells.some((cell) => cell.changed)) rows.push({ offset, cells, was: old.slice(offset, offset + 16) });
+  }
+  return rows;
 }
 
-// A step's Metal calls, in order.
-export function GpuCalls({ gpu }) {
-  const lines = (gpu?.calls ?? []).map((call) => describe(call, gpu.resources)).filter(Boolean);
-  if (!lines.length) return <p className="empty-copy">None.</p>;
-  return <pre className="gpu-calls">{lines.join("\n")}{gpu.more ? `\n… and ${gpu.more} more` : ""}</pre>;
+const MAX_ROWS = 24;
+
+// A buffer the step changed: the rows of bytes that differ, before and
+// after, changed bytes marked.
+export function BufferChange({ id, gpu, bytes }) {
+  let body;
+  if (!bytes) body = <p className="empty-copy">Reading…</p>;
+  else if (bytes.error) body = <p className="empty-copy">{bytes.error}</p>;
+  else {
+    const rows = changedRows(bytes.before, bytes.after);
+    const changed = rows.reduce((sum, row) => sum + row.cells.filter((cell) => cell.changed).length, 0);
+    if (bytes.before != null && changed === 0) {
+      body = <p className="empty-copy">Written, with the same bytes it held before.</p>;
+    } else body = (
+      <>
+        <span className="debug-value-type">
+          {bytes.before == null ? "No bytes from before the step; as it is now:" : `${plural(changed, "byte", "bytes")} changed`}
+        </span>
+        <pre className="gpu-bytes">
+          {rows.slice(0, MAX_ROWS).map((row) => (
+            <span key={row.offset}>
+              {bytes.before != null && <span className="gpu-bytes-was">{row.offset.toString(16).padStart(6, "0")}  {row.was.join(" ")}{"\n"}</span>}
+              {row.offset.toString(16).padStart(6, "0")}  {row.cells.map((cell, index) => (
+                <span key={index} className={cell.changed ? "gpu-byte-changed" : undefined}>{cell.byte}{index < row.cells.length - 1 ? " " : ""}</span>
+              ))}{"\n"}
+            </span>
+          ))}
+          {rows.length > MAX_ROWS && `… and ${rows.length - MAX_ROWS} more rows`}
+        </pre>
+      </>
+    );
+  }
+  return (
+    <li className="gpu-texture">
+      <ResourceHead id={id} gpu={gpu} />
+      {body}
+    </li>
+  );
 }

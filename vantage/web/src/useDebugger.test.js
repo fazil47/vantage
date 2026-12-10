@@ -24,7 +24,7 @@ describe("debugReducer", () => {
 
   it("keeps which module made each GPU resource, until the next run", () => {
     const made = { event: "stopped", crossing: "up", module: "app", from: "app::render", stack: [],
-      gpu: { calls: [{ op: "new texture", id: "0xa" }] } };
+      gpu: { calls: [], step: { created: ["0xa"], modified: [], possibly: [], destroyed: [] } } };
     const stopped = debugReducer(initialDebugState, made);
     expect(stopped.owners).toEqual({ "0xa": "app::render" });
     const later = debugReducer(stopped, { event: "stopped", crossing: "down", module: "app::render", from: "app", stack: [], gpu: { calls: [] } });

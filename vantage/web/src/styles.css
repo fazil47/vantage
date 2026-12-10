@@ -319,13 +319,20 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 
 .gpu-name { font-family: "IBM Plex Mono", monospace; font-weight: 600; }
 .gpu-image { flex-basis: 100%; max-width: min(100%, 420px); image-rendering: pixelated; border: 1px solid var(--border); background: repeating-conic-gradient(var(--sunk) 0% 25%, var(--surface) 0% 50%) 0 / 16px 16px; }
-.gpu-calls { margin: 0; padding: 0.5rem 0.7rem; overflow: auto; font-family: "IBM Plex Mono", monospace; font-size: 0.76rem; white-space: pre; background: var(--sunk); border-radius: 6px; }
 .gpu-textures { display: grid; gap: 0.8rem; margin: 0; padding: 0; list-style: none; font-size: 0.82rem; }
-.gpu-textures li { display: grid; gap: 0.3rem; }
-.gpu-texture-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
 .gpu-textures .gpu-image { width: 100%; max-width: 100%; height: auto; }
-.gpu-buffers { display: grid; gap: 0.2rem; margin: 0.3rem 0 0; padding: 0; list-style: none; font-size: 0.8rem; }
-.gpu-buffers li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
-.gpu-buffer-list summary { cursor: pointer; }
 .gpu-compare { display: flex; gap: 0.3rem; }
 .gpu-compare button { padding: 0.1rem 0.55rem; font-size: 0.78rem; }
+.gpu-textures > li { display: grid; gap: 0.3rem; min-width: 0; }
+.gpu-resource-head, .gpu-rows li { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; }
+.gpu-resource-head .gpu-name, .gpu-rows .gpu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gpu-rows { display: grid; gap: 0.2rem; margin: 0; padding: 0; list-style: none; font-size: 0.8rem; }
+.gpu-rows .debug-value-type, .gpu-resource-head .debug-value-type { flex: none; }
+.gpu-tag { flex: none; padding: 0 0.3rem; border: 1px solid var(--border); border-radius: 4px; color: var(--text-faint); font-size: 0.68rem; }
+.gpu-change-kind { margin: 0.5rem 0 0.25rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
+.gpu-bytes { margin: 0; padding: 0.4rem 0.6rem; overflow-x: auto; font-family: "IBM Plex Mono", monospace; font-size: 0.72rem; white-space: pre; background: var(--sunk); border-radius: 6px; }
+.gpu-bytes-was { color: var(--git-removed); }
+.gpu-byte-changed { color: var(--git-added); font-weight: 700; }
+.gpu-internal summary, .gpu-passes summary { cursor: pointer; color: var(--text-muted); font-size: 0.8rem; }
+.gpu-internal { margin-top: 0.3rem; }
+.gpu-passes ol { margin: 0.3rem 0 0; padding-left: 1.2rem; font-size: 0.8rem; display: grid; gap: 0.2rem; }

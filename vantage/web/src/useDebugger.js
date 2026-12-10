@@ -16,6 +16,8 @@ export const initialDebugState = {
   memory: null,
   // Textures read back at this stop, by the recorder's id.
   textures: {},
+  // Buffers' bytes read at this stop, before the step and now, by id.
+  buffers: {},
   // The module each GPU resource seen in this run belongs to (see `withGpuOwners`).
   owners: {},
   // An exited program's code and the end of its output, or why a run failed.
@@ -36,10 +38,12 @@ export function debugReducer(state, event) {
     case "running":
       return { ...state, status: "running", target: event.target ?? state.target, message: null };
     case "stopped":
-      return { ...state, status: "stopped", stop: event, memory: null, textures: {}, owners: withGpuOwners(state.owners, event) };
+      return { ...state, status: "stopped", stop: event, memory: null, textures: {}, buffers: {}, owners: withGpuOwners(state.owners, event) };
     case "texture":
       // What a texture held before the step, beside what it holds now.
       return { ...state, textures: { ...state.textures, [event.before ? `${event.id} before` : event.id]: event } };
+    case "buffer":
+      return { ...state, buffers: { ...state.buffers, [event.id]: event } };
     case "memory":
       return { ...state, memory: event };
     case "exited":
@@ -79,6 +83,7 @@ export function useDebugger() {
     resume: useCallback(() => post("/api/debug/command", { cmd: "continue" }), [post]),
     stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),
     readMemory: useCallback((address, size) => post("/api/debug/command", { cmd: "memory", address, size }), [post]),
+    readBuffer: useCallback((id) => post("/api/debug/command", { cmd: "buffer", id }), [post]),
     readTexture: useCallback((id, before = false) => post("/api/debug/command", { cmd: "texture", id, before }), [post]),
     toggleBreakpoint: useCallback((module) => {
       const modules = new Set(state.breakpoints);

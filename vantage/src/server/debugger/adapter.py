@@ -18,6 +18,7 @@ Commands:
   {"cmd": "step"}      to the next crossing out of the current module:
                        up to its caller, or down into another module
   {"cmd": "memory", "address", "size"}
+  {"cmd": "buffer", "id"}  a buffer's bytes, before the last step and now
   {"cmd": "texture", "id", "before"}  a texture's pixels, or what it held
                        before the last step first wrote it
   {"cmd": "stop"}
@@ -208,6 +209,10 @@ def differences(before, after, path):
 
 
 MAX_GPU_CALLS = 400
+# The largest buffer whose bytes are compared and shown (as in `metal.m`).
+MAX_BUFFER_BYTES = 64 * 1024
+# How many bytes of the program's shared buffers are compared at a stop.
+MAX_COMPARED_BYTES = 16 * 1024 * 1024
 
 
 class Gpu:
@@ -220,6 +225,13 @@ class Gpu:
         self.addresses = {}
         # Every texture and buffer seen, by id: as made, with its label.
         self.resources = {}
+        # The bytes of each small buffer the CPU can read, as at the last
+        # stop, to see what the program wrote into them; and, for those that
+        # changed in the last step, what they held before it.
+        self.bytes = {}
+        self.before_bytes = {}
+        # What was freed in the step being read.
+        self.destroyed = []
 
     def address(self, name):
         """Where the recorder's variable `name` is, looked up in its own small
@@ -274,19 +286,85 @@ class Gpu:
                         calls.append(json.loads(line))
                     except ValueError:
                         continue
+        self.destroyed = []
         for call in calls:
             self.learn(call)
         return {
             "calls": calls[:MAX_GPU_CALLS],
             "more": max(0, len(calls) - MAX_GPU_CALLS),
+            "step": self.step_changes(calls),
             # Every texture and buffer made so far, so any can be named.
             "resources": self.resources,
             # Every texture made so far, to look at whatever the step wrote.
             "textures": [resource for resource in self.resources.values() if resource.get("kind") == "texture"],
         }
 
+    def step_changes(self, calls):
+        """What a step's calls did to the GPU's resources: the ids it created,
+        those it wrote (by the GPU, or by the CPU into a buffer's bytes),
+        those a compute pass was given and so may have written, and what it
+        freed."""
+        created, modified, possibly = [], [], []
+
+        def add(into, id):
+            if id and id not in into:
+                into.append(id)
+
+        for call in calls:
+            op = call.get("op")
+            if op in ("new texture", "new buffer"):
+                add(created, call["id"])
+            elif op == "render pass":
+                # MTLStoreActionDontCare (0) throws the result away.
+                for attachment in call.get("attachments", []):
+                    if attachment.get("store") != 0:
+                        add(modified, attachment["texture"]["id"])
+            elif op in ("copy", "fill"):
+                add(modified, call.get("to"))
+            elif op == "write texture":
+                add(modified, call["id"])
+            elif op == "present" and call.get("frame"):
+                add(modified, call["frame"]["id"])
+            elif op == "bind":
+                add(possibly, call["id"])
+        for id in self.cpu_writes():
+            add(modified, id)
+        created_now = set(created)
+        modified = [id for id in modified if id not in created_now]
+        possibly = [id for id in possibly if id not in created_now and id not in modified]
+        return {"created": created, "modified": modified, "possibly": possibly, "destroyed": self.destroyed}
+
+    def cpu_writes(self):
+        """The small buffers whose bytes the CPU can read that changed since
+        the last stop, keeping what each held before."""
+        self.before_bytes = {}
+        changed = []
+        budget = MAX_COMPARED_BYTES
+        for id, resource in self.resources.items():
+            contents = resource.get("contents")
+            length = resource.get("length", 0)
+            if resource.get("kind") != "buffer" or not contents or length > MAX_BUFFER_BYTES or length > budget:
+                continue
+            budget -= length
+            error = lldb.SBError()
+            data = self.session.process.ReadMemory(int(contents, 16), length, error)
+            if not error.Success():
+                continue
+            previous = self.bytes.get(id)
+            if previous is not None and previous != data:
+                self.before_bytes[id] = previous
+                changed.append(id)
+            self.bytes[id] = data
+        return changed
+
     def learn(self, call):
         op = call.get("op")
+        if op == "destroy":
+            gone = self.resources.pop(call["id"], None)
+            self.bytes.pop(call["id"], None)
+            if gone:
+                self.destroyed.append(gone)
+            return
         if op == "new texture":
             self.resources[call["id"]] = dict(call, kind="texture")
         elif op == "new buffer":
@@ -299,6 +377,51 @@ class Gpu:
             known = self.resources.setdefault(texture["id"], dict(texture, kind="texture"))
             if texture.get("label"):
                 known["label"] = texture["label"]
+
+    def evaluate(self, expression):
+        """`expression`, a call into the recorder, as an unsigned number; 0
+        if it failed."""
+        frame = self.session.thread().GetFrameAtIndex(0)
+        options = lldb.SBExpressionOptions()
+        options.SetLanguage(lldb.eLanguageTypeC)
+        # The GPU's own threads must run for its work to finish.
+        options.SetTryAllThreads(True)
+        options.SetTimeoutInMicroSeconds(10_000_000)
+        result = frame.EvaluateExpression(expression, options)
+        return result.GetValueAsUnsigned(0) if result.GetError().Success() else 0
+
+    def snapshot_bytes(self, address):
+        """The bytes of buffer `address`, read through the recorder; None if
+        it cannot be read."""
+        length = self.evaluate(f"(unsigned long)vantage_metal_buffer_snapshot((unsigned long){address})")
+        pixels = self.read_unsigned("vantage_metal_pixels")
+        if not length or not pixels:
+            return None
+        error = lldb.SBError()
+        data = self.session.process.ReadMemory(pixels, length, error)
+        return data if error.Success() else None
+
+    def buffer(self, id):
+        """Sends buffer `id`'s bytes now, and what it held before the last
+        step changed it, when it did."""
+        resource = self.resources.get(id)
+        if resource is None:
+            send({"event": "buffer", "id": id, "error": "no such buffer"})
+            return
+        if resource.get("length", 0) > MAX_BUFFER_BYTES:
+            send({"event": "buffer", "id": id, "error": f"too large to show ({resource['length']} bytes)"})
+            return
+        after = self.bytes.get(id) if resource.get("contents") else self.snapshot_bytes(int(id, 16))
+        before = self.before_bytes.get(id)
+        if before is None:
+            copy = self.evaluate(f"(unsigned long)vantage_metal_before((unsigned long){int(id, 16)})")
+            before = self.snapshot_bytes(copy) if copy else None
+        send({
+            "event": "buffer",
+            "id": id,
+            "after": after.hex() if after is not None else None,
+            "before": before.hex() if before is not None else None,
+        })
 
     def texture(self, id, before=False):
         """Reads texture `id` back, the GPU's work on it done, and sends its
@@ -673,6 +796,8 @@ def main():
                 session.step()
             elif kind == "memory":
                 session.memory(command["address"], command["size"])
+            elif kind == "buffer":
+                session.gpu.buffer(command["id"])
             elif kind == "texture":
                 session.gpu.texture(command["id"], command.get("before", False))
             elif kind == "stop":

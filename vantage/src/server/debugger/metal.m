@@ -13,10 +13,14 @@
 //
 // `vantage_metal_snapshot` copies a texture into memory the debugger can read,
 // for showing it as an image; the debugger calls it while the program is
-// stopped. So that a texture a step changed can be shown before and after,
-// the first write to each texture in a step (a render pass into it, a copy
-// into it, or bytes written from the CPU) first copies what it held, which
-// `vantage_metal_before` finds; the debugger counts the steps.
+// stopped, and `vantage_metal_buffer_snapshot` a buffer's bytes. So that a
+// texture or small buffer a step changed can be shown before and after, the
+// first write to each in a step (a render pass into it, a copy or fill into
+// it, or bytes written from the CPU into a texture) first copies what it
+// held, which `vantage_metal_before` finds; the debugger counts the steps.
+// A buffer the CPU can read is logged with where its bytes are, so the
+// debugger compares them itself. Each resource the program makes logs
+// `destroy` when it is freed.
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -183,6 +187,55 @@ static void keepBefore(id<MTLBlitCommandEncoder> blit, id<MTLTexture> texture) {
     quiet = wasQuiet;
 }
 
+// The largest buffer whose bytes are kept and shown.
+static const NSUInteger MAX_BUFFER_BYTES = 64 * 1024;
+
+// Copies, in `blit`, what `buffer` holds now into its before-copy, if it is
+// small enough to show and not yet copied this step.
+static void keepBeforeBuffer(id<MTLBlitCommandEncoder> blit, id<MTLBuffer> buffer) {
+    if (!buffer || buffer.length > MAX_BUFFER_BYTES) return;
+    @synchronized(befores) {
+        if ([befores[ref(buffer)][@"step"] unsignedLongLongValue] == vantage_metal_step + 1) return;
+    }
+    BOOL wasQuiet = quiet;
+    quiet = YES;
+    id<MTLBuffer> copy;
+    @synchronized(befores) {
+        copy = befores[ref(buffer)][@"copy"];
+    }
+    if (!copy || copy.length != buffer.length) copy = [buffer.device newBufferWithLength:buffer.length options:MTLResourceStorageModePrivate];
+    if (copy) {
+        [blit copyFromBuffer:buffer sourceOffset:0 toBuffer:copy destinationOffset:0 size:buffer.length];
+        @synchronized(befores) {
+            befores[ref(buffer)] = @{@"copy": copy, @"step": @(vantage_metal_step + 1)};
+        }
+    }
+    quiet = wasQuiet;
+}
+
+// Says when the resource it is attached to is freed: the runtime releases it
+// along with the resource.
+@interface VantageGone : NSObject
+@property(nonatomic, copy) NSString *resource;
+@end
+
+@implementation VantageGone
+- (void)dealloc {
+    record(@"destroy", @{@"id": _resource ?: @""});
+    @synchronized(befores) {
+        [befores removeObjectForKey:_resource];
+    }
+}
+@end
+
+static char gone_key;
+
+static void watchGone(id resource) {
+    VantageGone *gone = [VantageGone new];
+    gone.resource = ref(resource);
+    objc_setAssociatedObject(resource, &gone_key, gone, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 // Copies, in a blit pass of their own in `commands`, what the textures a
 // render pass is about to store into held.
 static void keepBeforePass(id<MTLCommandBuffer> commands, MTLRenderPassDescriptor *pass) {
@@ -201,8 +254,8 @@ static void keepBeforePass(id<MTLCommandBuffer> commands, MTLRenderPassDescripto
     quiet = NO;
 }
 
-// What texture `address` held before this step first wrote it, if it did:
-// the address of the copy, or 0.
+// What texture or buffer `address` held before this step first wrote it, if
+// it did: the address of the copy, or 0.
 __attribute__((visibility("default"))) uintptr_t vantage_metal_before(uintptr_t address) {
     NSString *key = [NSString stringWithFormat:@"0x%lx", (unsigned long)address];
     @synchronized(befores) {
@@ -210,6 +263,18 @@ __attribute__((visibility("default"))) uintptr_t vantage_metal_before(uintptr_t 
         if ([before[@"step"] unsignedLongLongValue] != vantage_metal_step + 1) return 0;
         return (uintptr_t)(__bridge void *)before[@"copy"];
     }
+}
+
+// A buffer: its size, and where its bytes are for the CPU (none if only the
+// GPU holds them), so the debugger can read them directly.
+static NSDictionary *describeBuffer(id<MTLBuffer> buffer) {
+    BOOL shared = buffer.storageMode != MTLStorageModePrivate;
+    return @{
+        @"id": ref(buffer),
+        @"length": @(buffer.length),
+        @"storage": @(buffer.storageMode),
+        @"contents": shared ? [NSString stringWithFormat:@"0x%lx", (unsigned long)(uintptr_t)buffer.contents] : @"",
+    };
 }
 
 static void hookResource(id object);
@@ -258,6 +323,7 @@ static void hookDevice(id<MTLDevice> device) {
         id texture = ((id (*)(id, SEL, MTLTextureDescriptor *))original(self, @selector(newTextureWithDescriptor:)))(self, @selector(newTextureWithDescriptor:), descriptor);
         if (texture) {
             hookResource(texture);
+            if (!quiet) watchGone(texture);
             record(@"new texture", describeTexture(texture));
         }
         return texture;
@@ -266,7 +332,8 @@ static void hookDevice(id<MTLDevice> device) {
         id buffer = ((id (*)(id, SEL, NSUInteger, MTLResourceOptions))original(self, @selector(newBufferWithLength:options:)))(self, @selector(newBufferWithLength:options:), length, options);
         if (buffer) {
             hookResource(buffer);
-            record(@"new buffer", @{@"id": ref(buffer), @"length": @(length), @"options": @(options)});
+            if (!quiet) watchGone(buffer);
+            record(@"new buffer", describeBuffer(buffer));
         }
         return buffer;
     });
@@ -275,7 +342,8 @@ static void hookDevice(id<MTLDevice> device) {
              id buffer = ((id (*)(id, SEL, const void *, NSUInteger, MTLResourceOptions))original(self, @selector(newBufferWithBytes:length:options:)))(self, @selector(newBufferWithBytes:length:options:), bytes, length, options);
              if (buffer) {
                  hookResource(buffer);
-                 record(@"new buffer", @{@"id": ref(buffer), @"length": @(length), @"options": @(options)});
+                 if (!quiet) watchGone(buffer);
+            record(@"new buffer", describeBuffer(buffer));
              }
              return buffer;
          });
@@ -462,6 +530,15 @@ static void hookEncoder(id encoder) {
                  counted(self, @"draws");
              });
     } else if ([encoder conformsToProtocol:@protocol(MTLComputeCommandEncoder)]) {
+        // What a compute pass is given it may write: Metal does not say which.
+        hook(cls, @selector(setBuffer:offset:atIndex:), ^(id self, id buffer, NSUInteger offset, NSUInteger index) {
+            ((void (*)(id, SEL, id, NSUInteger, NSUInteger))original(self, @selector(setBuffer:offset:atIndex:)))(self, @selector(setBuffer:offset:atIndex:), buffer, offset, index);
+            if (buffer) record(@"bind", @{@"encoder": ref(self), @"id": ref(buffer)});
+        });
+        hook(cls, @selector(setTexture:atIndex:), ^(id self, id texture, NSUInteger index) {
+            ((void (*)(id, SEL, id, NSUInteger))original(self, @selector(setTexture:atIndex:)))(self, @selector(setTexture:atIndex:), texture, index);
+            if (texture) record(@"bind", @{@"encoder": ref(self), @"id": ref(texture)});
+        });
         hook(cls, @selector(dispatchThreadgroups:threadsPerThreadgroup:), ^(id self, MTLSize groups, MTLSize threads) {
             ((void (*)(id, SEL, MTLSize, MTLSize))original(self, @selector(dispatchThreadgroups:threadsPerThreadgroup:)))(self, @selector(dispatchThreadgroups:threadsPerThreadgroup:), groups, threads);
             counted(self, @"dispatches");
@@ -471,8 +548,23 @@ static void hookEncoder(id encoder) {
             counted(self, @"dispatches");
         });
     } else if ([encoder conformsToProtocol:@protocol(MTLBlitCommandEncoder)]) {
+        hook(cls, @selector(fillBuffer:range:value:), ^(id self, id buffer, NSRange range, uint8_t value) {
+            if (!quiet) keepBeforeBuffer(self, buffer);
+            ((void (*)(id, SEL, id, NSRange, uint8_t))original(self, @selector(fillBuffer:range:value:)))(self, @selector(fillBuffer:range:value:), buffer, range, value);
+            record(@"fill", @{@"encoder": ref(self), @"to": ref(buffer), @"bytes": @(range.length)});
+        });
+        hook(cls, @selector(copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:),
+             ^(id self, id source, NSUInteger slice, NSUInteger level, MTLOrigin origin, MTLSize size, id buffer, NSUInteger offset,
+               NSUInteger perRow, NSUInteger perImage) {
+                 if (!quiet) keepBeforeBuffer(self, buffer);
+                 ((void (*)(id, SEL, id, NSUInteger, NSUInteger, MTLOrigin, MTLSize, id, NSUInteger, NSUInteger, NSUInteger))original(self, @selector(copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:)))(self, @selector(copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:),
+                     source, slice, level, origin, size, buffer, offset, perRow, perImage);
+                 record(@"copy", @{@"encoder": ref(self), @"from": ref(source), @"to": ref(buffer),
+                                   @"width": @(size.width), @"height": @(size.height)});
+             });
         hook(cls, @selector(copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:),
              ^(id self, id source, NSUInteger sourceOffset, id destination, NSUInteger destinationOffset, NSUInteger size) {
+                 if (!quiet) keepBeforeBuffer(self, destination);
                  ((void (*)(id, SEL, id, NSUInteger, id, NSUInteger, NSUInteger))original(self, @selector(copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:)))(self, @selector(copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:), source, sourceOffset, destination, destinationOffset, size);
                  record(@"copy", @{@"encoder": ref(self), @"from": ref(source), @"to": ref(destination), @"bytes": @(size)});
              });
@@ -540,6 +632,32 @@ __attribute__((visibility("default"))) size_t vantage_metal_snapshot(uintptr_t a
     memcpy(vantage_metal_pixels, copy.contents, perRow * height);
     vantage_metal_pixels_length = perRow * height;
     return perRow;
+}
+
+// Copies `buffer`'s bytes into `vantage_metal_pixels`, waiting for the GPU,
+// and returns how many there are; 0 if it cannot be read.
+__attribute__((visibility("default"))) size_t vantage_metal_buffer_snapshot(uintptr_t address) {
+    id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)(void *)address;
+    if (!buffer || !snapshot_queue || buffer.length > MAX_BUFFER_BYTES) return 0;
+    NSUInteger length = buffer.length;
+    id<MTLBuffer> readable = buffer;
+    if (buffer.storageMode == MTLStorageModePrivate) {
+        quiet = YES;
+        readable = [snapshot_queue.device newBufferWithLength:length options:MTLResourceStorageModeShared];
+        id<MTLCommandBuffer> commands = [snapshot_queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+        [blit copyFromBuffer:buffer sourceOffset:0 toBuffer:readable destinationOffset:0 size:length];
+        [blit endEncoding];
+        [commands commit];
+        [commands waitUntilCompleted];
+        quiet = NO;
+        if (commands.error) return 0;
+    }
+    free(vantage_metal_pixels);
+    vantage_metal_pixels = malloc(length);
+    memcpy(vantage_metal_pixels, readable.contents, length);
+    vantage_metal_pixels_length = length;
+    return length;
 }
 
 // A window's Metal layer hands out textures that can only be drawn into
