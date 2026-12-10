@@ -330,7 +330,7 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .gpu-rows .debug-value-type, .gpu-resource-head .debug-value-type { flex: none; }
 .gpu-tag { flex: none; padding: 0 0.3rem; border: 1px solid var(--border); border-radius: 4px; color: var(--text-faint); font-size: 0.68rem; }
 .gpu-change-kind { margin: 0.5rem 0 0.25rem; color: var(--text-muted); font-size: 0.75rem; font-weight: 600; }
-.gpu-bytes { margin: 0; padding: 0.4rem 0.6rem; overflow-x: auto; font-family: "IBM Plex Mono", monospace; font-size: 0.72rem; white-space: pre; background: var(--sunk); border-radius: 6px; }
+.gpu-bytes { margin: 0; padding: 0.4rem 0.5rem; overflow-x: auto; font-family: "IBM Plex Mono", monospace; font-size: 0.68rem; white-space: pre; background: var(--sunk); border-radius: 6px; }
 .gpu-bytes-was { color: var(--git-removed); }
 .gpu-byte-changed { color: var(--git-added); font-weight: 700; }
 .gpu-internal summary, .gpu-passes summary { cursor: pointer; color: var(--text-muted); font-size: 0.8rem; }

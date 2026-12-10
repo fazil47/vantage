@@ -317,8 +317,8 @@ export function BufferChange({ id, gpu, bytes }) {
         <pre className="gpu-bytes">
           {rows.slice(0, MAX_ROWS).map((row) => (
             <span key={row.offset}>
-              {bytes.before != null && <span className="gpu-bytes-was">{row.offset.toString(16).padStart(6, "0")}  {row.was.join(" ")}{"\n"}</span>}
-              {row.offset.toString(16).padStart(6, "0")}  {row.cells.map((cell, index) => (
+              {bytes.before != null && <span className="gpu-bytes-was">{row.offset.toString(16).padStart(4, "0")}  {row.was.join(" ")}{"\n"}</span>}
+              {row.offset.toString(16).padStart(4, "0")}  {row.cells.map((cell, index) => (
                 <span key={index} className={cell.changed ? "gpu-byte-changed" : undefined}>{cell.byte}{index < row.cells.length - 1 ? " " : ""}</span>
               ))}{"\n"}
             </span>
