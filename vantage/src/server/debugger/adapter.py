@@ -357,6 +357,23 @@ class Gpu:
             self.bytes[id] = data
         return changed
 
+    def maker(self, stack):
+        """The workspace module whose code made a resource: the first of the
+        return addresses on the stack (the recorder's `stack`) in the
+        workspace's code."""
+        target = self.session.target
+        for address in stack or []:
+            # A return address points just after the call; the call's line
+            # is the byte before it.
+            resolved = target.ResolveLoadAddress(int(address, 16) - 1)
+            entry = resolved.GetLineEntry()
+            path = entry.GetFileSpec().fullpath
+            if path:
+                module = self.session.regions.module(path, entry.GetLine())
+                if module:
+                    return module
+        return None
+
     def learn(self, call):
         op = call.get("op")
         if op == "destroy":
@@ -365,10 +382,9 @@ class Gpu:
             if gone:
                 self.destroyed.append(gone)
             return
-        if op == "new texture":
-            self.resources[call["id"]] = dict(call, kind="texture")
-        elif op == "new buffer":
-            self.resources[call["id"]] = dict(call, kind="buffer")
+        if op in ("new texture", "new buffer"):
+            stack = call.pop("stack", None)
+            self.resources[call["id"]] = dict(call, kind=op.split()[1], module=self.maker(stack))
         elif op == "label" and call["id"] in self.resources:
             self.resources[call["id"]]["label"] = call["label"]
         for texture in [attachment["texture"] for attachment in call.get("attachments", [])] + (

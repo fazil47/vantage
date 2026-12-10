@@ -159,6 +159,10 @@ export default function DebugSidebar({ module, workspace, debug }) {
   const breaks = state.breakpoints.has(module.id);
   const node = shownModule(workspace, module.id);
   const here = (id) => Boolean(id) && debugNode(workspace, id) === node;
+  const onMemory = (value) => {
+    setMemoryOf(value);
+    debug.readMemory(value.address, Math.min(value.size, 512));
+  };
   // What this step did to the module's GPU resources, and what it has.
   const gpu = state.status === "stopped" ? stop?.gpu : null;
   const owned = stop ? changesByNode(workspace, stop, state.owners).get(node) : null;

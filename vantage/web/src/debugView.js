@@ -31,16 +31,22 @@ export function typeOwner(type, moduleIds) {
   return null;
 }
 
-// `owners` (resource id to module) with the resources of a stop's step: one
-// it created is the module control left's, `from`, as the step's work was;
-// one it only wrote keeps its owner, or else is `from`'s too.
+// The module that made resource `id`: the recorder's answer (the workspace
+// function on the stack when it was made), else the module control left at
+// the stop, whose step's work it was.
+function maker(stop, id) {
+  return stop.gpu?.resources?.[id]?.module ?? stop.from ?? stop.module;
+}
+
+// `owners` (resource id to module) with the resources of a stop's step: each
+// one made, its maker's; one only written keeps its owner, or else is its
+// maker's too.
 export function withGpuOwners(owners, stop) {
-  const module = stop.from ?? stop.module;
   const step = stop.gpu?.step;
-  if (!module || !step) return owners;
+  if (!step) return owners;
   const next = { ...owners };
-  for (const id of step.created) next[id] = module;
-  for (const id of [...step.modified, ...step.possibly]) next[id] ??= module;
+  for (const id of step.created) next[id] = maker(stop, id);
+  for (const id of [...step.modified, ...step.possibly]) next[id] ??= maker(stop, id);
   return next;
 }
 
@@ -62,10 +68,10 @@ export function changesByNode(workspace, stop, owners) {
   }
   const step = stop.gpu?.step;
   if (step) {
-    for (const id of step.created) entry(stop.from ?? stop.module)?.created.push(id);
-    for (const id of step.modified) entry(owners[id] ?? stop.from)?.modified.push(id);
-    for (const id of step.possibly) entry(owners[id] ?? stop.from)?.possibly.push(id);
-    for (const resource of step.destroyed) entry(owners[resource.id] ?? stop.from)?.destroyed.push(resource);
+    for (const id of step.created) entry(maker(stop, id))?.created.push(id);
+    for (const id of step.modified) entry(owners[id] ?? maker(stop, id))?.modified.push(id);
+    for (const id of step.possibly) entry(owners[id] ?? maker(stop, id))?.possibly.push(id);
+    for (const resource of step.destroyed) entry(owners[resource.id] ?? resource.module ?? stop.from)?.destroyed.push(resource);
   }
   return byNode;
 }

@@ -27,6 +27,15 @@ describe("the debugger's view of the graph", () => {
     expect(debugNode(workspace, "other")).toBe(null);
   });
 
+  it("gives a GPU resource to the module whose code made it", () => {
+    const stop = {
+      from: "app",
+      gpu: { resources: { "0xa": { module: "app::render" } }, step: { created: ["0xa"], modified: [], possibly: [], destroyed: [] } },
+    };
+    expect(withGpuOwners({}, stop)).toEqual({ "0xa": "app::render" });
+    expect(changesByNode(workspace, stop, {}).get("app::render").created).toEqual(["0xa"]);
+  });
+
   it("gives a GPU resource to the module that made it, or else first wrote it", () => {
     const stop = {
       from: "app::render",

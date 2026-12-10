@@ -25,6 +25,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <execinfo.h>
 #import <objc/runtime.h>
 #import <os/lock.h>
 
@@ -277,6 +278,25 @@ static NSDictionary *describeBuffer(id<MTLBuffer> buffer) {
     };
 }
 
+// Where the program is: the return addresses on the calling thread's stack,
+// so the debugger can tell which of the program's functions made something.
+static NSArray<NSString *> *callers(void) {
+    void *addresses[48];
+    int count = backtrace(addresses, 48);
+    NSMutableArray<NSString *> *stack = [NSMutableArray arrayWithCapacity:count];
+    for (int index = 0; index < count; index++) {
+        [stack addObject:[NSString stringWithFormat:@"0x%lx", (unsigned long)(uintptr_t)addresses[index]]];
+    }
+    return stack;
+}
+
+// `fields` with where the program was when it made the resource.
+static NSDictionary *made(NSDictionary *fields) {
+    NSMutableDictionary *entry = [fields mutableCopy];
+    entry[@"stack"] = callers();
+    return entry;
+}
+
 static void hookResource(id object);
 static void hookEncoder(id encoder);
 static void hookCommandBuffer(id buffer);
@@ -324,7 +344,7 @@ static void hookDevice(id<MTLDevice> device) {
         if (texture) {
             hookResource(texture);
             if (!quiet) watchGone(texture);
-            record(@"new texture", describeTexture(texture));
+            if (!quiet) record(@"new texture", made(describeTexture(texture)));
         }
         return texture;
     });
@@ -333,7 +353,7 @@ static void hookDevice(id<MTLDevice> device) {
         if (buffer) {
             hookResource(buffer);
             if (!quiet) watchGone(buffer);
-            record(@"new buffer", describeBuffer(buffer));
+            if (!quiet) record(@"new buffer", made(describeBuffer(buffer)));
         }
         return buffer;
     });
@@ -343,7 +363,7 @@ static void hookDevice(id<MTLDevice> device) {
              if (buffer) {
                  hookResource(buffer);
                  if (!quiet) watchGone(buffer);
-            record(@"new buffer", describeBuffer(buffer));
+            if (!quiet) record(@"new buffer", made(describeBuffer(buffer)));
              }
              return buffer;
          });
