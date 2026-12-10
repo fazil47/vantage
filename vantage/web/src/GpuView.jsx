@@ -132,48 +132,34 @@ function describe(call, resources) {
   }
 }
 
-export default function GpuView({ gpu, textures, onShow }) {
-  if (!gpu) {
-    return <p className="empty-copy">The program was started without Vantage's Metal recorder.</p>;
-  }
-  const changed = written(gpu);
-  const lines = gpu.calls.map((call) => describe(call, gpu.resources)).filter(Boolean);
+// Textures and buffers, by id: each texture's size and format, readable back
+// as an image.
+export function GpuResources({ ids, gpu, textures, onShow }) {
+  const known = new Map((gpu?.textures ?? []).map((texture) => [texture.id, texture]));
   return (
-    <div className="gpu-view">
-      <h4>Written by this step</h4>
-      {changed.length ? (
-        <ul className="gpu-written">
-          {changed.map((id) => {
-            const resource = gpu.resources?.[id];
-            const texture = textures[id];
-            return (
-              <li key={id}>
-                <span className="gpu-name">{resourceName(gpu.resources, id)}</span>
-                {resource?.kind === "texture" && <span className="debug-value-type">{resource.width}×{resource.height} {formatName(resource.format)}</span>}
-                {resource?.kind === "texture" && <button type="button" className="debug-link" onClick={() => onShow(id)}>{texture ? "show again" : "show"}</button>}
-                {texture && <TextureImage texture={texture} />}
-              </li>
-            );
-          })}
-        </ul>
-      ) : <p className="empty-copy">This step wrote no GPU resource.</p>}
-      <h4>All textures so far</h4>
-      {gpu.textures?.length ? (
-        <ul className="gpu-written">
-          {gpu.textures.map((texture) => (
-            <li key={texture.id}>
-              <span className="gpu-name">{texture.label || `texture ${texture.id}`}</span>
-              <span className="debug-value-type">{texture.width}×{texture.height} {formatName(texture.format)}</span>
-              {texture.framebufferOnly
-                ? <span className="debug-value-type">only drawn to, cannot be read</span>
-                : <button type="button" className="debug-link" onClick={() => onShow(texture.id)}>{textures[texture.id] ? "show again" : "show"}</button>}
-              {textures[texture.id] && !changed.includes(texture.id) && <TextureImage texture={textures[texture.id]} />}
-            </li>
-          ))}
-        </ul>
-      ) : <p className="empty-copy">No texture made yet.</p>}
-      <h4>Metal calls</h4>
-      {lines.length ? <pre className="gpu-calls">{lines.join("\n")}{gpu.more ? `\n… and ${gpu.more} more` : ""}</pre> : <p className="empty-copy">None.</p>}
-    </div>
+    <ul className="gpu-written">
+      {ids.map((id) => {
+        const resource = gpu?.resources?.[id] ?? known.get(id);
+        const texture = textures[id];
+        const isTexture = resource?.kind === "texture" || known.has(id);
+        return (
+          <li key={id}>
+            <span className="gpu-name">{resourceName(gpu?.resources, id)}</span>
+            {isTexture && <span className="debug-value-type">{resource.width}×{resource.height} {formatName(resource.format)}</span>}
+            {isTexture && (known.get(id)?.framebufferOnly
+              ? <span className="debug-value-type">only drawn to, cannot be read</span>
+              : <button type="button" className="debug-link" onClick={() => onShow(id)}>{texture ? "show again" : "show"}</button>)}
+            {texture && <TextureImage texture={texture} />}
+          </li>
+        );
+      })}
+    </ul>
   );
+}
+
+// A step's Metal calls, in order.
+export function GpuCalls({ gpu }) {
+  const lines = (gpu?.calls ?? []).map((call) => describe(call, gpu.resources)).filter(Boolean);
+  if (!lines.length) return <p className="empty-copy">None.</p>;
+  return <pre className="gpu-calls">{lines.join("\n")}{gpu.more ? `\n… and ${gpu.more} more` : ""}</pre>;
 }

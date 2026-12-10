@@ -1,0 +1,211 @@
+// A module's sidebar while the debugger runs: only what debugging needs.
+// Where control is in it, what it was given or left behind, the values and
+// GPU resources it owns that changed, and its breakpoint.
+import { useState } from "react";
+
+import { GpuCalls, GpuResources } from "./GpuView.jsx";
+import { changesByNode, debugNode } from "./debugView.js";
+import { shownModule } from "./graph.js";
+import { shortFunction } from "./useDebugger.js";
+
+function Section({ title, children }) {
+  return (
+    <section className="properties-section">
+      <div className="section-heading-row"><h3>{title}</h3></div>
+      {children}
+    </section>
+  );
+}
+
+// A value from the debugger (`render` in `server/debugger/adapter.py`): its
+// fields open below it; one with an address can show its bytes.
+function Value({ value, onMemory }) {
+  const head = (
+    <span className={value.changed ? "debug-value-head changed" : "debug-value-head"}>
+      <code className="debug-value-name">{value.name || "·"}</code>
+      {value.value != null && <code>{value.value}</code>}
+      {value.unread && <span className="debug-value-type">not read: reading this stop took too long</span>}
+      <span className="debug-value-type">{value.type}</span>
+      {value.address != null && value.size > 0 && (
+        <button type="button" className="debug-link" onClick={(event) => { event.preventDefault(); onMemory(value); }}>bytes</button>
+      )}
+    </span>
+  );
+  if (!value.children?.length) return <li className="debug-value">{head}</li>;
+  return (
+    <li className="debug-value">
+      <details>
+        <summary>{head}</summary>
+        <ul className="debug-values">
+          {value.children.map((child, index) => <Value key={index} value={child} onMemory={onMemory} />)}
+          {value.more > 0 && <li className="empty-copy">and {value.more} more</li>}
+        </ul>
+      </details>
+    </li>
+  );
+}
+
+function Values({ values, onMemory, empty }) {
+  if (!values?.length) return <p className="empty-copy">{empty}</p>;
+  return <ul className="debug-values top">{values.map((value, index) => <Value key={index} value={value} onMemory={onMemory} />)}</ul>;
+}
+
+// Bytes as a hex dump: address, sixteen bytes, and those that print as text;
+// headed by the value they are, where it lives, and how to read them.
+function Memory({ memory, value }) {
+  const bytes = memory.bytes.match(/../g) ?? [];
+  const rows = [];
+  for (let offset = 0; offset < bytes.length; offset += 16) {
+    const row = bytes.slice(offset, offset + 16);
+    const text = row.map((byte) => {
+      const code = parseInt(byte, 16);
+      return code >= 32 && code < 127 ? String.fromCharCode(code) : "·";
+    }).join("");
+    rows.push(`${(memory.address + offset).toString(16).padStart(12, "0")}  ${row.join(" ").padEnd(47)}  ${text}`);
+  }
+  return (
+    <>
+      <p className="debug-memory-head">
+        <code>{value.name || "value"}</code>{value.value != null && <> = <code>{value.value}</code></>}
+        {" "}is {value.size} byte{value.size === 1 ? "" : "s"} of <code>{value.type}</code> at{" "}
+        <code>0x{memory.address.toString(16)}</code>. Bytes run left to right from that address; numbers are stored least significant byte first.
+      </p>
+      <pre className="debug-memory">{rows.join("\n") || "No bytes."}</pre>
+    </>
+  );
+}
+
+// A changed value: each field that changed, before and after, and the whole
+// value as it is now.
+function Change({ change, onMemory }) {
+  return (
+    <div className="debug-change">
+      <div className="debug-change-head"><code className="debug-value-name">{change.name}</code><span className="debug-value-type">{change.after?.type}</span></div>
+      <ul className="debug-fields">
+        {(change.fields ?? []).map((field, index) => (
+          <li key={index}>
+            <code>{field.path}</code>
+            <span className="debug-before">{field.before ?? "new"}</span>
+            <span aria-hidden="true">→</span>
+            <span className="debug-after">{field.after ?? "?"}</span>
+          </li>
+        ))}
+      </ul>
+      {change.after && <Values values={[{ ...change.after, name: "now" }]} onMemory={onMemory} />}
+    </div>
+  );
+}
+
+function statusNote(status) {
+  if (status === "building") return "Building. This fills in when the program first stops.";
+  if (status === "running") return "Running. This fills in at the next stop.";
+  if (status === "exited") return "The program has exited.";
+  if (status === "failed") return "The run failed; the bar below has why.";
+  return null;
+}
+
+export default function DebugSidebar({ module, workspace, debug }) {
+  const { state } = debug;
+  const { stop } = state;
+  const [memoryOf, setMemoryOf] = useState(null);
+  const breaks = state.breakpoints.has(module.id);
+  const node = shownModule(workspace, module.id);
+  const here = (id) => Boolean(id) && debugNode(workspace, id) === node;
+  const onMemory = (value) => {
+    setMemoryOf(value);
+    debug.readMemory(value.address, Math.min(value.size, 512));
+  };
+
+  const heading = (
+    <header className="properties-heading">
+      <div className="eyebrow">Debugging</div>
+      <h2>{module.id}</h2>
+      {module.language === "rust" && (
+        <div className="debug-actions">
+          <button type="button" className={breaks ? "toggle active" : "toggle"} aria-pressed={breaks} onClick={() => debug.toggleBreakpoint(module.id)}
+            title="Stop the debugger whenever control enters this module from another">
+            {breaks ? "● Breaks on entry" : "Break on entry"}
+          </button>
+        </div>
+      )}
+    </header>
+  );
+  if (state.status !== "stopped" || !stop) {
+    return <>{heading}<p className="empty-copy">{statusNote(state.status)}</p></>;
+  }
+
+  const frames = (stop.stack ?? []).map((frame, index) => ({ ...frame, index })).filter((frame) => here(frame.module));
+  const isCurrent = here(stop.module);
+  const left = stop.crossing === "up" && here(stop.from);
+  const owned = changesByNode(workspace, stop, state.owners).get(node);
+  // Going up, the module left made every change: they all show there, and
+  // where the values' types are defined.
+  const changes = left ? stop.changed ?? [] : owned?.values ?? [];
+  const ownTextures = Object.entries(state.owners).filter(([, owner]) => here(owner)).map(([id]) => id);
+  const writtenHere = owned?.textures ?? [];
+  const earlier = ownTextures.filter((id) => !writtenHere.includes(id));
+  const callsHere = here(stop.from) && stop.gpu?.calls?.length > 0;
+
+  return (
+    <>
+      {heading}
+      <Section title="Call stack">
+        {frames.length ? (
+          <ol className="debug-frames">
+            {frames.map((frame) => (
+              <li key={frame.index} className={frame.index === 0 ? "current" : ""}>
+                <span className="debug-frame-number">{frame.index + 1}</span>
+                <code>{shortFunction(frame.function, frame.module)}</code>
+                <span className="debug-value-type">{frame.file?.split("/").pop()}:{frame.line}</span>
+              </li>
+            ))}
+          </ol>
+        ) : <p className="empty-copy">{here(stop.from) ? "Control just left it." : "Not on the call stack."}</p>}
+      </Section>
+      {isCurrent && (
+        <Section title={stop.crossing === "up" ? "Variables here" : "Given to it"}>
+          <Values values={stop.values} onMemory={onMemory} empty={stop.crossing === "up" ? "No variables." : "No arguments."} />
+        </Section>
+      )}
+      {left && (
+        <Section title={`Returned${stop.returning ? ` from ${shortFunction(stop.returning, stop.from)}` : ""}`}>
+          <Values values={stop.returned ? [stop.returned] : []} onMemory={onMemory} empty="Nothing, or nothing lldb can read." />
+        </Section>
+      )}
+      {(changes.length > 0 || left) && (
+        <Section title={left ? "What it changed" : "Its values that changed"}>
+          {changes.length
+            ? changes.map((change, index) => <Change key={index} change={change} onMemory={onMemory} />)
+            : <p className="empty-copy">Nothing the debugger can see: what its arguments point to.</p>}
+        </Section>
+      )}
+      {stop.gpu && (writtenHere.length > 0 || earlier.length > 0 || callsHere) && (
+        <Section title="GPU">
+          {writtenHere.length > 0 && (
+            <>
+              <h4 className="debug-subhead">Written this step</h4>
+              <GpuResources ids={writtenHere} gpu={stop.gpu} textures={state.textures} onShow={debug.readTexture} />
+            </>
+          )}
+          {earlier.length > 0 && (
+            <>
+              <h4 className="debug-subhead">Its other resources</h4>
+              <GpuResources ids={earlier} gpu={stop.gpu} textures={state.textures} onShow={debug.readTexture} />
+            </>
+          )}
+          {callsHere && (
+            <>
+              <h4 className="debug-subhead">Metal calls this step</h4>
+              <GpuCalls gpu={stop.gpu} />
+            </>
+          )}
+        </Section>
+      )}
+      {memoryOf && state.memory && (
+        <Section title="Bytes">
+          <Memory memory={state.memory} value={memoryOf} />
+        </Section>
+      )}
+    </>
+  );
+}

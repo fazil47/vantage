@@ -373,6 +373,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/debug/command", post(debug_command))
         .route("/api/debug/breakpoints", put(debug_breakpoints))
         .route("/api/debug/events", get(debug_events))
+        .route("/api/debug/output", get(debug_output))
         .fallback(get(web_asset))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         // The workspace's JSON is large, and some browsers reach the server
@@ -547,6 +548,15 @@ async fn debug_breakpoints(
         .await
         .map_err(|error| ApiError::internal("setting breakpoints", error))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// What the latest debugged program has written, as text.
+async fn debug_output(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AuthQuery>,
+) -> ApiResult<String> {
+    state.authorize(&query.token)?;
+    Ok(state.debugger.output())
 }
 
 /// The debugger's events as JSON: first where the program is and the

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useReducer } from "react";
 
 import { api, apiUrl } from "./api.js";
+import { withGpuOwners } from "./debugView.js";
 
 export const initialDebugState = {
   // idle, building, running, stopped, exited or failed.
@@ -15,6 +16,8 @@ export const initialDebugState = {
   memory: null,
   // Textures read back at this stop, by the recorder's id.
   textures: {},
+  // The module each GPU resource seen in this run belongs to (see `withGpuOwners`).
+  owners: {},
   // An exited program's code and the end of its output, or why a run failed.
   exit: null,
   message: null,
@@ -28,12 +31,12 @@ export function debugReducer(state, event) {
     case "idle":
       return { ...state, status: "idle" };
     case "building":
-      return { ...state, status: "building", target: event.target, stop: null, memory: null, exit: null, message: null };
+      return { ...state, status: "building", target: event.target, stop: null, memory: null, owners: {}, exit: null, message: null };
     case "started":
     case "running":
       return { ...state, status: "running", target: event.target ?? state.target, message: null };
     case "stopped":
-      return { ...state, status: "stopped", stop: event, memory: null, textures: {} };
+      return { ...state, status: "stopped", stop: event, memory: null, textures: {}, owners: withGpuOwners(state.owners, event) };
     case "texture":
       return { ...state, textures: { ...state.textures, [event.id]: event } };
     case "memory":

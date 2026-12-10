@@ -276,35 +276,39 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 }
 .button-row { display: flex; flex-wrap: wrap; gap: 8px; }
 
-/* The debugger (DebugPanel.jsx) */
+/* The debugger: its bar (DebugBar.jsx) and a module's sidebar (DebugSidebar.jsx) */
 .debug-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.6rem; }
 .debug-link { justify-self: start; padding: 0.1rem 0.5rem; font-size: 0.78rem; }
-.debug-panel { flex: none; max-height: 45vh; display: flex; flex-direction: column; border-top: 1px solid var(--border-strong); background: var(--surface); }
-.debug-bar { display: flex; align-items: center; gap: 0.75rem; padding: 0.45rem 0.8rem; min-width: 0; }
-.debug-toggle { padding: 0.1rem 0.45rem; }
+.debug-bar { position: relative; flex: none; display: flex; align-items: center; gap: 0.75rem; padding: 0.45rem 0.8rem; min-width: 0; border-top: 1px solid var(--border-strong); background: var(--surface); }
 .debug-status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "IBM Plex Mono", monospace; font-size: 0.85rem; }
 .debug-status.failed { color: var(--error); }
+.debug-place { padding: 0 0.3rem; border: 0; background: transparent; font: inherit; color: var(--link); cursor: pointer; }
+.debug-place:hover { text-decoration: underline; }
 .debug-controls { display: flex; gap: 0.4rem; }
-.debug-body { display: grid; grid-template-columns: minmax(14rem, 22rem) minmax(0, 1fr); min-height: 0; overflow: hidden; border-top: 1px solid var(--border); }
-.debug-stack { margin: 0; padding: 0.4rem; list-style: none; overflow: auto; border-right: 1px solid var(--border); }
-.debug-stack button { display: grid; gap: 0.1rem; width: 100%; padding: 0.35rem 0.5rem; text-align: left; border: 0; border-radius: 6px; background: transparent; font-size: 0.8rem; }
-.debug-stack li.current button { background: var(--selected); }
-.debug-stack span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-family: "IBM Plex Mono", monospace; font-size: 0.75rem; }
-.debug-views { min-width: 0; overflow: auto; padding: 0.4rem 0.8rem 0.8rem; }
-.debug-views h4 { margin: 0.7rem 0 0.3rem; color: var(--text-muted); font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; }
-.debug-tabs { display: flex; gap: 0.3rem; }
-.debug-tabs button { padding: 0.15rem 0.6rem; font-size: 0.8rem; }
-.debug-tabs button.active { background: var(--selected); }
+.debug-popup { position: absolute; left: 0.75rem; right: 0.75rem; bottom: calc(100% + 0.5rem); z-index: 4; max-height: 50vh; overflow: auto; background: var(--raised); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 12px 32px rgb(0 0 0 / 0.3); }
+.debug-output { margin: 0; padding: 0.6rem 0.8rem; font-family: "IBM Plex Mono", monospace; font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.debug-output.failed { color: var(--error); border-bottom: 1px solid var(--border); }
+.debug-memory { margin: 0; padding: 0.6rem 0.8rem; overflow: auto; font-family: "IBM Plex Mono", monospace; font-size: 0.72rem; white-space: pre; background: var(--sunk); border-radius: 6px; }
+.debug-frames { display: grid; gap: 0.3rem; margin: 0; padding: 0; list-style: none; font-size: 0.8rem; }
+.debug-frames li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.debug-frames li.current code { font-weight: 700; }
+.debug-frame-number { min-width: 1.4rem; padding: 0 0.3rem; border-radius: 4px; text-align: center; font-weight: 700; font-size: 0.75rem; color: var(--surface); background: var(--accent); }
+.debug-subhead { margin: 0.7rem 0 0.3rem; color: var(--text-muted); font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; }
+.debug-change { display: grid; gap: 0.35rem; margin-bottom: 0.8rem; }
+.debug-change-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; font-size: 0.82rem; }
 .debug-values { margin: 0; padding-left: 1rem; list-style: none; font-size: 0.8rem; }
-.debug-views > .debug-values { padding-left: 0; }
-.debug-value summary { cursor: pointer; }
-.debug-value-head { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.debug-values.top { padding-left: 0; }
+.debug-value { margin: 0.15rem 0; }
+.debug-value summary { display: flex; gap: 0.3rem; cursor: pointer; list-style: none; }
+.debug-value summary::-webkit-details-marker { display: none; }
+.debug-value summary::before { content: "▸"; color: var(--text-faint); }
+.debug-value details[open] > summary::before { content: "▾"; }
+.debug-value > .debug-value-head { padding-left: 1rem; }
+.debug-value-head { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.5rem; min-width: 0; }
+/* A value's summary in at most three lines; its fields open below it. */
+.debug-value-head > code:nth-child(2) { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; color: var(--text); }
 .debug-value-name { color: var(--link); }
 .debug-value-type { color: var(--text-faint); font-size: 0.72rem; }
-.debug-label { color: var(--text-faint); font-size: 0.7rem; text-transform: uppercase; }
-.debug-memory, .debug-output { margin: 0; padding: 0.6rem 0.8rem; overflow: auto; font-family: "IBM Plex Mono", monospace; font-size: 0.78rem; white-space: pre; }
-.debug-output { max-height: 30vh; border-top: 1px solid var(--border); }
-
 .debug-value-head.changed { background: var(--git-modified-bg); border-radius: 4px; padding: 0 0.25rem; }
 .debug-fields { display: grid; gap: 0.25rem; margin: 0; padding: 0; list-style: none; font-family: "IBM Plex Mono", monospace; font-size: 0.8rem; }
 .debug-fields li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
@@ -313,7 +317,6 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .debug-after { color: var(--git-added); font-weight: 600; }
 .debug-memory-head { margin: 0.4rem 0; max-width: 70ch; color: var(--text-muted); font-size: 0.8rem; }
 
-.gpu-view h4:first-child { margin-top: 0.4rem; }
 .gpu-written { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; font-size: 0.82rem; }
 .gpu-written li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
 .gpu-name { font-family: "IBM Plex Mono", monospace; font-weight: 600; }

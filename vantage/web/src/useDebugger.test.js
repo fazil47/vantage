@@ -22,6 +22,16 @@ describe("debugReducer", () => {
     expect(debugReducer(exited, { event: "idle" }).status).toBe("idle");
   });
 
+  it("keeps which module made each GPU resource, until the next run", () => {
+    const made = { event: "stopped", crossing: "up", module: "app", from: "app::render", stack: [],
+      gpu: { calls: [{ op: "new texture", id: "0xa" }] } };
+    const stopped = debugReducer(initialDebugState, made);
+    expect(stopped.owners).toEqual({ "0xa": "app::render" });
+    const later = debugReducer(stopped, { event: "stopped", crossing: "down", module: "app::render", from: "app", stack: [], gpu: { calls: [] } });
+    expect(later.owners).toEqual({ "0xa": "app::render" });
+    expect(debugReducer(later, { event: "building", target: "app" }).owners).toEqual({});
+  });
+
   it("keeps a failure's reason, and errors without losing the stop", () => {
     const failed = debugReducer(initialDebugState, { event: "failed", message: "cargo could not build it" });
     expect(failed).toMatchObject({ status: "failed", message: "cargo could not build it" });

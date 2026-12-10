@@ -53,6 +53,9 @@ pub(super) struct Debugger {
     /// The modules to stop on entering, kept between runs.
     breakpoints: StdMutex<BTreeSet<String>>,
     runs: std::sync::atomic::AtomicU64,
+    /// The latest run's folder: the adapter, and what the program writes,
+    /// kept after the run ends so its output can still be read.
+    folder: StdMutex<Option<tempfile::TempDir>>,
 }
 
 struct Session {
@@ -60,7 +63,6 @@ struct Session {
     run: u64,
     child: Child,
     stdin: ChildStdin,
-    _folder: tempfile::TempDir,
 }
 
 impl Debugger {
@@ -73,6 +75,7 @@ impl Debugger {
             latest: StdMutex::new(json!({ "event": "idle" })),
             breakpoints: StdMutex::new(BTreeSet::new()),
             runs: std::sync::atomic::AtomicU64::new(0),
+            folder: StdMutex::new(None),
         }
     }
 
@@ -83,6 +86,18 @@ impl Debugger {
             self.latest.lock().expect("debugger state").clone(),
             receiver,
         )
+    }
+
+    /// What the latest run's program has written so far, up to its last
+    /// megabyte.
+    pub(super) fn output(&self) -> String {
+        let folder = self.folder.lock().expect("debugger folder");
+        let Some(folder) = folder.as_ref() else {
+            return String::new();
+        };
+        let text = std::fs::read(folder.path().join("output.txt")).unwrap_or_default();
+        let start = text.len().saturating_sub(1 << 20);
+        String::from_utf8_lossy(&text[start..]).into_owned()
     }
 
     pub(super) fn breakpoints(&self) -> BTreeSet<String> {
@@ -174,8 +189,8 @@ impl Debugger {
             run,
             child,
             stdin,
-            _folder: folder,
         };
+        *self.folder.lock().expect("debugger folder") = Some(folder);
         send(
             &mut session,
             json!({
@@ -382,7 +397,7 @@ fn build(root: &Path, target: &Target) -> anyhow::Result<(PathBuf, PathBuf)> {
         Some(built) => Ok(built),
         None if !output.status.success() => {
             let errors = String::from_utf8_lossy(&output.stderr);
-            let tail = errors.lines().rev().take(30).collect::<Vec<_>>();
+            let tail = errors.lines().rev().take(400).collect::<Vec<_>>();
             bail!(
                 "cargo could not build it:\n{}",
                 tail.into_iter().rev().collect::<Vec<_>>().join("\n")
