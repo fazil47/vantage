@@ -374,12 +374,14 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/debug/breakpoints", put(debug_breakpoints))
         .route("/api/debug/events", get(debug_events))
         .route("/api/debug/output", get(debug_output))
-        .fallback(get(web_asset))
-        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         // The workspace's JSON is large, and some browsers reach the server
         // through a proxy. Server-sent events stay uncompressed, so each live
-        // update arrives when it is sent.
-        .layer(tower_http::compression::CompressionLayer::new())
+        // update arrives when it is sent. The page's own files are not
+        // compressed: WebKit (cmux's browser) failed to run the app's 2 MB
+        // script as a `<script>` when it came gzipped in chunks.
+        .route_layer(tower_http::compression::CompressionLayer::new())
+        .fallback(get(web_asset))
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .with_state(state)
 }
 
