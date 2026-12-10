@@ -247,8 +247,17 @@ function graphStyle() {
       style: { opacity: 0.22 },
     },
     {
+      // A call on the stack: dashed, apart from the module's dependency lines.
       selector: "edge.debug-call",
-      style: { "line-color": color("--accent"), "target-arrow-color": color("--accent"), width: 2.5, opacity: 0.9 },
+      style: {
+        "line-color": color("--accent"),
+        "target-arrow-color": color("--accent"),
+        width: 2.5,
+        "line-style": "dashed",
+        "line-dash-pattern": [6, 5],
+        opacity: 0.85,
+        "z-index": 997,
+      },
     },
     {
       // The call control just went along, down it or back up it.
@@ -505,13 +514,14 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       graph.nodes("[change]").addClass("debug-plain");
       graph.elements("[change = 'removed']").addClass("debug-hidden");
       if (!stop) return;
-      // The call from `caller` to `callee`: the graph's edge, or one drawn
-      // for the while, as a call need not follow a dependency (a callback).
+      // The call from `caller` to `callee`, drawn as a line of its own beside
+      // any dependency between them, so calls read apart from the graph.
       const call = (caller, callee) => {
         if (caller.empty() || callee.empty() || caller.same(callee)) return graph.collection();
-        const edge = caller.edgesTo(callee);
-        if (!edge.empty()) return edge;
-        return graph.add({ group: "edges", data: { id: `debug-${caller.id()}-${callee.id()}`, source: caller.id(), target: callee.id(), debugOnly: true } });
+        const id = `debug-${caller.id()}-${callee.id()}`;
+        const drawn = graph.getElementById(id);
+        if (!drawn.empty()) return drawn;
+        return graph.add({ group: "edges", data: { id, source: caller.id(), target: callee.id(), debugOnly: true } });
       };
       // The call stack, numbered from where control is.
       let path = graph.collection();

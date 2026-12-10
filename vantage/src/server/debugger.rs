@@ -110,6 +110,14 @@ impl Debugger {
         )
     }
 
+    /// Where the latest run's adapter was when it crashed, if it wrote that.
+    fn crash_stacks(&self) -> Option<String> {
+        let folder = self.folder.lock().expect("debugger folder");
+        let text = std::fs::read_to_string(folder.as_ref()?.path().join("stacks.txt")).ok()?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    }
+
     /// What the latest run's program has written so far, up to its last
     /// megabyte.
     pub(super) fn output(&self) -> String {
@@ -271,10 +279,20 @@ impl Debugger {
                 if current.as_ref().is_none_or(|session| session.run != run) {
                     return;
                 }
-                // The adapter ended without saying the program had.
-                debugger.publish(
-                    json!({ "event": "failed", "target": label, "message": errors.trim() }),
-                );
+                // The adapter ended without saying the program had: what it
+                // wrote, or how it ended and where, if it crashed.
+                let mut message = errors.trim().to_owned();
+                if message.is_empty() {
+                    let status = match current.as_mut() {
+                        Some(session) => session.child.wait().await.ok(),
+                        None => None,
+                    };
+                    message = ended(status);
+                    if let Some(stacks) = debugger.crash_stacks() {
+                        message = format!("{message}\n\n{stacks}");
+                    }
+                }
+                debugger.publish(json!({ "event": "failed", "target": label, "message": message }));
                 *current = None;
             }
         });
@@ -456,6 +474,19 @@ fn saved_breakpoints(path: &Path) -> std::collections::BTreeMap<String, BTreeSet
 
 fn workspace_key(root: &Path) -> String {
     root.to_string_lossy().into_owned()
+}
+
+/// How the adapter ended, in words.
+fn ended(status: Option<std::process::ExitStatus>) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    match status {
+        Some(status) if status.signal().is_some() => format!(
+            "lldb's Python (the debugger) crashed, with signal {}",
+            status.signal().unwrap_or_default()
+        ),
+        Some(status) => format!("the debugger ended unexpectedly ({status})"),
+        None => "the debugger ended unexpectedly".to_owned(),
+    }
 }
 
 /// The end of what the program wrote.

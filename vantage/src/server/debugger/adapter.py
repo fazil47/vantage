@@ -30,6 +30,7 @@ import base64
 import faulthandler
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -83,6 +84,103 @@ class Regions:
         return best[1] if best else None
 
 
+# The helper that tries types for `Layouts`: lldb with the program's file
+# loaded, no process, sizing each type named on its input.
+LAYOUT_HELPER = """
+import lldb, sys
+debugger = lldb.SBDebugger.Create()
+target = debugger.CreateTarget(sys.argv[1])
+print("ready", flush=True)
+for line in sys.stdin:
+    kind = target.FindFirstType(line.rstrip("\\n"))
+    print(kind.GetByteSize() if kind.IsValid() else "unknown", flush=True)
+"""
+
+
+class Layouts:
+    """Which types lldb can lay out. For some Rust types (egui's
+    `ClippedPrimitive`) lldb's C++ type importer recurses until it overflows
+    its stack, crashing the debugger, whenever their size or fields are
+    asked for. A type's layout comes from the program's file alone, so each
+    type is first tried by a helper lldb with that file loaded: one the
+    helper crashes on is never laid out here, and the helper starts again."""
+
+    # How long a try may take, the helper's start included.
+    WAIT = 20.0
+
+    def __init__(self, program):
+        self.program = program
+        self.known = {}
+        self.helper = None
+        self.size = lldb.SBType.GetByteSize
+        self.start()
+
+    def start(self):
+        self.helper = subprocess.Popen(
+            [sys.executable, "-c", LAYOUT_HELPER, self.program],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )
+
+    def answer(self):
+        """The helper's next line, or None if it ended or took too long."""
+        ready, _, _ = select.select([self.helper.stdout], [], [], self.WAIT)
+        line = self.helper.stdout.readline() if ready else ""
+        if not line:
+            self.helper.kill()
+            self.helper.wait()
+            self.start()
+            return None
+        return line.strip()
+
+    def safe(self, kind):
+        name = kind.GetName() if kind and kind.IsValid() else None
+        # Pointers and references are a word, whatever they point to.
+        if not name or name.endswith("*") or name.endswith("&"):
+            return True
+        if name not in self.known:
+            if self.helper.poll() is not None:
+                self.start()
+            if not getattr(self.helper, "ready", False):
+                self.helper.ready = self.answer() == "ready"
+            try:
+                self.helper.stdin.write(name + "\n")
+                self.helper.stdin.flush()
+                self.known[name] = self.answer() is not None
+            except OSError:
+                self.known[name] = False
+        return self.known[name]
+
+    def close(self):
+        if self.helper and self.helper.poll() is None:
+            self.helper.kill()
+
+
+layouts = None
+
+
+def guard_layouts(program):
+    """Routes every size lldb is asked for through `Layouts`: a type it
+    cannot lay out has size 0, which the Rust formatters' `Vec` shows as
+    empty rather than reading elements of it."""
+    global layouts
+    layouts = Layouts(program)
+    type_size = layouts.size
+    value_size = lldb.SBValue.GetByteSize
+    lldb.SBType.GetByteSize = lambda kind: type_size(kind) if layouts.safe(kind) else 0
+    lldb.SBValue.GetByteSize = lambda value: value_size(value) if layouts.safe(value.GetType()) else 0
+    providers = sys.modules.get("lldb_providers")
+    vec = getattr(providers, "StdVecSyntheticProvider", None)
+    if vec is not None:
+        update = vec.update
+
+        def guarded_update(self):
+            update(self)
+            if not self.element_type_size:
+                self.length = 0
+
+        vec.update = guarded_update
+
+
 def render(value, depth=0, budget=None):
     """A value as the views show it: its name, type, text, and fields, at
     most `MAX_PARTS` of them in all, the rest counted as `more`."""
@@ -91,6 +189,8 @@ def render(value, depth=0, budget=None):
     budget[0] -= 1
     if time.monotonic() > deadline[0]:
         return {"name": value.GetName() or "", "type": value.GetTypeName() or "", "value": None, "unread": True}
+    if layouts is not None and not layouts.safe(value.GetType()):
+        return {"name": value.GetName() or "", "type": value.GetTypeName() or "", "value": None, "unreadable": True}
     text = value.GetSummary() or value.GetValue()
     entry = {
         "name": value.GetName() or "",
@@ -165,6 +265,9 @@ def bound_struct_summaries():
             count = valobj.GetNumChildren(shown + 1)
             for index in range(min(count, shown)):
                 child = valobj.GetChildAtIndex(index)
+                if layouts is not None and not layouts.safe(child.GetType()):
+                    yield "…"
+                    continue
                 summary = child.value
                 if summary is None:
                     summary = child.summary
@@ -175,6 +278,51 @@ def bound_struct_summaries():
             depth[0] -= 1
 
     providers.aggregate_field_summary = aggregate_field_summary
+    bound_text(providers)
+
+
+# The most text a string's summary reads.
+MAX_TEXT = 256
+
+
+def bound_text(providers):
+    """Makes Rust's formatters read at most `MAX_TEXT` bytes of a string: they
+    read whatever length a value claims, and a value not yet set up (a local
+    before its first assignment) can claim billions, which read a byte at a
+    time took minutes."""
+    read_string = providers.read_string
+
+    def text(process, address, length):
+        """Up to `MAX_TEXT` bytes at `address` as text, marked when cut."""
+        error = lldb.SBError()
+        data = process.ReadMemory(address, min(length, MAX_TEXT), error) if address else None
+        if not error.Success() or data is None:
+            return "<error: cannot read it>"
+        return data.decode("utf-8", "replace") + ("…" if length > MAX_TEXT else "")
+
+    def bounded_read_string(process, address, length, error=None):
+        if length <= MAX_TEXT:
+            return read_string(process, address, length, error)
+        return '"%s"' % text(process, address, length)
+
+    def vec_to_string(vec):
+        length = vec.GetNumChildren(MAX_TEXT + 1)
+        return text(vec.GetProcess(), vec.GetChildAtIndex(0).GetLoadAddress(), length) if length else ""
+
+    def str_summary(valobj, _dict):
+        valobj = valobj.GetNonSyntheticValue()
+        length = valobj.GetChildMemberWithName("length").GetValueAsUnsigned()
+        if length == 0:
+            return '""'
+        start = valobj.GetChildMemberWithName("data_ptr").GetValueAsUnsigned()
+        return '"%s"' % text(valobj.GetProcess(), start, length)
+
+    providers.read_string = bounded_read_string
+    providers.vec_to_string = vec_to_string
+    providers.StdStrSummaryProvider = str_summary
+    lookup = sys.modules.get("lldb_lookup")
+    if lookup is not None:
+        lookup.StdStrSummaryProvider = str_summary
 
 
 def differences(before, after, path):
@@ -489,6 +637,7 @@ class Session:
         self.debugger = lldb.SBDebugger.Create()
         self.debugger.SetAsync(False)
         load_rust_formatters(self.debugger, command["cwd"])
+        guard_layouts(command["program"])
         self.target = self.debugger.CreateTarget(command["program"])
         if not self.target.IsValid():
             raise RuntimeError("lldb could not load " + command["program"])
@@ -776,6 +925,8 @@ class Session:
     def stop(self):
         if self.process.IsValid():
             self.process.Kill()
+        if layouts is not None:
+            layouts.close()
 
 
 def main():
@@ -788,8 +939,11 @@ def main():
 
     signal.signal(signal.SIGTERM, end)
     # `kill -USR1` writes where the adapter is to stacks.txt beside it, to
-    # find what a slow stop is doing.
-    faulthandler.register(signal.SIGUSR1, file=open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacks.txt"), "w"), all_threads=False)
+    # find what a slow stop is doing; a crash (lldb's own, say) writes it
+    # too, for the server to report.
+    stacks = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacks.txt"), "w")
+    faulthandler.register(signal.SIGUSR1, file=stacks, all_threads=False)
+    faulthandler.enable(file=stacks, all_threads=True)
     for line in sys.stdin:
         try:
             command = json.loads(line)
