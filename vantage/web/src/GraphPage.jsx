@@ -484,7 +484,8 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     if (!graph || readyGraph !== graph) return;
     const node = (id) => (id ? graph.getElementById(debugNode(workspace, id) ?? "") : graph.collection());
     const step = graph.collection();
-    graph.batch(() => {
+    // Not in a batch: Cytoscape leaves elements added in one unstyled (grey).
+    (() => {
       graph.elements().removeClass("breakpoint debug-plain debug-hidden debug-changed debug-off debug-call debug-step");
       graph.remove("[?debugOnly]");
       for (const module of breakpoints) node(module).addClass("breakpoint");
@@ -527,11 +528,11 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       const off = graph.nodes("[item]").not(path.union(from).union(changed));
       off.addClass("debug-off");
       off.connectedEdges().not(".debug-call, .debug-step").addClass("debug-off");
-    });
+    })();
     // The crossed call's dashes run the way control went, for a moment.
     if (!step.empty()) {
       step.style("line-dash-offset", 0);
-      step.animate({ style: { "line-dash-offset": -96 } }, { duration: 1400 });
+      step.animate({ style: { "line-dash-offset": -96 } }, { duration: 1400, complete: () => step.removeStyle("line-dash-offset") });
     }
     // The ring around where control is: it glides from the module it was on
     // to the next, then pulses, so a stop in the same module shows too.
