@@ -39,9 +39,17 @@ pub(super) enum Request {
     Continue,
     Step,
     Stop,
-    Memory { address: u64, size: u64 },
-    /// Read a Metal texture back, by the id the recorder gave it.
-    Texture { id: String },
+    Memory {
+        address: u64,
+        size: u64,
+    },
+    /// Read a Metal texture back, by the id the recorder gave it; with
+    /// `before`, what it held before the last step first wrote it.
+    Texture {
+        id: String,
+        #[serde(default)]
+        before: bool,
+    },
 }
 
 pub(super) struct Debugger {
@@ -52,6 +60,9 @@ pub(super) struct Debugger {
     latest: StdMutex<Value>,
     /// The modules to stop on entering, kept between runs.
     breakpoints: StdMutex<BTreeSet<String>>,
+    /// Where breakpoints are kept between servers: every workspace's, by
+    /// its folder, in one JSON file.
+    saved: Option<PathBuf>,
     runs: std::sync::atomic::AtomicU64,
     /// The latest run's folder: the adapter, and what the program writes,
     /// kept after the run ends so its output can still be read.
@@ -66,14 +77,23 @@ struct Session {
 }
 
 impl Debugger {
-    pub(super) fn new(root: PathBuf) -> Self {
+    pub(super) fn new(root: PathBuf, saved: Option<PathBuf>) -> Self {
         let (events, _) = broadcast::channel(64);
+        let breakpoints = saved
+            .as_deref()
+            .map(|path| {
+                saved_breakpoints(path)
+                    .remove(&workspace_key(&root))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
         Self {
+            saved,
             root,
             session: Mutex::new(None),
             events,
             latest: StdMutex::new(json!({ "event": "idle" })),
-            breakpoints: StdMutex::new(BTreeSet::new()),
+            breakpoints: StdMutex::new(breakpoints),
             runs: std::sync::atomic::AtomicU64::new(0),
             folder: StdMutex::new(None),
         }
@@ -121,6 +141,12 @@ impl Debugger {
     pub(super) async fn set_breakpoints(&self, modules: BTreeSet<String>) -> anyhow::Result<()> {
         *self.breakpoints.lock().expect("debugger breakpoints") = modules.clone();
         self.publish(json!({ "event": "breakpoints", "modules": modules }));
+        if let Some(path) = &self.saved {
+            let mut all = saved_breakpoints(path);
+            all.insert(workspace_key(&self.root), modules.clone());
+            all.retain(|_, modules| !modules.is_empty());
+            super::storage::atomic_write(path, &serde_json::to_string_pretty(&all)?)?;
+        }
         if let Some(session) = self.session.lock().await.as_mut() {
             send(session, json!({ "cmd": "breakpoints", "modules": modules })).await?;
         }
@@ -185,11 +211,7 @@ impl Debugger {
         let stdout = child.stdout.take().context("adapter output")?;
         let stderr = child.stderr.take().context("adapter errors")?;
         let run = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        let mut session = Session {
-            run,
-            child,
-            stdin,
-        };
+        let mut session = Session { run, child, stdin };
         *self.folder.lock().expect("debugger folder") = Some(folder);
         send(
             &mut session,
@@ -278,7 +300,9 @@ impl Debugger {
             Request::Memory { address, size } => {
                 json!({ "cmd": "memory", "address": address, "size": size })
             }
-            Request::Texture { id } => json!({ "cmd": "texture", "id": id }),
+            Request::Texture { id, before } => {
+                json!({ "cmd": "texture", "id": id, "before": before })
+            }
             Request::Stop => unreachable!(),
         };
         send(session, message).await
@@ -320,7 +344,18 @@ async fn build_metal_recorder(folder: &Path) -> Option<PathBuf> {
     let library = folder.join("libvantage_metal.dylib");
     std::fs::write(&source, METAL_RECORDER).ok()?;
     let built = Command::new("xcrun")
-        .args(["clang", "-dynamiclib", "-fobjc-arc", "-framework", "Metal", "-framework", "Foundation", "-framework", "QuartzCore", "-o"])
+        .args([
+            "clang",
+            "-dynamiclib",
+            "-fobjc-arc",
+            "-framework",
+            "Metal",
+            "-framework",
+            "Foundation",
+            "-framework",
+            "QuartzCore",
+            "-o",
+        ])
         .arg(&library)
         .arg(&source)
         .stdout(Stdio::null())
@@ -407,9 +442,51 @@ fn build(root: &Path, target: &Target) -> anyhow::Result<(PathBuf, PathBuf)> {
     }
 }
 
+/// Every workspace's saved breakpoints, by folder; none if the file is
+/// missing or unreadable.
+fn saved_breakpoints(path: &Path) -> std::collections::BTreeMap<String, BTreeSet<String>> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn workspace_key(root: &Path) -> String {
+    root.to_string_lossy().into_owned()
+}
+
 /// The end of what the program wrote.
 fn tail(path: &Path) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let lines = text.lines().collect::<Vec<_>>();
     lines[lines.len().saturating_sub(200)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn keeps_each_workspaces_breakpoints_for_the_next_server() {
+        let folder = tempfile::tempdir().unwrap();
+        let saved = folder.path().join("breakpoints.json");
+        let modules = BTreeSet::from(["app::render".to_owned()]);
+        Debugger::new(PathBuf::from("/a"), Some(saved.clone()))
+            .set_breakpoints(modules.clone())
+            .await
+            .unwrap();
+        Debugger::new(PathBuf::from("/b"), Some(saved.clone()))
+            .set_breakpoints(BTreeSet::from(["other".to_owned()]))
+            .await
+            .unwrap();
+        assert_eq!(
+            Debugger::new(PathBuf::from("/a"), Some(saved.clone())).breakpoints(),
+            modules
+        );
+        assert!(
+            Debugger::new(PathBuf::from("/c"), Some(saved))
+                .breakpoints()
+                .is_empty()
+        );
+    }
 }

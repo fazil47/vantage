@@ -427,7 +427,7 @@ fn app_state(workspace: &Workspace, notes: Notes, storage: Storage) -> Arc<AppSt
         notes,
         storage,
         tracker: Arc::new(ChangeTracker::default()),
-        debugger: Arc::new(super::debugger::Debugger::new(root.clone())),
+        debugger: Arc::new(super::debugger::Debugger::new(root.clone(), None)),
     })
 }
 

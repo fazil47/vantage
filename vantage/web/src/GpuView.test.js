@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { gpuSummary, resourceName, written } from "./GpuView.jsx";
+import { diffImages, gpuSummary, resourceName, written } from "./GpuView.jsx";
 
 const gpu = {
   calls: [
@@ -32,5 +32,17 @@ describe("the GPU view", () => {
     expect(resourceName(gpu.resources, "0xa")).toBe("color target");
     expect(resourceName(gpu.resources, "0xd")).toBe("buffer 0xd");
     expect(resourceName(gpu.resources, "0xb")).toBe("resource 0xb");
+  });
+});
+
+describe("comparing a texture before and after a step", () => {
+  it("marks the pixels that changed and counts them", () => {
+    const image = (pixels) => ({ width: 2, height: 1, data: Uint8ClampedArray.from(pixels.flat()) });
+    const before = image([[10, 20, 30, 255], [0, 0, 0, 255]]);
+    const after = image([[10, 20, 30, 255], [0, 50, 0, 255]]);
+    const { image: diff, changed } = diffImages(before, after);
+    expect(changed).toBe(1);
+    expect([...diff.data.slice(0, 4)]).toEqual([2, 4, 6, 255]);
+    expect([...diff.data.slice(4, 8)]).toEqual([255, 255, 0, 255]);
   });
 });

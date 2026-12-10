@@ -124,10 +124,14 @@ export default function DebugSidebar({ module, workspace, debug }) {
   const bufferIds = [...new Set([...writtenHere, ...mine])].filter((id) => kind(id) === "buffer");
   // Each stop's images are read afresh, a few at a time, for what is shown.
   const toRead = textureIds.filter((id) => !gpu.resources[id].framebufferOnly).slice(0, MAX_IMAGES);
-  const readKey = toRead.join(" ");
+  // And for those the step wrote, what they held before it.
+  const readKey = [...toRead.map((id) => `${id} after`), ...toRead.filter((id) => writtenHere.includes(id)).map((id) => `${id} before`)].join(",");
   useEffect(() => {
     if (!readKey) return;
-    for (const id of readKey.split(" ")) debug.readTexture(id);
+    for (const entry of readKey.split(",")) {
+      const [id, which] = entry.split(" ");
+      debug.readTexture(id, which === "before");
+    }
   }, [readKey, stop, debug.readTexture]);
   const onMemory = (value) => {
     setMemoryOf(value);
@@ -198,7 +202,7 @@ export default function DebugSidebar({ module, workspace, debug }) {
           {textureIds.length > 0 && (
             <>
               <h4 className="debug-subhead">Textures</h4>
-              <GpuTextures ids={textureIds} gpu={gpu} textures={state.textures} />
+              <GpuTextures ids={textureIds} gpu={gpu} textures={state.textures} written={writtenHere} />
               {textureIds.length > toRead.length + textureIds.filter((id) => gpu.resources[id].framebufferOnly).length && (
                 <p className="empty-copy">Images of the first {MAX_IMAGES} only.</p>
               )}

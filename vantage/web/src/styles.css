@@ -327,3 +327,5 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .gpu-buffers { display: grid; gap: 0.2rem; margin: 0.3rem 0 0; padding: 0; list-style: none; font-size: 0.8rem; }
 .gpu-buffers li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
 .gpu-buffer-list summary { cursor: pointer; }
+.gpu-compare { display: flex; gap: 0.3rem; }
+.gpu-compare button { padding: 0.1rem 0.55rem; font-size: 0.78rem; }

@@ -18,6 +18,8 @@ Commands:
   {"cmd": "step"}      to the next crossing out of the current module:
                        up to its caller, or down into another module
   {"cmd": "memory", "address", "size"}
+  {"cmd": "texture", "id", "before"}  a texture's pixels, or what it held
+                       before the last step first wrote it
   {"cmd": "stop"}
 
 Events: started, stopped, memory, exited, error.
@@ -235,6 +237,17 @@ class Gpu:
                 return address
         return None
 
+    def next_step(self):
+        """Tells the recorder the program is about to run another step, so
+        textures are copied again before the step first writes them."""
+        address = self.address("vantage_metal_step")
+        if address is None:
+            return
+        error = lldb.SBError()
+        step = self.session.process.ReadUnsignedFromMemory(address, 8, error)
+        if error.Success():
+            self.session.process.WriteMemory(address, (step + 1).to_bytes(8, "little"), error)
+
     def read_unsigned(self, name):
         address = self.address(name)
         if address is None:
@@ -287,9 +300,10 @@ class Gpu:
             if texture.get("label"):
                 known["label"] = texture["label"]
 
-    def texture(self, id):
+    def texture(self, id, before=False):
         """Reads texture `id` back, the GPU's work on it done, and sends its
-        pixels."""
+        pixels; with `before`, what it held before the last step first
+        wrote it."""
         thread = self.session.thread()
         frame = thread.GetFrameAtIndex(0)
         options = lldb.SBExpressionOptions()
@@ -297,24 +311,32 @@ class Gpu:
         # The GPU's own threads must run for its work to finish.
         options.SetTryAllThreads(True)
         options.SetTimeoutInMicroSeconds(10_000_000)
-        result = frame.EvaluateExpression(f"(unsigned long)vantage_metal_snapshot((unsigned long){int(id, 16)})", options)
+        address = int(id, 16)
+        if before:
+            found = frame.EvaluateExpression(f"(unsigned long)vantage_metal_before((unsigned long){address})", options)
+            address = found.GetValueAsUnsigned(0) if found.GetError().Success() else 0
+            if not address:
+                send({"event": "texture", "id": id, "before": True, "error": "the step did not write it"})
+                return
+        result = frame.EvaluateExpression(f"(unsigned long)vantage_metal_snapshot((unsigned long){address})", options)
         per_row = result.GetValueAsUnsigned(0) if result.GetError().Success() else 0
         info = self.resources.get(id, {})
         if not per_row:
             reason = "it is only ever drawn to (a window's drawable)" if info.get("framebufferOnly") else (
                 result.GetError().GetCString() or "Metal could not copy it")
-            send({"event": "texture", "id": id, "error": f"cannot read this texture: {reason}"})
+            send({"event": "texture", "id": id, "before": before, "error": f"cannot read this texture: {reason}"})
             return
         length = self.read_unsigned("vantage_metal_pixels_length") or 0
         pixels = self.read_unsigned("vantage_metal_pixels")
         error = lldb.SBError()
         data = self.session.process.ReadMemory(pixels, length, error) if pixels and length else b""
         if not error.Success():
-            send({"event": "texture", "id": id, "error": error.GetCString() or "could not read its pixels"})
+            send({"event": "texture", "id": id, "before": before, "error": error.GetCString() or "could not read its pixels"})
             return
         send({
             "event": "texture",
             "id": id,
+            "before": before,
             "width": info.get("width"),
             "height": info.get("height"),
             "format": info.get("format"),
@@ -644,13 +666,15 @@ def main():
             elif kind == "breakpoints":
                 session.wanted = set(command.get("modules", []))
             elif kind == "continue":
+                session.gpu.next_step()
                 session.run_to_crossing(session.wanted)
             elif kind == "step":
+                session.gpu.next_step()
                 session.step()
             elif kind == "memory":
                 session.memory(command["address"], command["size"])
             elif kind == "texture":
-                session.gpu.texture(command["id"])
+                session.gpu.texture(command["id"], command.get("before", False))
             elif kind == "stop":
                 session.stop()
                 send({"event": "exited", "code": None})

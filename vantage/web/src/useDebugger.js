@@ -38,7 +38,8 @@ export function debugReducer(state, event) {
     case "stopped":
       return { ...state, status: "stopped", stop: event, memory: null, textures: {}, owners: withGpuOwners(state.owners, event) };
     case "texture":
-      return { ...state, textures: { ...state.textures, [event.id]: event } };
+      // What a texture held before the step, beside what it holds now.
+      return { ...state, textures: { ...state.textures, [event.before ? `${event.id} before` : event.id]: event } };
     case "memory":
       return { ...state, memory: event };
     case "exited":
@@ -78,7 +79,7 @@ export function useDebugger() {
     resume: useCallback(() => post("/api/debug/command", { cmd: "continue" }), [post]),
     stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),
     readMemory: useCallback((address, size) => post("/api/debug/command", { cmd: "memory", address, size }), [post]),
-    readTexture: useCallback((id) => post("/api/debug/command", { cmd: "texture", id }), [post]),
+    readTexture: useCallback((id, before = false) => post("/api/debug/command", { cmd: "texture", id, before }), [post]),
     toggleBreakpoint: useCallback((module) => {
       const modules = new Set(state.breakpoints);
       if (modules.has(module)) modules.delete(module);

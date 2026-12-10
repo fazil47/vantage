@@ -148,7 +148,10 @@ impl DocumentationServer {
             notes,
             storage: Storage::disk(),
             tracker,
-            debugger: Arc::new(debugger::Debugger::new(root.clone())),
+            debugger: Arc::new(debugger::Debugger::new(
+                root.clone(),
+                settings::user_file("breakpoints.json"),
+            )),
         });
         let (watcher, changes) =
             WorkspaceWatcher::start(&root, state.notes.watched(), state.notes.matcher())?;
@@ -2070,7 +2073,7 @@ mod tests {
             notes: Notes::at(root.join("target/test-notes"), &root).unwrap(),
             storage: Storage::disk(),
             tracker: Arc::new(ChangeTracker::default()),
-            debugger: Arc::new(debugger::Debugger::new(root.clone())),
+            debugger: Arc::new(debugger::Debugger::new(root.clone(), None)),
         }))
     }
 

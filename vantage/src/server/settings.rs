@@ -49,6 +49,11 @@ impl Store {
     }
 }
 
+/// File `name` beside the user's settings, such as the debugger's breakpoints.
+pub(super) fn user_file(name: &str) -> Option<PathBuf> {
+    user_path().map(|path| path.with_file_name(name))
+}
+
 fn user_path() -> Option<PathBuf> {
     let absolute =
         |value: std::ffi::OsString| Some(PathBuf::from(value)).filter(|path| path.is_absolute());

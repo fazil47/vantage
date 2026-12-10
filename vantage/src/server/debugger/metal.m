@@ -13,7 +13,10 @@
 //
 // `vantage_metal_snapshot` copies a texture into memory the debugger can read,
 // for showing it as an image; the debugger calls it while the program is
-// stopped.
+// stopped. So that a texture a step changed can be shown before and after,
+// the first write to each texture in a step (a render pass into it, a copy
+// into it, or bytes written from the CPU) first copies what it held, which
+// `vantage_metal_before` finds; the debugger counts the steps.
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -31,6 +34,10 @@ static os_unfair_lock log_lock = OS_UNFAIR_LOCK_INIT;
 // The last texture snapshot: its pixels, rows of `bytes_per_row` bytes.
 __attribute__((visibility("default"))) void *vantage_metal_pixels = NULL;
 __attribute__((visibility("default"))) size_t vantage_metal_pixels_length = 0;
+
+// Which step the program is in: the debugger adds one each time it lets the
+// program run on.
+__attribute__((visibility("default"))) volatile unsigned long long vantage_metal_step = 0;
 
 static id<MTLCommandQueue> snapshot_queue = nil;
 // Set while Vantage itself uses Metal, which is not the program's doing.
@@ -128,6 +135,83 @@ static NSDictionary *describeTexture(id<MTLTexture> texture) {
     };
 }
 
+// --- Before a step's writes -----------------------------------------------
+
+// For each texture written, by id: a copy of what it held before the first
+// write of the step `step`.
+static NSMutableDictionary<NSString *, NSDictionary *> *befores = nil;
+
+// Whether `texture` is to be copied before being written in this step: one
+// that can be copied (2D, one sample, in memory), not yet copied this step.
+static BOOL needsBefore(id<MTLTexture> texture) {
+    if (!texture || texture.framebufferOnly || texture.textureType != MTLTextureType2D || texture.sampleCount != 1 ||
+        texture.storageMode == MTLStorageModeMemoryless) {
+        return NO;
+    }
+    @synchronized(befores) {
+        return [befores[ref(texture)][@"step"] unsignedLongLongValue] != vantage_metal_step + 1;
+    }
+}
+
+// Copies what `texture` holds now, in `blit`, into its before-copy.
+static void keepBefore(id<MTLBlitCommandEncoder> blit, id<MTLTexture> texture) {
+    if (!needsBefore(texture)) return;
+    BOOL wasQuiet = quiet;
+    quiet = YES;
+    id<MTLTexture> copy;
+    @synchronized(befores) {
+        copy = befores[ref(texture)][@"copy"];
+    }
+    if (!copy || copy.width != texture.width || copy.height != texture.height || copy.pixelFormat != texture.pixelFormat) {
+        MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:texture.pixelFormat
+                                                                                               width:texture.width
+                                                                                              height:texture.height
+                                                                                           mipmapped:NO];
+        descriptor.usage = MTLTextureUsageShaderRead;
+        descriptor.storageMode = MTLStorageModePrivate;
+        copy = [texture.device newTextureWithDescriptor:descriptor];
+    }
+    if (copy) {
+        [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(texture.width, texture.height, 1)
+                    toTexture:copy destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+        @synchronized(befores) {
+            // Counted from one, so a texture never copied reads as step 0.
+            befores[ref(texture)] = @{@"copy": copy, @"step": @(vantage_metal_step + 1)};
+        }
+    }
+    quiet = wasQuiet;
+}
+
+// Copies, in a blit pass of their own in `commands`, what the textures a
+// render pass is about to store into held.
+static void keepBeforePass(id<MTLCommandBuffer> commands, MTLRenderPassDescriptor *pass) {
+    NSMutableArray<id<MTLTexture>> *targets = [NSMutableArray array];
+    for (NSUInteger index = 0; index < 8; index++) {
+        MTLRenderPassColorAttachmentDescriptor *color = pass.colorAttachments[index];
+        if (color.texture && color.storeAction != MTLStoreActionDontCare && needsBefore(color.texture)) [targets addObject:color.texture];
+    }
+    id<MTLTexture> depth = pass.depthAttachment.texture;
+    if (depth && pass.depthAttachment.storeAction != MTLStoreActionDontCare && needsBefore(depth)) [targets addObject:depth];
+    if (!targets.count) return;
+    quiet = YES;
+    id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+    for (id<MTLTexture> target in targets) keepBefore(blit, target);
+    [blit endEncoding];
+    quiet = NO;
+}
+
+// What texture `address` held before this step first wrote it, if it did:
+// the address of the copy, or 0.
+__attribute__((visibility("default"))) uintptr_t vantage_metal_before(uintptr_t address) {
+    NSString *key = [NSString stringWithFormat:@"0x%lx", (unsigned long)address];
+    @synchronized(befores) {
+        NSDictionary *before = befores[key];
+        if ([before[@"step"] unsignedLongLongValue] != vantage_metal_step + 1) return 0;
+        return (uintptr_t)(__bridge void *)before[@"copy"];
+    }
+}
+
 static void hookResource(id object);
 static void hookEncoder(id encoder);
 static void hookCommandBuffer(id buffer);
@@ -144,6 +228,16 @@ static void hookResource(id object) {
         });
         hook(cls, @selector(replaceRegion:mipmapLevel:withBytes:bytesPerRow:),
              ^(id self, MTLRegion region, NSUInteger level, const void *bytes, NSUInteger perRow) {
+                 if (!quiet && snapshot_queue && needsBefore(self)) {
+                     quiet = YES;
+                     id<MTLCommandBuffer> commands = [snapshot_queue commandBuffer];
+                     id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+                     keepBefore(blit, self);
+                     [blit endEncoding];
+                     [commands commit];
+                     [commands waitUntilCompleted];
+                     quiet = NO;
+                 }
                  ((void (*)(id, SEL, MTLRegion, NSUInteger, const void *, NSUInteger))original(self, @selector(replaceRegion:mipmapLevel:withBytes:bytesPerRow:)))(self, @selector(replaceRegion:mipmapLevel:withBytes:bytesPerRow:), region, level, bytes, perRow);
                  record(@"write texture", @{@"id": ref(self), @"width": @(region.size.width), @"height": @(region.size.height)});
              });
@@ -261,6 +355,8 @@ static id<MTLTexture> copyFrame(id<MTLCommandBuffer> commands, id drawable) {
         presented.label = @"presented frame";
     }
     id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+    // The frame shown before, to compare with this one.
+    keepBefore(blit, presented);
     [blit copyFromTexture:texture toTexture:presented];
     [blit endEncoding];
     quiet = NO;
@@ -270,6 +366,7 @@ static id<MTLTexture> copyFrame(id<MTLCommandBuffer> commands, id drawable) {
 static void hookCommandBuffer(id buffer) {
     Class cls = object_getClass(buffer);
     hook(cls, @selector(renderCommandEncoderWithDescriptor:), ^id(id self, MTLRenderPassDescriptor *pass) {
+        if (!quiet) keepBeforePass(self, pass);
         id encoder = ((id (*)(id, SEL, MTLRenderPassDescriptor *))original(self, @selector(renderCommandEncoderWithDescriptor:)))(self, @selector(renderCommandEncoderWithDescriptor:), pass);
         if (encoder) {
             hookEncoder(encoder);
@@ -382,6 +479,7 @@ static void hookEncoder(id encoder) {
         hook(cls, @selector(copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:),
              ^(id self, id source, NSUInteger offset, NSUInteger perRow, NSUInteger perImage, MTLSize size, id texture, NSUInteger slice,
                NSUInteger level, MTLOrigin origin) {
+                 if (!quiet) keepBefore(self, texture);
                  ((void (*)(id, SEL, id, NSUInteger, NSUInteger, NSUInteger, MTLSize, id, NSUInteger, NSUInteger, MTLOrigin))original(self, @selector(copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:)))(self, @selector(copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:),
                      source, offset, perRow, perImage, size, texture, slice, level, origin);
                  record(@"copy", @{@"encoder": ref(self), @"from": ref(source), @"to": ref(texture),
@@ -390,6 +488,7 @@ static void hookEncoder(id encoder) {
         hook(cls, @selector(copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:),
              ^(id self, id source, NSUInteger sourceSlice, NSUInteger sourceLevel, MTLOrigin sourceOrigin, MTLSize size, id destination,
                NSUInteger destinationSlice, NSUInteger destinationLevel, MTLOrigin destinationOrigin) {
+                 if (!quiet) keepBefore(self, destination);
                  ((void (*)(id, SEL, id, NSUInteger, NSUInteger, MTLOrigin, MTLSize, id, NSUInteger, NSUInteger, MTLOrigin))original(self, @selector(copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:)))(self, @selector(copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:),
                      source, sourceSlice, sourceLevel, sourceOrigin, size, destination, destinationSlice, destinationLevel, destinationOrigin);
                  record(@"copy", @{@"encoder": ref(self), @"from": ref(source), @"to": ref(destination),
@@ -460,6 +559,7 @@ static void hookLayers(void) {
 
 __attribute__((constructor)) static void start(void) {
     hooked = [NSMutableSet set];
+    befores = [NSMutableDictionary dictionary];
     draws = [NSMutableDictionary dictionary];
     hookLayers();
     @autoreleasepool {
