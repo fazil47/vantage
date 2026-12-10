@@ -438,6 +438,18 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     window.addEventListener("mouseup", released);
     // A release outside the window never arrives; leaving it ends the press.
     window.addEventListener("blur", ended);
+    // The debugger's ring and badges stay on their module's node when it
+    // moves: dragged, or with the box it is in.
+    graph.on("position", "node[item]", (event) => {
+      const moved = event.target;
+      const box = moved.boundingBox({ includeLabels: false, includeOverlays: false });
+      for (const mark of graph.nodes("[follows]")) {
+        if (mark.data("follows") !== moved.id()) continue;
+        mark.stop(true, true);
+        if (mark.id() === "debug-cursor") mark.position({ x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 });
+        else mark.position({ x: box.x1 + 4, y: box.y1 + 2 });
+      }
+    });
     // Keeps the box labels above their boxes while panning, zooming, and animating.
     graph.on("render", () => {
       // Hidden while the graph is hidden for its first layout, and faded with their boxes.
@@ -514,7 +526,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       });
       for (const [id, list] of numbers) {
         const box = graph.getElementById(id).boundingBox({ includeLabels: false, includeOverlays: false });
-        graph.add({ group: "nodes", data: { id: `debug-badge-${id}`, label: list.join(" "), debugOnly: true }, classes: "debug-badge", position: { x: box.x1 + 4, y: box.y1 + 2 } });
+        graph.add({ group: "nodes", data: { id: `debug-badge-${id}`, label: list.join(" "), debugOnly: true, follows: id }, classes: "debug-badge", position: { x: box.x1 + 4, y: box.y1 + 2 } });
       }
       // The call just crossed: down it from `from`, or back up it.
       const from = node(stop.from);
@@ -551,13 +563,13 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       .animate({ style: { "border-width": 9 } }, { duration: CURSOR_PULSE })
       .animate({ style: { "border-width": 4 } }, { duration: CURSOR_PULSE });
     if (cursor.empty()) {
-      cursor = graph.add({ group: "nodes", data: { id: "debug-cursor", label }, position });
+      cursor = graph.add({ group: "nodes", data: { id: "debug-cursor", label, follows: target.id() }, position });
       cursor.style(size);
       pulse();
       return;
     }
     cursor.stop(true, true);
-    cursor.data("label", label);
+    cursor.data({ label, follows: target.id() });
     cursor.animate({ position, style: size }, { duration: CURSOR_MOVE, easing: "ease-in-out-cubic", complete: pulse });
   }, [workspace, breakpoints, debugging, stop, owners, readyGraph]);
 
