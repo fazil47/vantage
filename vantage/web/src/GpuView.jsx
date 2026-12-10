@@ -132,27 +132,40 @@ function describe(call, resources) {
   }
 }
 
-// Textures and buffers, by id: each texture's size and format, readable back
-// as an image.
-export function GpuResources({ ids, gpu, textures, onShow }) {
-  const known = new Map((gpu?.textures ?? []).map((texture) => [texture.id, texture]));
+// Textures, by id: each one's name, size and format, and its image once
+// read back.
+export function GpuTextures({ ids, gpu, textures }) {
   return (
-    <ul className="gpu-written">
+    <ul className="gpu-textures">
       {ids.map((id) => {
-        const resource = gpu?.resources?.[id] ?? known.get(id);
+        const resource = gpu?.resources?.[id] ?? {};
         const texture = textures[id];
-        const isTexture = resource?.kind === "texture" || known.has(id);
         return (
           <li key={id}>
-            <span className="gpu-name">{resourceName(gpu?.resources, id)}</span>
-            {isTexture && <span className="debug-value-type">{resource.width}×{resource.height} {formatName(resource.format)}</span>}
-            {isTexture && (known.get(id)?.framebufferOnly
-              ? <span className="debug-value-type">only drawn to, cannot be read</span>
-              : <button type="button" className="debug-link" onClick={() => onShow(id)}>{texture ? "show again" : "show"}</button>)}
-            {texture && <TextureImage texture={texture} />}
+            <div className="gpu-texture-head">
+              <span className="gpu-name">{resourceName(gpu?.resources, id)}</span>
+              <span className="debug-value-type">{resource.width}×{resource.height} {formatName(resource.format)}</span>
+            </div>
+            {resource.framebufferOnly
+              ? <p className="empty-copy">Only drawn to; it cannot be read.</p>
+              : texture ? <TextureImage texture={texture} /> : <p className="empty-copy">Reading…</p>}
           </li>
         );
       })}
+    </ul>
+  );
+}
+
+// Buffers, by id: each one's name and size.
+export function GpuBuffers({ ids, gpu }) {
+  return (
+    <ul className="gpu-buffers">
+      {ids.map((id) => (
+        <li key={id}>
+          <span className="gpu-name">{resourceName(gpu?.resources, id)}</span>
+          {gpu?.resources?.[id]?.length != null && <span className="debug-value-type">{gpu.resources[id].length} bytes</span>}
+        </li>
+      ))}
     </ul>
   );
 }

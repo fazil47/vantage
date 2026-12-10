@@ -244,8 +244,8 @@ class Gpu:
         return value if error.Success() else None
 
     def since_last_stop(self):
-        """The Metal calls made since the last stop, and the resources they
-        name; None when the recorder is not in the program."""
+        """The Metal calls made since the last stop, and every resource made
+        so far; None when the recorder is not in the program."""
         length = self.read_unsigned("vantage_metal_log_length")
         log = self.read_unsigned("vantage_metal_log")
         if length is None or log is None:
@@ -261,20 +261,13 @@ class Gpu:
                         calls.append(json.loads(line))
                     except ValueError:
                         continue
-        named = set()
         for call in calls:
             self.learn(call)
-            for key in ("id", "to", "from"):
-                if call.get(key):
-                    named.add(call[key])
-            for attachment in call.get("attachments", []):
-                named.add(attachment["texture"]["id"])
-            if call.get("frame"):
-                named.add(call["frame"]["id"])
         return {
             "calls": calls[:MAX_GPU_CALLS],
             "more": max(0, len(calls) - MAX_GPU_CALLS),
-            "resources": {id: self.resources[id] for id in named if id in self.resources},
+            # Every texture and buffer made so far, so any can be named.
+            "resources": self.resources,
             # Every texture made so far, to look at whatever the step wrote.
             "textures": [resource for resource in self.resources.values() if resource.get("kind") == "texture"],
         }

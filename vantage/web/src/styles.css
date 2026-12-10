@@ -317,8 +317,13 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .debug-after { color: var(--git-added); font-weight: 600; }
 .debug-memory-head { margin: 0.4rem 0; max-width: 70ch; color: var(--text-muted); font-size: 0.8rem; }
 
-.gpu-written { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; font-size: 0.82rem; }
-.gpu-written li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
 .gpu-name { font-family: "IBM Plex Mono", monospace; font-weight: 600; }
 .gpu-image { flex-basis: 100%; max-width: min(100%, 420px); image-rendering: pixelated; border: 1px solid var(--border); background: repeating-conic-gradient(var(--sunk) 0% 25%, var(--surface) 0% 50%) 0 / 16px 16px; }
 .gpu-calls { margin: 0; padding: 0.5rem 0.7rem; overflow: auto; font-family: "IBM Plex Mono", monospace; font-size: 0.76rem; white-space: pre; background: var(--sunk); border-radius: 6px; }
+.gpu-textures { display: grid; gap: 0.8rem; margin: 0; padding: 0; list-style: none; font-size: 0.82rem; }
+.gpu-textures li { display: grid; gap: 0.3rem; }
+.gpu-texture-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.gpu-textures .gpu-image { width: 100%; max-width: 100%; height: auto; }
+.gpu-buffers { display: grid; gap: 0.2rem; margin: 0.3rem 0 0; padding: 0; list-style: none; font-size: 0.8rem; }
+.gpu-buffers li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.gpu-buffer-list summary { cursor: pointer; }

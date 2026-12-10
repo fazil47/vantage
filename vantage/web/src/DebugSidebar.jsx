@@ -1,12 +1,15 @@
 // A module's sidebar while the debugger runs: only what debugging needs.
 // Where control is in it, what it was given or left behind, the values and
 // GPU resources it owns that changed, and its breakpoint.
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { GpuCalls, GpuResources } from "./GpuView.jsx";
+import { GpuBuffers, GpuCalls, GpuTextures } from "./GpuView.jsx";
 import { changesByNode, debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
 import { shortFunction } from "./useDebugger.js";
+
+// How many of a module's textures are read back at each stop.
+const MAX_IMAGES = 8;
 
 function Section({ title, children }) {
   return (
@@ -111,6 +114,21 @@ export default function DebugSidebar({ module, workspace, debug }) {
   const breaks = state.breakpoints.has(module.id);
   const node = shownModule(workspace, module.id);
   const here = (id) => Boolean(id) && debugNode(workspace, id) === node;
+  // The module's textures, those written this step first.
+  const gpu = state.status === "stopped" ? stop?.gpu : null;
+  const owned = stop ? changesByNode(workspace, stop, state.owners).get(node) : null;
+  const writtenHere = owned?.textures ?? [];
+  const mine = Object.entries(state.owners).filter(([, owner]) => here(owner)).map(([id]) => id);
+  const kind = (id) => gpu?.resources?.[id]?.kind;
+  const textureIds = [...new Set([...writtenHere, ...mine])].filter((id) => kind(id) === "texture");
+  const bufferIds = [...new Set([...writtenHere, ...mine])].filter((id) => kind(id) === "buffer");
+  // Each stop's images are read afresh, a few at a time, for what is shown.
+  const toRead = textureIds.filter((id) => !gpu.resources[id].framebufferOnly).slice(0, MAX_IMAGES);
+  const readKey = toRead.join(" ");
+  useEffect(() => {
+    if (!readKey) return;
+    for (const id of readKey.split(" ")) debug.readTexture(id);
+  }, [readKey, stop, debug.readTexture]);
   const onMemory = (value) => {
     setMemoryOf(value);
     debug.readMemory(value.address, Math.min(value.size, 512));
@@ -137,13 +155,9 @@ export default function DebugSidebar({ module, workspace, debug }) {
   const frames = (stop.stack ?? []).map((frame, index) => ({ ...frame, index })).filter((frame) => here(frame.module));
   const isCurrent = here(stop.module);
   const left = stop.crossing === "up" && here(stop.from);
-  const owned = changesByNode(workspace, stop, state.owners).get(node);
   // Going up, the module left made every change: they all show there, and
   // where the values' types are defined.
   const changes = left ? stop.changed ?? [] : owned?.values ?? [];
-  const ownTextures = Object.entries(state.owners).filter(([, owner]) => here(owner)).map(([id]) => id);
-  const writtenHere = owned?.textures ?? [];
-  const earlier = ownTextures.filter((id) => !writtenHere.includes(id));
   const callsHere = here(stop.from) && stop.gpu?.calls?.length > 0;
 
   return (
@@ -179,24 +193,27 @@ export default function DebugSidebar({ module, workspace, debug }) {
             : <p className="empty-copy">Nothing the debugger can see: what its arguments point to.</p>}
         </Section>
       )}
-      {stop.gpu && (writtenHere.length > 0 || earlier.length > 0 || callsHere) && (
+      {gpu && (textureIds.length > 0 || bufferIds.length > 0 || callsHere) && (
         <Section title="GPU">
-          {writtenHere.length > 0 && (
+          {textureIds.length > 0 && (
             <>
-              <h4 className="debug-subhead">Written this step</h4>
-              <GpuResources ids={writtenHere} gpu={stop.gpu} textures={state.textures} onShow={debug.readTexture} />
+              <h4 className="debug-subhead">Textures</h4>
+              <GpuTextures ids={textureIds} gpu={gpu} textures={state.textures} />
+              {textureIds.length > toRead.length + textureIds.filter((id) => gpu.resources[id].framebufferOnly).length && (
+                <p className="empty-copy">Images of the first {MAX_IMAGES} only.</p>
+              )}
             </>
           )}
-          {earlier.length > 0 && (
-            <>
-              <h4 className="debug-subhead">Its other resources</h4>
-              <GpuResources ids={earlier} gpu={stop.gpu} textures={state.textures} onShow={debug.readTexture} />
-            </>
+          {bufferIds.length > 0 && (
+            <details className="gpu-buffer-list">
+              <summary className="debug-subhead">Buffers ({bufferIds.length})</summary>
+              <GpuBuffers ids={bufferIds} gpu={gpu} />
+            </details>
           )}
           {callsHere && (
             <>
               <h4 className="debug-subhead">Metal calls this step</h4>
-              <GpuCalls gpu={stop.gpu} />
+              <GpuCalls gpu={gpu} />
             </>
           )}
         </Section>
