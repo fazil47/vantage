@@ -207,6 +207,9 @@ function WorkspaceProperties({ folder, notes }) {
 function GroupProperties({ name, workspace, notes, debug }) {
   const members = workspace.modules.filter((module) => module.crate_name === name);
   const program = workspace.programs?.includes(name);
+  // This crate's program being debugged now.
+  const { status, target } = debug.state;
+  const debugging = target === name && ["building", "running", "stopped"].includes(status);
   return (
     <>
       <header className="properties-heading">
@@ -214,7 +217,15 @@ function GroupProperties({ name, workspace, notes, debug }) {
         <h2>{name}</h2>
         {program && (
           <div className="debug-actions">
-            <button type="button" className="primary" onClick={() => debug.debugProgram(name)}>Debug program</button>
+            {debugging ? (
+              <>
+                <span className="debug-running">● {debug.state.status === "building" ? "Building…" : "Debugging"}</span>
+                <button type="button" onClick={() => debug.debugProgram(name)} title="Build it again and start from the beginning">Restart</button>
+                <button type="button" onClick={debug.stop}>Stop</button>
+              </>
+            ) : (
+              <button type="button" className="primary" onClick={() => debug.debugProgram(name)}>Debug program</button>
+            )}
           </div>
         )}
       </header>
