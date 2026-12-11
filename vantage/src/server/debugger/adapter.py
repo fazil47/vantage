@@ -229,6 +229,8 @@ MAX_FIELDS = 40
 
 # How far the walk for modules' values goes: values looked at, fields deep
 # from a frame's variable, and the time it may take.
+# The most values remembered across stops, to compare with when seen again.
+MAX_KNOWN = 20000
 MAX_WALK = 600
 MAX_WALK_DEPTH = 4
 WALK_SECONDS = 1.0
@@ -269,7 +271,12 @@ class Values:
 
     def __init__(self, modules):
         self.modules = set(modules)
+        # The rows of the last stop, and every value's latest row seen at
+        # any stop (the oldest forgotten past MAX_KNOWN), so one out of view
+        # for a while, such as a function's locals between its calls, is
+        # compared with what it was when last seen, not taken as new.
         self.last = {}
+        self.known = {}
 
     def owner(self, type_name):
         """The workspace module defining the type named, if one does."""
@@ -352,8 +359,11 @@ class Values:
         return rows, complete
 
     def stop(self, session, thread):
-        """Every module's rows at this stop, each marked against the last
-        stop: new, modified, unchanged, or deleted (as it was then)."""
+        """Every module's rows at this stop, each marked against when it was
+        last seen: new, modified, or unchanged. A value no longer reachable
+        is left out, not marked deleted: whether a Rust value was freed
+        cannot be told (a function's locals are gone when it returns, but
+        their values may live on, moved elsewhere)."""
         roots = [root for plugin in session.plugins for root in (plugin_call(plugin, "roots") or [])]
         rows, complete = self.walk(session, thread, roots)
         if not complete:
@@ -365,15 +375,19 @@ class Values:
                     rows[key] = dict(row, stale=True)
         by_module = {}
         for key, row in rows.items():
-            before = self.last.get(key)
+            before = self.known.get(key)
             row["status"] = "new" if before is None else ("modified" if before["value"] != row["value"] else "unchanged")
             if row["status"] == "modified":
                 row["before"] = before["value"]
             by_module.setdefault(row["module"], []).append(row)
-        for key, row in self.last.items():
-            if key not in rows:
-                by_module.setdefault(row["module"], []).append(dict(row, status="deleted"))
         self.last = {key: {k: v for k, v in row.items() if k not in ("status", "before")} for key, row in rows.items()}
+        for key, row in self.last.items():
+            if not row.get("stale"):
+                # Latest last, so the oldest is first to go.
+                self.known.pop(key, None)
+                self.known[key] = row
+        while len(self.known) > MAX_KNOWN:
+            del self.known[next(iter(self.known))]
         return by_module
 
 
