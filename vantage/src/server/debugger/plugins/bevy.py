@@ -62,6 +62,9 @@ class Plugin:
         self.session = session
         self.target = session.target
         self.breakpoints = set()
+        # Every world seen, by id: where it is and the path it was seen at,
+        # read at every stop, as worlds live all run.
+        self.worlds = {}
         # Component type names by world id, then component id.
         self.names = {}
         self.types = {}
@@ -108,6 +111,18 @@ class Plugin:
             self.names.setdefault(world, {})[number] = type_name
         return True
 
+    def roots(self):
+        kind = self.target.FindFirstType(WORLD)
+        found = []
+        for world, (address, path) in list(self.worlds.items()):
+            value = self.target.CreateValueFromAddress("world", lldb.SBAddress(address, self.target), kind)
+            # Still that world there, or it moved or is gone.
+            if tuple_field(child(value, "id")).GetValueAsUnsigned() == world:
+                found.append((path, value))
+            else:
+                del self.worlds[world]
+        return found
+
     def type_of(self, name):
         if name not in self.types:
             kind = self.target.FindFirstType(name)
@@ -142,7 +157,11 @@ class Plugin:
     def expand(self, value, path):
         if (value.GetTypeName() or "") != WORLD:
             return None
-        names = self.names.get(tuple_field(child(value, "id")).GetValueAsUnsigned(), {})
+        world = tuple_field(child(value, "id")).GetValueAsUnsigned()
+        if value.GetLoadAddress() != lldb.LLDB_INVALID_ADDRESS:
+            # The latest place seen: a world made on the stack moves.
+            self.worlds[world] = (value.GetLoadAddress(), self.worlds.get(world, (None, path))[1])
+        names = self.names.get(world, {})
         if not names:
             return None
         found = []

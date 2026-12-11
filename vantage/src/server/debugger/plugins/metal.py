@@ -257,10 +257,11 @@ class Gpu:
             "before": before.hex() if before is not None else None,
         })
 
-    def texture(self, id, before=False):
+    def texture(self, id, before=False, thumbnail=0):
         """Reads texture `id` back, the GPU's work on it done, and sends its
         pixels; with `before`, what it held before the last step first
-        wrote it."""
+        wrote it; with `thumbnail`, a copy at most that many pixels on its
+        longer side."""
         thread = self.session.thread()
         frame = thread.GetFrameAtIndex(0)
         options = lldb.SBExpressionOptions()
@@ -275,7 +276,9 @@ class Gpu:
             if not address:
                 vantage.send({"event": "texture", "id": id, "before": True, "error": "the step did not write it"})
                 return
-        result = frame.EvaluateExpression(f"(unsigned long)vantage_metal_snapshot((unsigned long){address})", options)
+        call = (f"vantage_metal_thumbnail((unsigned long){address}, (unsigned long){int(thumbnail)})" if thumbnail
+                else f"vantage_metal_snapshot((unsigned long){address})")
+        result = frame.EvaluateExpression(f"(unsigned long){call}", options)
         per_row = result.GetValueAsUnsigned(0) if result.GetError().Success() else 0
         info = self.resources.get(id, {})
         if not per_row:
@@ -290,12 +293,17 @@ class Gpu:
         if not error.Success():
             vantage.send({"event": "texture", "id": id, "before": before, "error": error.GetCString() or "could not read its pixels"})
             return
+        width, height = info.get("width"), info.get("height")
+        if thumbnail:
+            width = self.read_unsigned("vantage_metal_thumbnail_width") or width
+            height = self.read_unsigned("vantage_metal_thumbnail_height") or height
         vantage.send({
             "event": "texture",
             "id": id,
             "before": before,
-            "width": info.get("width"),
-            "height": info.get("height"),
+            "thumbnail": bool(thumbnail),
+            "width": width,
+            "height": height,
             "format": info.get("format"),
             "perRow": per_row,
             "pixels": base64.b64encode(data).decode("ascii"),
@@ -338,7 +346,7 @@ class Plugin:
         if kind == "buffer":
             self.gpu.buffer(command["id"])
         elif kind == "texture":
-            self.gpu.texture(command["id"], command.get("before", False))
+            self.gpu.texture(command["id"], command.get("before", False), command.get("thumbnail", 0))
         else:
             return False
         return True

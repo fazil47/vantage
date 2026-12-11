@@ -119,7 +119,7 @@ function Pixels({ image, title }) {
   return <canvas ref={canvas} className="gpu-image" title={title} />;
 }
 
-function TextureImage({ texture }) {
+export function TextureImage({ texture }) {
   const image = useMemo(() => (texture.error ? null : decodeTexture(texture)), [texture]);
   if (texture.error) return <p className="form-error">{texture.error}</p>;
   if (!image) return <p className="empty-copy">Read back, but this view cannot draw {formatName(texture.format)} yet.</p>;

@@ -60,6 +60,9 @@ pub(super) enum Request {
         id: String,
         #[serde(default)]
         before: bool,
+        /// A small copy, at most this many pixels on its longer side.
+        #[serde(default)]
+        thumbnail: u32,
     },
 }
 
@@ -338,9 +341,11 @@ impl Debugger {
                 json!({ "cmd": "memory", "address": address, "size": size })
             }
             Request::Buffer { id } => json!({ "cmd": "buffer", "id": id }),
-            Request::Texture { id, before } => {
-                json!({ "cmd": "texture", "id": id, "before": before })
-            }
+            Request::Texture {
+                id,
+                before,
+                thumbnail,
+            } => json!({ "cmd": "texture", "id": id, "before": before, "thumbnail": thumbnail }),
             Request::Stop => unreachable!(),
         };
         send(session, message).await

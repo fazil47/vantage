@@ -257,15 +257,18 @@ class Values:
         return None
 
     def walk(self, session, thread, roots=()):
-        """The rows of the values reachable from the thread's frames in the
-        workspace's code, and from `roots` (name, value pairs plugins give),
+        """The rows of the values reachable from `roots` (path, value pairs
+        plugins give) and the thread's frames in the workspace's code,
         breadth first, so every frame's variables are seen before any one
-        value's depths use up the budget."""
+        value's depths use up the budget; and whether the walk finished."""
         rows = {}
         seen = set()
         budget = MAX_WALK
         stop_at = time.monotonic() + WALK_SECONDS
         waiting = collections.deque()
+        # The plugins' roots first: few, and kept all run.
+        for name, value in roots:
+            waiting.append((value, name, 0))
         for frame in thread:
             if session.module_of(frame) is None:
                 continue
@@ -274,8 +277,6 @@ class Values:
             for index in range(variables.GetSize()):
                 variable = variables.GetValueAtIndex(index)
                 waiting.append((variable, f"{function}:{variable.GetName()}", 0))
-        for name, value in roots:
-            waiting.append((value, name, 0))
         while waiting and budget > 0 and time.monotonic() < stop_at:
             value, path, depth = waiting.popleft()
             if not value.IsValid():
@@ -315,12 +316,21 @@ class Values:
                 child = value.GetChildAtIndex(index)
                 name = child.GetName() or str(index)
                 waiting.append((child, f"{path}[{name.strip('[]')}]" if name.startswith("[") else f"{path}.{name}", depth + 1))
-        return rows
+        # Whether everything reachable was looked at, within the budget.
+        complete = not waiting
+        return rows, complete
 
     def stop(self, session, thread):
         """Every module's rows at this stop, each marked against the last
         stop: new, modified, unchanged, or deleted (as it was then)."""
-        rows = self.walk(session, thread)
+        roots = [root for plugin in session.plugins for root in (plugin_call(plugin, "roots") or [])]
+        rows, complete = self.walk(session, thread, roots)
+        if not complete:
+            # What the walk did not reach in time is not known to be gone:
+            # it stays as it was, marked stale.
+            for key, row in self.last.items():
+                if key not in rows:
+                    rows[key] = dict(row, stale=True)
         by_module = {}
         for key, row in rows.items():
             before = self.last.get(key)
@@ -504,6 +514,11 @@ class Plugin:
         """More values inside `value`, as (path, SBValue) pairs, where lldb
         alone cannot see them (a store whose types were erased)."""
         return None
+
+    def roots(self):
+        """Values to look at at every stop, as (path, SBValue) pairs, though
+        no stopped frame holds them (a store that lives all run)."""
+        return []
 
     def resumed(self):
         """The program is about to run on, after a stop."""

@@ -5,12 +5,17 @@
 import { useEffect, useMemo, useRef } from "react";
 
 import { debugNode } from "./debugView.js";
-import { resourceName, resourceSize } from "./GpuView.jsx";
+import { resourceName, resourceSize, TextureImage } from "./GpuView.jsx";
 
 // A node's size while it holds a table, and where the table sits in it, in
 // the graph's units.
 export const TABLE_NODE = { width: 340, height: 250 };
 const TABLE = { left: 10, top: 34, width: 320, height: 206 };
+
+// How large a texture's thumbnail is read, on its longer side, and how
+// many are read at each stop.
+export const THUMBNAIL = 64;
+const MAX_THUMBNAILS = 24;
 
 const BANDS = [
   ["new", "New"],
@@ -67,7 +72,7 @@ function folded(rows) {
   return shown;
 }
 
-function Band({ status, label, rows: all, selected, onSelect }) {
+function Band({ status, label, rows: all, selected, onSelect, thumbnails }) {
   const rows = folded(all);
   if (!rows.length) return null;
   return (
@@ -83,7 +88,10 @@ function Band({ status, label, rows: all, selected, onSelect }) {
             title={`${row.name}: ${row.type}`}
           >
             <span className="debug-cell">{row.name}</span>
-            <span className="debug-cell">{row.status === "modified" && row.before != null ? `${row.before} → ${row.value}` : row.value}</span>
+            <span className="debug-cell">
+              {thumbnails[`${row.id} thumbnail`] && !thumbnails[`${row.id} thumbnail`].error && <TextureImage texture={thumbnails[`${row.id} thumbnail`]} />}
+              {row.status === "modified" && row.before != null ? `${row.before} → ${row.value}` : row.value}
+            </span>
           </button>
         ))}
       </div>
@@ -91,9 +99,22 @@ function Band({ status, label, rows: all, selected, onSelect }) {
   );
 }
 
-export default function DebugTables({ graph, workspace, stop, owners, selected, onSelect }) {
+export default function DebugTables({ graph, workspace, stop, owners, selected, onSelect, textures, readTexture }) {
   const refs = useRef(new Map());
   const tables = useMemo(() => tablesByNode(workspace, stop, owners), [workspace, stop, owners]);
+
+  // Thumbnails of the tables' textures, read afresh at each stop: the
+  // changed ones first.
+  const wanted = useMemo(() => {
+    const rows = [...tables.values()].flat().filter((row) => row.kind === "gpu" && row.type === "texture" && row.status !== "deleted" && !row.group
+      && !stop?.gpu?.resources?.[row.id]?.framebufferOnly);
+    const order = { modified: 0, new: 1, unchanged: 2 };
+    return rows.sort((a, b) => order[a.status] - order[b.status]).slice(0, MAX_THUMBNAILS).map((row) => row.id).join(",");
+  }, [tables, stop]);
+  useEffect(() => {
+    if (!wanted) return;
+    for (const id of wanted.split(",")) readTexture(id, false, THUMBNAIL);
+  }, [wanted, stop, readTexture]);
 
   // Each table over its node, scaled with the graph.
   useEffect(() => {
@@ -131,7 +152,7 @@ export default function DebugTables({ graph, workspace, stop, owners, selected, 
     >
       {BANDS.map(([status, label]) => (
         <Band key={status} status={status} label={label} rows={rows.filter((row) => row.status === status)} selected={selected?.key}
-          onSelect={(row) => onSelect(node, row)} />
+          onSelect={(row) => onSelect(node, row)} thumbnails={textures} />
       ))}
     </div>
   ));

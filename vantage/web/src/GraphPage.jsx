@@ -697,6 +697,8 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             stop={debug.state.stop}
             owners={debug.state.owners}
             selected={selectedRow}
+            textures={debug.state.textures}
+            readTexture={debug.readTexture}
             onSelect={(node, row) => {
               setSelectedRow(row);
               if (focus !== node) focusOn(node);

@@ -654,6 +654,42 @@ __attribute__((visibility("default"))) size_t vantage_metal_snapshot(uintptr_t a
     return perRow;
 }
 
+// The size of the last thumbnail.
+__attribute__((visibility("default"))) size_t vantage_metal_thumbnail_width = 0;
+__attribute__((visibility("default"))) size_t vantage_metal_thumbnail_height = 0;
+
+// A small copy of `texture`, at most `longest` pixels on its longer side, in
+// `vantage_metal_pixels` (each pixel picked from the full image, in the same
+// format), so the debugger reads a few kilobytes, not the whole image;
+// returns its bytes per row, 0 if the texture cannot be read.
+__attribute__((visibility("default"))) size_t vantage_metal_thumbnail(uintptr_t address, size_t longest) {
+    id<MTLTexture> texture = (__bridge id<MTLTexture>)(void *)address;
+    size_t perRow = vantage_metal_snapshot(address);
+    if (!perRow || !longest) return 0;
+    NSUInteger width = texture.width, height = texture.height;
+    NSUInteger perPixel = perRow / width;
+    double scale = (double)longest / (double)MAX(width, height);
+    if (scale > 1) scale = 1;
+    NSUInteger small_width = MAX((NSUInteger)1, (NSUInteger)(width * scale));
+    NSUInteger small_height = MAX((NSUInteger)1, (NSUInteger)(height * scale));
+    NSUInteger small_row = small_width * perPixel;
+    uint8_t *small = malloc(small_row * small_height);
+    const uint8_t *full = vantage_metal_pixels;
+    for (NSUInteger y = 0; y < small_height; y++) {
+        NSUInteger from_y = y * height / small_height;
+        for (NSUInteger x = 0; x < small_width; x++) {
+            NSUInteger from_x = x * width / small_width;
+            memcpy(small + y * small_row + x * perPixel, full + from_y * perRow + from_x * perPixel, perPixel);
+        }
+    }
+    free(vantage_metal_pixels);
+    vantage_metal_pixels = small;
+    vantage_metal_pixels_length = small_row * small_height;
+    vantage_metal_thumbnail_width = small_width;
+    vantage_metal_thumbnail_height = small_height;
+    return small_row;
+}
+
 // Copies `buffer`'s bytes into `vantage_metal_pixels`, waiting for the GPU,
 // and returns how many there are; 0 if it cannot be read.
 __attribute__((visibility("default"))) size_t vantage_metal_buffer_snapshot(uintptr_t address) {
