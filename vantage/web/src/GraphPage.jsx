@@ -362,34 +362,9 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     if (modules.hasClass("debug-table") === debugging) return;
     if (debugging) modules.addClass("debug-table");
     else modules.removeClass("debug-table");
-    const layout = graph.layout({ ...layoutOptions, fit: false });
-    // The tables are read at full size: while debugging, the camera starts
-    // there, on the whole graph only when it is done.
-    layout.one("layoutstop", () => {
-      if (debugging) graph.zoom(1);
-      else graph.viewport(fullView(graph));
-      graph.emit("debug-laid-out");
-    });
-    layout.run();
+    // The camera stays where the person put it.
+    graph.layout({ ...layoutOptions, fit: false }).run();
   }, [debugging, readyGraph]);
-
-  // Where control is stays in view, at a size its table can be read.
-  const stopModule = debug.state.stop?.module;
-  useEffect(() => {
-    const graph = graphRef.current;
-    if (!graph || readyGraph !== graph || !stopModule) return undefined;
-    const follow = () => {
-      const node = graph.getElementById(debugNode(workspace, stopModule) ?? "");
-      if (node.empty()) return;
-      const box = node.renderedBoundingBox();
-      const seen = box.x1 >= 0 && box.y1 >= 0 && box.x2 <= graph.width() && box.y2 <= graph.height();
-      if (seen && graph.zoom() >= 0.8) return;
-      graph.animate({ center: { eles: node }, zoom: Math.max(graph.zoom(), 1) }, cameraMove);
-    };
-    follow();
-    graph.on("debug-laid-out", follow);
-    return () => graph.off("debug-laid-out", follow);
-  }, [stopModule, readyGraph, workspace]);
 
   // Focus changes are browser history entries, so back steps out of them.
   const focusOn = useCallback((id) => {
