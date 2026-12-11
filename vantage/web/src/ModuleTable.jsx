@@ -42,7 +42,9 @@ export function tablesByNode(workspace, stop, owners) {
       // another resource.
       if (resource.hidden) continue;
       const status = step.created.includes(id) ? "new" : step.modified.includes(id) ? "modified" : "unchanged";
-      add(owner(id, resource), { key: id, kind: "gpu", id, status, group: resource.group, name: resourceName(gpu.resources, id), type: resource.kind, value: resourceSize(resource) });
+      // Its image: itself, or when it cannot be read, its first view.
+      const image = resource.unreadable ? resource.views?.find((view) => view.texture)?.texture : id;
+      add(owner(id, resource), { key: id, kind: "gpu", id, image, status, group: resource.group, name: resourceName(gpu.resources, id), type: resource.kind, value: resourceSize(resource) });
     }
     for (const resource of step.destroyed) {
       add(owner(resource.id, resource), {
@@ -86,7 +88,7 @@ function Band({ status, label, rows: all, selected, onSelect, thumbnails }) {
           >
             <span className="debug-cell">{row.name}</span>
             <span className="debug-cell">
-              {thumbnails[`${row.id} thumbnail`] && !thumbnails[`${row.id} thumbnail`].error && <TextureImage texture={thumbnails[`${row.id} thumbnail`]} />}
+              {thumbnails[`${row.image} thumbnail`] && !thumbnails[`${row.image} thumbnail`].error && <TextureImage texture={thumbnails[`${row.image} thumbnail`]} />}
               {row.status === "modified" && row.before != null ? `${row.before} → ${row.value}` : row.value}
             </span>
           </button>

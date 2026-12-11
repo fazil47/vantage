@@ -113,11 +113,11 @@ export default function DebugSidebar({ module, workspace, debug }) {
   const reads = useMemo(() => {
     const order = { modified: 0, new: 1, unchanged: 2 };
     const thumbnails = rows
-      .filter((row) => row.kind === "gpu" && row.type === "texture" && row.status !== "deleted" && !row.group && !resources[row.id]?.unreadable)
-      .sort((a, b) => order[a.status] - order[b.status]).slice(0, MAX_THUMBNAILS).map((row) => `thumbnail ${row.id}`);
+      .filter((row) => row.kind === "gpu" && row.type === "texture" && row.status !== "deleted" && !row.group && row.image)
+      .sort((a, b) => order[a.status] - order[b.status]).slice(0, MAX_THUMBNAILS).map((row) => `thumbnail ${row.image}`);
     const full = [];
     if (current?.kind === "gpu" && kind(current.id) === "texture") {
-      full.push(`texture ${current.id}`);
+      if (!resources[current.id]?.unreadable) full.push(`texture ${current.id}`);
       if (current.status === "modified") full.push(`before ${current.id}`);
       for (const view of resources[current.id]?.views ?? []) if (view.texture) full.push(`texture ${view.texture}`);
     }

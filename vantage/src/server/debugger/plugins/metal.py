@@ -48,6 +48,8 @@ def plain(resource):
         resource["format"] = FORMATS.get(number, f"Metal format {number}")
     if resource.get("framebufferOnly"):
         resource["unreadable"] = "only drawn to; Metal keeps it unreadable"
+    elif resource.get("presentedTo"):
+        resource["unreadable"] = "presented; the window holds it until it gives it back for a later frame"
     else:
         resource.pop("unreadable", None)
 
@@ -241,6 +243,10 @@ class Gpu:
             known = self.resources.setdefault(call["id"], dict(call, kind="texture"))
             known.update({key: value for key, value in call.items() if key != "op"}, kind="texture", drawable=True)
             known["module"] = self.maker(stack) or known.get("module")
+            # Back from the window for a new frame: readable again, and
+            # its copy as last presented is of an older frame.
+            known.pop("presentedTo", None)
+            known.pop("views", None)
         elif op == "label" and call["id"] in self.resources:
             self.resources[call["id"]]["label"] = call["label"]
         for texture in [attachment["texture"] for attachment in call.get("attachments", [])] + (
@@ -257,6 +263,9 @@ class Gpu:
             drawable = self.resources.get(call["drawable"])
             if drawable is not None:
                 drawable["views"] = [{"title": "As presented to the window", "texture": call["frame"]["id"]}]
+                # Reading the texture itself now gives whatever the window
+                # has in it, so it is not read until it comes back.
+                drawable["presentedTo"] = True
 
     def evaluate(self, expression):
         """`expression`, a call into the recorder, as an unsigned number; 0
