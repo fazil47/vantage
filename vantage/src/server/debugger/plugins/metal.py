@@ -71,6 +71,13 @@ class Gpu:
         self.before_bytes = {}
         # What was freed in the step being read.
         self.destroyed = []
+        # Which command buffer each encoder records into, the command
+        # buffers committed so far, and the writes recorded into command
+        # buffers not yet committed: the GPU runs a write only once its
+        # command buffer is committed, so until then it is pending.
+        self.encoders = {}
+        self.committed = set()
+        self.waiting = {}
 
     def address(self, name):
         """Where the recorder's variable `name` is, looked up in its own small
@@ -150,40 +157,56 @@ class Gpu:
 
     def step_changes(self, calls):
         """What a step's calls did to the GPU's resources: the ids it created,
-        those it wrote (by the GPU, or by the CPU into a buffer's bytes),
-        those a compute pass was given and so may have written, and what it
-        freed."""
+        those written (by the GPU, or by the CPU into a buffer's bytes),
+        those written by commands the program has not yet committed, so the
+        GPU has not run them (`pending`; they count as written at the stop
+        where they are committed), those a compute pass was given and so may
+        have written, and what it freed."""
         created, modified, possibly = [], [], []
 
         def add(into, id):
             if id and id not in into:
                 into.append(id)
 
+        def written(commands, id):
+            """A GPU write, in command buffer `commands`."""
+            if commands is None or commands in self.committed:
+                add(modified, id)
+            else:
+                self.waiting.setdefault(commands, [])
+                add(self.waiting[commands], id)
+
         for call in calls:
             op = call.get("op")
+            if call.get("encoder") and call.get("commands"):
+                self.encoders[call["encoder"]] = call["commands"]
+            commands = call.get("commands") or self.encoders.get(call.get("encoder"))
             if op in ("new texture", "new buffer"):
                 add(created, call["id"])
             elif op == "render pass":
                 # MTLStoreActionDontCare (0) throws the result away.
                 for attachment in call.get("attachments", []):
                     if attachment.get("store") != 0:
-                        add(modified, attachment["texture"]["id"])
+                        written(commands, attachment["texture"]["id"])
             elif op in ("copy", "fill"):
-                add(modified, call.get("to"))
+                written(commands, call.get("to"))
             elif op == "write texture":
+                # From the CPU: done at once.
                 add(modified, call["id"])
-            elif op == "present" and call.get("drawable"):
-                # Presenting shows the drawable; its copy is no change of
-                # the program's.
-                pass
+            elif op == "commit":
+                self.committed.add(call["commands"])
+                # What it wrote is the GPU's to run now.
+                for id in self.waiting.pop(call["commands"], []):
+                    add(modified, id)
             elif op == "bind":
                 add(possibly, call["id"])
         for id in self.cpu_writes():
             add(modified, id)
+        pending = [id for ids in self.waiting.values() for id in ids if id not in modified]
         created_now = set(created)
         modified = [id for id in modified if id not in created_now]
         possibly = [id for id in possibly if id not in created_now and id not in modified]
-        return {"created": created, "modified": modified, "possibly": possibly, "destroyed": self.destroyed}
+        return {"created": created, "modified": modified, "pending": pending, "possibly": possibly, "destroyed": self.destroyed}
 
     def cpu_writes(self):
         """The small buffers whose bytes the CPU can read that changed since

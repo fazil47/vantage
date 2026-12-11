@@ -46,6 +46,6 @@ export function withGpuOwners(owners, stop) {
   if (!step) return owners;
   const next = { ...owners };
   for (const id of step.created) next[id] = maker(stop, id);
-  for (const id of [...step.modified, ...step.possibly]) next[id] ??= maker(stop, id);
+  for (const id of [...step.modified, ...(step.pending ?? []), ...step.possibly]) next[id] ??= maker(stop, id);
   return next;
 }

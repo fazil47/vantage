@@ -45,6 +45,18 @@ __attribute__((visibility("default"))) size_t vantage_metal_pixels_length = 0;
 __attribute__((visibility("default"))) volatile unsigned long long vantage_metal_step = 0;
 
 static id<MTLCommandQueue> snapshot_queue = nil;
+
+// The program's command buffers committed and not yet finished by the GPU:
+// a read waits for them, so it sees what they wrote.
+static NSMutableSet *inflight = nil;
+
+static void waitForProgram(void) {
+    NSArray *running;
+    @synchronized(inflight) {
+        running = inflight.allObjects;
+    }
+    for (id<MTLCommandBuffer> commands in running) [commands waitUntilCompleted];
+}
 // Set while Vantage itself uses Metal, which is not the program's doing.
 static BOOL quiet = NO;
 static NSMutableSet<NSString *> *hooked = nil;
@@ -255,14 +267,14 @@ static void keepBeforePass(id<MTLCommandBuffer> commands, MTLRenderPassDescripto
     quiet = NO;
 }
 
-// What texture or buffer `address` held before this step first wrote it, if
-// it did: the address of the copy, or 0.
+// What texture or buffer `address` held before the latest step that wrote
+// it first did: the address of the copy, or 0.
 __attribute__((visibility("default"))) uintptr_t vantage_metal_before(uintptr_t address) {
     NSString *key = [NSString stringWithFormat:@"0x%lx", (unsigned long)address];
     @synchronized(befores) {
-        NSDictionary *before = befores[key];
-        if ([before[@"step"] unsignedLongLongValue] != vantage_metal_step + 1) return 0;
-        return (uintptr_t)(__bridge void *)before[@"copy"];
+        // The copy from before its latest written step: a write the program
+        // recorded in one step may be run by the GPU in a later one.
+        return (uintptr_t)(__bridge void *)befores[key][@"copy"];
     }
 }
 
@@ -488,7 +500,15 @@ static void hookCommandBuffer(id buffer) {
     });
     hook(cls, @selector(commit), ^(id self) {
         id commands = self;
+        if (!quiet) {
+            @synchronized(inflight) {
+                [inflight addObject:self];
+            }
+        }
         [self addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            @synchronized(inflight) {
+                [inflight removeObject:done];
+            }
             record(@"completed", @{@"commands": ref(commands), @"error": done.error.localizedDescription ?: @""});
         }];
         ((void (*)(id, SEL))original(self, @selector(commit)))(self, @selector(commit));
@@ -619,6 +639,7 @@ static void hookEncoder(id encoder) {
 __attribute__((visibility("default"))) size_t vantage_metal_snapshot(uintptr_t address) {
     id<MTLTexture> texture = (__bridge id<MTLTexture>)(void *)address;
     if (!texture || !snapshot_queue || texture.framebufferOnly) return 0;
+    waitForProgram();
     NSUInteger width = texture.width, height = texture.height;
     // Up to 16 bytes a pixel covers the usual colour and depth formats.
     NSUInteger perPixel = 16;
@@ -697,6 +718,7 @@ __attribute__((visibility("default"))) size_t vantage_metal_thumbnail(uintptr_t 
 __attribute__((visibility("default"))) size_t vantage_metal_buffer_snapshot(uintptr_t address) {
     id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)(void *)address;
     if (!buffer || !snapshot_queue || buffer.length > MAX_BUFFER_BYTES) return 0;
+    waitForProgram();
     NSUInteger length = buffer.length;
     id<MTLBuffer> readable = buffer;
     if (buffer.storageMode == MTLStorageModePrivate) {
@@ -740,6 +762,7 @@ static void hookLayers(void) {
 __attribute__((constructor)) static void start(void) {
     hooked = [NSMutableSet set];
     befores = [NSMutableDictionary dictionary];
+    inflight = [NSMutableSet set];
     draws = [NSMutableDictionary dictionary];
     hookLayers();
     @autoreleasepool {

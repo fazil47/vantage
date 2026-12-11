@@ -34,17 +34,21 @@ export function tablesByNode(workspace, stop, owners) {
   }
   const gpu = stop.gpu;
   if (gpu) {
-    const step = gpu.step ?? { created: [], modified: [], possibly: [], destroyed: [] };
+    const step = { created: [], modified: [], pending: [], possibly: [], destroyed: [], ...gpu.step };
     // Its maker, as the plugin found it; else whoever first wrote it.
     const owner = (id, resource) => resource?.module ?? owners[id] ?? stop.from;
     for (const [id, resource] of Object.entries(gpu.resources ?? {})) {
       // One a plugin keeps for itself, such as a copy it shows as a view of
       // another resource.
       if (resource.hidden) continue;
-      const status = step.created.includes(id) ? "new" : step.modified.includes(id) ? "modified" : "unchanged";
+      // Written by commands the GPU has not run yet: modified, but nothing
+      // to show of it until it has.
+      const pending = step.pending.includes(id);
+      const status = step.created.includes(id) ? "new" : pending || step.modified.includes(id) ? "modified" : "unchanged";
       // Its image: itself, or when it cannot be read, its first view.
-      const image = resource.unreadable ? resource.views?.find((view) => view.texture)?.texture : id;
-      add(owner(id, resource), { key: id, kind: "gpu", id, image, status, group: resource.group, name: resourceName(gpu.resources, id), type: resource.kind, value: resourceSize(resource) });
+      const image = pending ? null : resource.unreadable ? resource.views?.find((view) => view.texture)?.texture : id;
+      const value = pending ? `${resourceSize(resource)} · the GPU hasn't run it yet` : resourceSize(resource);
+      add(owner(id, resource), { key: id, kind: "gpu", id, image, status, pending, group: resource.group, name: resourceName(gpu.resources, id), type: resource.kind, value });
     }
     for (const resource of step.destroyed) {
       add(owner(resource.id, resource), {

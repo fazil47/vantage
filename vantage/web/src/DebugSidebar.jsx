@@ -116,7 +116,7 @@ export default function DebugSidebar({ module, workspace, debug }) {
       .filter((row) => row.kind === "gpu" && row.type === "texture" && row.status !== "deleted" && !row.group && row.image)
       .sort((a, b) => order[a.status] - order[b.status]).slice(0, MAX_THUMBNAILS).map((row) => `thumbnail ${row.image}`);
     const full = [];
-    if (current?.kind === "gpu" && kind(current.id) === "texture") {
+    if (current?.kind === "gpu" && kind(current.id) === "texture" && !current.pending) {
       if (!resources[current.id]?.unreadable) full.push(`texture ${current.id}`);
       if (current.status === "modified") full.push(`before ${current.id}`);
       for (const view of resources[current.id]?.views ?? []) if (view.texture) full.push(`texture ${view.texture}`);
@@ -180,7 +180,9 @@ export default function DebugSidebar({ module, workspace, debug }) {
               <code className="debug-value-name">{current.name}</code>
               <span className="debug-value-type">{current.type} · {current.status}</span>
             </div>
-            {current.kind === "gpu" && kind(current.id) === "texture" ? (
+            {current.pending ? (
+              <p className="empty-copy">Drawn into by commands the program hasn't submitted to the GPU yet, so there is nothing to show; it shows as modified, before and after, at the stop where they are submitted.</p>
+            ) : current.kind === "gpu" && kind(current.id) === "texture" ? (
               <>
                 <ul className="gpu-textures"><GpuTexture id={current.id} gpu={gpu} textures={state.textures} changed={current.status === "modified"} /></ul>
                 {/* Other views of it a plugin gives, each a titled texture. */}
