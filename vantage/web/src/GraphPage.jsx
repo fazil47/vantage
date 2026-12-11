@@ -362,8 +362,21 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     if (modules.hasClass("debug-table") === debugging) return;
     if (debugging) modules.addClass("debug-table");
     else modules.removeClass("debug-table");
-    // The camera stays where the person put it.
-    graph.layout({ ...layoutOptions, fit: false }).run();
+    // Laying the graph out again moves every node; what the person was
+    // looking at (the focused node, or the one nearest the middle of the
+    // view) is kept where it was on screen, at the same zoom.
+    const middle = { x: graph.width() / 2, y: graph.height() / 2 };
+    const distance = (node) => Math.hypot(node.renderedPosition().x - middle.x, node.renderedPosition().y - middle.y);
+    const focused = graph.$(".focus");
+    const anchor = focused.empty() ? modules.min(distance).ele : focused[0];
+    const before = anchor ? { ...anchor.renderedPosition() } : null;
+    const layout = graph.layout({ ...layoutOptions, fit: false });
+    layout.one("layoutstop", () => {
+      if (!before || anchor.removed()) return;
+      const after = anchor.renderedPosition();
+      graph.panBy({ x: before.x - after.x, y: before.y - after.y });
+    });
+    layout.run();
   }, [debugging, readyGraph]);
 
   // Focus changes are browser history entries, so back steps out of them.
