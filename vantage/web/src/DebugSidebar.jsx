@@ -191,8 +191,20 @@ export default function DebugSidebar({ module, workspace, debug }) {
               <ul className="gpu-textures"><BufferChange id={current.id} gpu={gpu} bytes={state.buffers[current.id]} /></ul>
             ) : (
               <>
-                {current.status === "modified" && current.before != null && <pre className="debug-picked-value debug-before">{current.before}</pre>}
-                <pre className={current.status === "modified" ? "debug-picked-value debug-after" : "debug-picked-value"}>{current.value}</pre>
+                {current.status === "modified" && current.before != null && current.before !== current.value && <pre className="debug-picked-value debug-before">{current.before}</pre>}
+                <pre className={current.status === "modified" && current.before !== current.value ? "debug-picked-value debug-after" : "debug-picked-value"}>{current.value}</pre>
+                {/* What changed of the values stored in it, by where. */}
+                {current.changes?.length > 0 && (
+                  <ul className="debug-flows">
+                    {current.changes.map((change) => (
+                      <li key={change.path}>
+                        <code>{change.path}</code>
+                        <pre className="debug-before">{change.before ?? "(none)"}</pre>
+                        <pre className="debug-after">{change.after ?? "(none)"}</pre>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </>
             )}
           </div>

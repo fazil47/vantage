@@ -139,6 +139,8 @@ MAX_WALK_DEPTH = 4
 WALK_SECONDS = 1.0
 # The most text a value's row shows.
 MAX_ROW_TEXT = 200
+# The most values stored in a module's value that its row compares.
+MAX_PARTS_PER_ROW = 40
 
 
 class Values:
@@ -171,14 +173,18 @@ class Values:
         seen = set()
         budget = MAX_WALK
         stop_at = time.monotonic() + WALK_SECONDS
-        # Each waiting value with its path, depth, and whether it is part of
-        # a frame's own variables: those are known by where they are in the
-        # code (`render:ui_frame`), as a function's locals may be at another
-        # address each call; what pointers lead to, by its address.
+        # Each waiting value with its path, depth, whether it is part of a
+        # frame's own variables (those are known by where they are in the
+        # code, `render:ui_frame`, as a function's locals may be at another
+        # address each call; what pointers lead to, by its address), and the
+        # row of the module's value it is stored in, if any: a value stored
+        # in another module's value is part of that one's data (a camera's
+        # matrix is the camera's, not maths'), a part of its row, not a row
+        # of its own. What a pointer leads to lives apart, and counts alone.
         waiting = collections.deque()
         # The plugins' roots first: few, and kept all run.
         for name, value in roots:
-            waiting.append((value, name, 0, False))
+            waiting.append((value, name, 0, False, None))
         for frame in thread:
             if session.module_of(frame) is None:
                 continue
@@ -186,9 +192,9 @@ class Values:
             variables = frame.GetVariables(True, True, False, True)
             for index in range(variables.GetSize()):
                 variable = variables.GetValueAtIndex(index)
-                waiting.append((variable, f"{function}:{variable.GetName()}", 0, True))
+                waiting.append((variable, f"{function}:{variable.GetName()}", 0, True, None))
         while waiting and budget > 0 and time.monotonic() < stop_at:
-            value, path, depth, local = waiting.popleft()
+            value, path, depth, local, inside = waiting.popleft()
             if not value.IsValid():
                 continue
             budget -= 1
@@ -198,7 +204,7 @@ class Values:
             if kind.IsPointerType() or kind.IsReferenceType():
                 target = value.Dereference()
                 if target.IsValid() and target.GetLoadAddress() not in (0, lldb.LLDB_INVALID_ADDRESS):
-                    waiting.append((target, path, depth, False))
+                    waiting.append((target, path, depth, False, None))
                 continue
             address = value.GetLoadAddress()
             type_name = value.GetTypeName() or ""
@@ -209,25 +215,36 @@ class Values:
             seen.add(place)
             key = f"{path}:{type_name}" if local or address == lldb.LLDB_INVALID_ADDRESS else place
             module = self.owner(type_name)
+            text = None
             if module is not None:
                 text = value.GetSummary() or value.GetValue() or ""
+                text = text[:MAX_ROW_TEXT] + ("…" if len(text) > MAX_ROW_TEXT else "")
+            if module is not None and inside is not None:
+                # Part of the value it is stored in: its text joins that
+                # row's parts, by where in it it is.
+                parts = rows[inside[0]]["parts"]
+                if len(parts) < MAX_PARTS_PER_ROW:
+                    parts[path[len(inside[1]):].lstrip(".")] = text
+            elif module is not None:
+                inside = (key, path)
                 rows[key] = {
                     "key": key,
                     "module": module,
                     "name": path,
                     "type": type_name,
-                    "value": text[:MAX_ROW_TEXT] + ("…" if len(text) > MAX_ROW_TEXT else ""),
+                    "value": text,
                     "address": address if address != lldb.LLDB_INVALID_ADDRESS else None,
+                    "parts": {},
                 }
             for plugin in session.plugins:
                 for inner_path, inner in plugin_call(plugin, "expand", value, path) or []:
-                    waiting.append((inner, inner_path, depth + 1, False))
+                    waiting.append((inner, inner_path, depth + 1, False, None))
             if depth >= MAX_WALK_DEPTH:
                 continue
             for index in range(value.GetNumChildren(MAX_CHILDREN)):
                 child = value.GetChildAtIndex(index)
                 name = child.GetName() or str(index)
-                waiting.append((child, f"{path}[{name.strip('[]')}]" if name.startswith("[") else f"{path}.{name}", depth + 1, local))
+                waiting.append((child, f"{path}[{name.strip('[]')}]" if name.startswith("[") else f"{path}.{name}", depth + 1, local, inside))
         # Whether everything reachable was looked at, within the budget.
         complete = not waiting
         return rows, complete
@@ -250,11 +267,21 @@ class Values:
         by_module = {}
         for key, row in rows.items():
             before = self.known.get(key)
-            row["status"] = "new" if before is None else ("modified" if before["value"] != row["value"] else "unchanged")
-            if row["status"] == "modified":
+            if before is None:
+                row["status"] = "new"
+            elif before["value"] != row["value"] or before.get("parts", {}) != row.get("parts", {}):
+                row["status"] = "modified"
                 row["before"] = before["value"]
+                # What changed inside it, by where (`view_proj.x_axis`).
+                was = before.get("parts", {})
+                row["changes"] = [
+                    {"path": part, "before": was.get(part), "after": text}
+                    for part, text in row.get("parts", {}).items() if was.get(part) != text
+                ][:MAX_FIELDS]
+            else:
+                row["status"] = "unchanged"
             by_module.setdefault(row["module"], []).append(row)
-        self.last = {key: {k: v for k, v in row.items() if k not in ("status", "before")} for key, row in rows.items()}
+        self.last = {key: {k: v for k, v in row.items() if k not in ("status", "before", "changes")} for key, row in rows.items()}
         for key, row in self.last.items():
             if not row.get("stale"):
                 # Latest last, so the oldest is first to go.
@@ -385,7 +412,7 @@ class Flows:
             if key in self.carried:
                 self.records[key] = self.carried[key]
                 continue
-            found = self.leads_to(frame, use["path"], uses.get("mutable", ()))
+            found = self.leads_to(frame, use["path"], module, uses.get("mutable", ()))
             if found is None:
                 continue
             value, owner, mutable = found
@@ -413,7 +440,7 @@ class Flows:
         said = language.mutable(name)
         return mutable if said is None else said
 
-    def leads_to(self, frame, path, mutable_parameters=()):
+    def leads_to(self, frame, path, module, mutable_parameters=()):
         """The value of a module that `path` in `frame` leads to, its module,
         and whether it is reached through a mutable reference."""
         value = frame.FindVariable(path[0])
@@ -422,10 +449,16 @@ class Flows:
         # A parameter the server says is a mutable reference; the types on
         # the way may say otherwise (`Res<T>` lends `T` shared).
         mutable = path[0] in mutable_parameters
+        # Whose data it is: the first value of another module on the way
+        # (`value.view_proj` of a scene camera is the camera's matrix).
+        holder = None
         for name in path[1:]:
             inner = value
             while inner.IsValid() and (inner.GetType().IsPointerType() or inner.GetType().IsReferenceType()):
                 inner = inner.Dereference()
+            owner = self.session.values.owner(inner.GetTypeName() or "")
+            if holder is None and owner is not None and owner != module:
+                holder = owner
             field = inner.GetNonSyntheticValue().GetChildMemberWithName(name)
             if not field.IsValid():
                 # Past what lldb sees (a field reached through a smart
@@ -449,7 +482,7 @@ class Flows:
                 continue
             owner = self.session.values.owner(value.GetTypeName() or "")
             if owner is not None:
-                return value, owner, mutable
+                return value, holder or owner, mutable
             if depth < MAX_FLOW_DEPTH:
                 inside = self.lends(value, mutable)
                 raw = value.GetNonSyntheticValue()

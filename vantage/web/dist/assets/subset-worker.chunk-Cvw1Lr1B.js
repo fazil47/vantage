@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./chunk-EIO257PC-3tO-2_f_.js";import"./DrawingPage-sz_3Q5nb.js";var n=import.meta.url?new URL(import.meta.url):void 0;typeof window>`u`&&typeof self<`u`&&(self.onmessage=async n=>{switch(n.data.command){case e.Subset:let r=await t(n.data.arrayBuffer,n.data.codePoints);self.postMessage(r,{transfer:[r]})}});export{n as WorkerUrl};
