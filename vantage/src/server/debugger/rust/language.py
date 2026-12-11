@@ -11,6 +11,9 @@ What a language plugin gives the adapter (as `language`):
   owner(type_name, modules) the workspace module defining a type, if any
   function_label(name)      a function's own name, without path or generics
   generated(line)           whether a source line is code the compiler wrote
+  mutable(type_name)        whether a value of the type lets the code
+                            holding it change what it leads to: True, False,
+                            or None if the type does not say
   close()
 """
 
@@ -50,6 +53,23 @@ def owner(type_name, modules):
 def generated(line):
     """Code an attribute such as `#[derive(Hash)]` makes."""
     return line.lstrip().startswith("#[")
+
+
+# Rust's std types that lend what they lead to, mutably or not. lldb names
+# every reference and pointer `T *`, so whether a `&` is `&mut` cannot be
+# told from its type; the server says which parameters are.
+MUTABLE = ("core::cell::RefMut<", "std::sync::mutex::MutexGuard<", "std::sync::poison::mutex::MutexGuard<",
+           "std::sync::rwlock::RwLockWriteGuard<", "std::sync::poison::rwlock::RwLockWriteGuard<")
+SHARED = ("core::cell::Ref<", "std::sync::rwlock::RwLockReadGuard<", "std::sync::poison::rwlock::RwLockReadGuard<",
+          "alloc::sync::Arc<", "alloc::rc::Rc<")
+
+
+def mutable(type_name):
+    if type_name.startswith(MUTABLE):
+        return True
+    if type_name.startswith(SHARED):
+        return False
+    return None
 
 
 def close():

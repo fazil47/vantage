@@ -88,6 +88,17 @@ class Plugin:
     def applies(target, config):
         return target.FindFirstType(WORLD).IsValid()
 
+    @staticmethod
+    def mutable(type_name):
+        """bevy's lending types: a system's `ResMut<T>` can change the
+        resource, its `Res<T>` cannot."""
+        name = type_name.split("<", 1)[0].rsplit("::", 1)[-1]
+        if name in ("ResMut", "NonSendMut", "Mut"):
+            return True
+        if name in ("Res", "NonSend", "Ref"):
+            return False
+        return None
+
     def launched(self):
         # The mangled names are searched, which needs no demangling; only
         # the few that match are demangled, to leave out closures and

@@ -49,6 +49,9 @@
   --git-modified-bg: #2a2214;
   --git-removed: #f85149;
   --git-removed-bg: #2d1517;
+  /* The debugger's data-flow arrows: data read, and data changed. */
+  --flow-read: #58a6ff;
+  --flow-write: #bc8cff;
 }
 
 @media (prefers-color-scheme: light) {
@@ -96,6 +99,8 @@
     --git-modified-bg: #fff8c5;
     --git-removed: #cf222e;
     --git-removed-bg: #ffebe9;
+    --flow-read: #0969da;
+    --flow-write: #8250df;
   }
 }
 
@@ -314,6 +319,13 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .debug-fields li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
 .debug-fields code { color: var(--link); }
 .debug-before { color: var(--git-removed); text-decoration: line-through; }
+.debug-flows { display: grid; gap: 0.75rem; margin: 0; padding: 0; list-style: none; font-size: 0.8rem; }
+.debug-flows > li { display: grid; gap: 0.35rem; }
+.debug-flows ul { display: grid; gap: 0.35rem; margin: 0; padding: 0 0 0 1rem; list-style: none; }
+.debug-flows .debug-flow-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+.debug-flows pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.flow-read { color: var(--flow-read); }
+.flow-write { color: var(--flow-write); }
 .debug-after { color: var(--git-added); font-weight: 600; }
 .debug-memory-head { margin: 0.4rem 0; max-width: 70ch; color: var(--text-muted); font-size: 0.8rem; }
 

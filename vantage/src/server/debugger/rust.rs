@@ -10,7 +10,7 @@ use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
 use super::{Launch, lldb};
-use crate::analysis::{CodeRegion, RustTest};
+use crate::analysis::{CodeRegion, RustTest, function_reads};
 
 const LANGUAGE: &str = include_str!("rust/language.py");
 /// The plugins for Rust libraries, by name (see `Plugin` in the adapter).
@@ -61,6 +61,15 @@ pub(super) async fn launch(
         ),
         Target::Program { .. } => (Vec::new(), Vec::new()),
     };
+    // What each function does with its parameters, for the data-flow arrows.
+    let files = regions
+        .iter()
+        .map(|region| region.file.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let functions = files
+        .iter()
+        .flat_map(|file| function_reads(file))
+        .collect::<Vec<_>>();
     let (adapter, plugins) = lldb::adapter(folder, LANGUAGE, &PLUGINS).await?;
     Ok(Launch {
         adapter,
@@ -70,6 +79,7 @@ pub(super) async fn launch(
             "cwd": package,
             "regions": regions,
             "skip": skip,
+            "functions": functions,
             "plugins": plugins,
         }),
     })
@@ -137,4 +147,3 @@ fn build(root: &Path, target: &Target) -> anyhow::Result<(PathBuf, PathBuf)> {
         None => bail!("cargo built nothing to run for {crate_name}"),
     }
 }
-

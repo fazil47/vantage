@@ -8,6 +8,7 @@ import DebugBar from "./DebugBar.jsx";
 import { tablesByNode } from "./ModuleTable.jsx";
 import { debugNode } from "./debugView.js";
 import Properties from "./Properties.jsx";
+import { DataFlowSidebar, flowSummary } from "./DebugSidebar.jsx";
 import { shortFunction, useDebugger } from "./useDebugger.js";
 import { boxId, boxName, graphElements, shownModule } from "./graph.js";
 
@@ -278,6 +279,25 @@ function graphStyle() {
       },
     },
     {
+      // Where data went since the last stop: dotted, read from a module
+      // (blue) or changed in one (purple).
+      selector: "edge.debug-read, edge.debug-write",
+      style: {
+        width: 2.5,
+        "line-style": "dotted",
+        opacity: 0.9,
+        "z-index": 996,
+      },
+    },
+    {
+      selector: "edge.debug-read",
+      style: { "line-color": color("--flow-read"), "target-arrow-color": color("--flow-read") },
+    },
+    {
+      selector: "edge.debug-write",
+      style: { "line-color": color("--flow-write"), "target-arrow-color": color("--flow-write") },
+    },
+    {
       // Where control is: a ring over the module's node that glides to the
       // next one on each stop (see the debugger's effect in GraphPage).
       selector: "node#debug-cursor",
@@ -335,6 +355,9 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   // The graph whose initial layout has finished, so focus can be applied to it.
   const [readyGraph, setReadyGraph] = useState(null);
   const [focus, setFocus] = useState(focusFromUrl);
+  // A data-flow arrow clicked: what went along it, shown instead of a
+  // module's sidebar until something else is clicked or the program runs.
+  const [flowPick, setFlowPick] = useState(null);
   // Kept by content: the workspace reloads on every change (a note saved, a
   // file edited), and a new graph is laid out afresh, losing what was moved.
   const elementsJson = useMemo(() => JSON.stringify(graphElements(workspace, changes)), [workspace, changes]);
@@ -347,6 +370,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   const focused = focus && (group ? boxId(group) : shownModule(workspace, focus));
   const debug = useDebugger();
   const { breakpoints, stop, owners } = debug.state;
+  useEffect(() => setFlowPick(null), [stop]);
   const debugging = debug.state.status !== "idle";
 
 
@@ -357,6 +381,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     else url.searchParams.delete("focus");
     if (url.href !== window.location.href) window.history.pushState(null, "", url);
     setFocus(id);
+    setFlowPick(null);
   }, []);
 
   useEffect(() => {
@@ -402,6 +427,17 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     graph.on("tap", "node[box][language]", (event) => focusOn(event.target.id()));
     graph.on("tap", (event) => {
       if (event.target === graph) focusOn(null);
+    });
+    // A data-flow arrow shows what went along it; hovered, it says briefly.
+    graph.on("tap", "edge.debug-read, edge.debug-write", (event) => {
+      event.stopPropagation();
+      setFlowPick(event.target.data("flows"));
+    });
+    graph.on("mouseover", "edge.debug-read, edge.debug-write", (event) => {
+      containerRef.current.title = flowSummary(event.target.data("flows"));
+    });
+    graph.on("mouseout", "edge.debug-read, edge.debug-write", () => {
+      containerRef.current.title = "";
     });
     // Dragging with shift held pans, wherever it starts; without it, the left
     // button only moves nodes and boxes, so a box that fills the view can
@@ -512,7 +548,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     const node = (id) => (id ? graph.getElementById(debugNode(workspace, id) ?? "") : graph.collection());
     // Not in a batch: Cytoscape leaves elements added in one unstyled (grey).
     (() => {
-      graph.elements().removeClass("breakpoint debug-plain debug-hidden debug-new debug-changed debug-deleted debug-off debug-call");
+      graph.elements().removeClass("breakpoint debug-plain debug-hidden debug-new debug-changed debug-deleted debug-off debug-call debug-read debug-write");
       graph.remove("[?debugOnly]");
       for (const module of breakpoints) node(module).addClass("breakpoint");
       if (!debugging) return;
@@ -544,6 +580,22 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
         numbers.set(arrow.id(), [...(numbers.get(arrow.id()) ?? []), index + 1]);
       });
       for (const [id, list] of numbers) graph.getElementById(id).data("number", list.join(", "));
+      // Where data went since the last stop (see `Flows` in the lldb
+      // adapter): one arrow per pair of nodes and kind, from the module
+      // whose data was read, or to the one whose data was changed.
+      for (const flow of stop.flows ?? []) {
+        const source = node(flow.from);
+        const target = node(flow.to);
+        if (source.empty() || target.empty() || source.same(target)) continue;
+        const id = `flow-${flow.kind}-${source.id()}-${target.id()}`;
+        let arrow = graph.getElementById(id);
+        if (arrow.empty()) {
+          arrow = graph.add({ group: "edges", data: { id, source: source.id(), target: target.id(), debugOnly: true, flows: [] } });
+        }
+        arrow.data("flows", [...arrow.data("flows"), flow]);
+        arrow.addClass(flow.kind === "write" ? "debug-write" : "debug-read");
+        path = path.union(source).union(target);
+      }
       // The modules that own what changed, coloured as git colours a file,
       // by everything in it: all of it new (the module just appeared),
       // green; all of it deleted (gone), red; any other change, orange.
@@ -559,7 +611,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       }
       const off = graph.nodes("[item]").not(path.union(changed));
       off.addClass("debug-off");
-      off.connectedEdges().not(".debug-call").addClass("debug-off");
+      off.connectedEdges().not(".debug-call, .debug-read, .debug-write").addClass("debug-off");
     })();
     // The ring around where control is: it glides from the module it was on
     // to the next, then pulses, so a stop in the same module shows too.
@@ -673,7 +725,12 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             {box.label}
           </div>
         ))}
-        {focus && (
+        {flowPick ? (
+          <aside className="properties" aria-label="Data flow">
+            <button className="properties-close" type="button" aria-label="Close" onClick={() => setFlowPick(null)}>×</button>
+            <DataFlowSidebar flows={flowPick} />
+          </aside>
+        ) : focus && (
           <Properties
             whole={focus === WORKSPACE}
             folder={folder}

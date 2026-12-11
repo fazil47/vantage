@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
 
 vi.stubGlobal("window", { location: { search: "", origin: "http://localhost" }, localStorage: undefined });
-const { default: DebugSidebar } = await import("./DebugSidebar.jsx");
+const { default: DebugSidebar, DataFlowSidebar, flowSummary } = await import("./DebugSidebar.jsx");
 const { initialDebugState } = await import("./useDebugger.js");
 
 const workspace = {
@@ -39,5 +39,26 @@ describe("a module's sidebar while debugging", () => {
     expect(html).toContain("Values and resources");
     const paused = { ...down, crossing: "pause", from: null };
     expect(render("app::render", paused)).toContain("Variables here");
+  });
+});
+
+describe("a data-flow arrow's sidebar", () => {
+  const read = { kind: "read", from: "app::gpu", to: "app::render", functions: [
+    { function: "app::render::draw", module: "app::render", file: "/w/render.rs", line: 4, uses: [{ path: "input.device", type: "app::gpu::Device", line: 6, mutable: false }] },
+  ] };
+  const write = { kind: "write", from: "app::render", to: "app::scene", functions: [
+    { function: "app::render::draw", module: "app::render", file: "/w/render.rs", line: 4, uses: [{ path: "input.ui", type: "app::scene::Ui", line: 7, mutable: true, shared: true, fields: [{ path: "input.ui.count", before: "1", after: "2" }] }] },
+  ] };
+
+  it("lists each function with what it read, and each change before and after", () => {
+    const html = renderToString(<DataFlowSidebar flows={[read, write]} />);
+    expect(html).toContain("input.device");
+    expect(html).toContain("input.ui.count");
+    expect(html).toContain("one of them did");
+  });
+
+  it("says in a line who read or changed what", () => {
+    expect(flowSummary([read])).toBe("draw read 1 value of app::gpu");
+    expect(flowSummary([write])).toBe("draw changed 1 value of app::scene");
   });
 });

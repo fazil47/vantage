@@ -50,7 +50,9 @@ pub(super) enum Request {
         size: u64,
     },
     /// Read a Metal buffer's bytes, before the last step and now.
-    Buffer { id: String },
+    Buffer {
+        id: String,
+    },
     /// Read a Metal texture back, by the id the recorder gave it; with
     /// `before`, what it held before the last step first wrote it.
     Texture {
@@ -185,7 +187,10 @@ impl Debugger {
         let folder = tempfile::tempdir()?;
         let output = folder.path().join("output.txt");
         let launched = rust::launch(&self.root, &target, regions, folder.path()).await;
-        let Launch { mut adapter, mut start } = match launched {
+        let Launch {
+            mut adapter,
+            mut start,
+        } = match launched {
             Ok(launch) => launch,
             Err(error) => {
                 self.publish(

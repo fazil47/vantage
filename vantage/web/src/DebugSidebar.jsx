@@ -5,7 +5,8 @@
 import { useEffect, useMemo, useState } from "react";
 
 import { BufferChange, GpuTexture, resourceSize } from "./GpuView.jsx";
-import ModuleTable, { MAX_THUMBNAILS, tablesByNode, THUMBNAIL } from "./ModuleTable.jsx";
+import ModuleTable, { MAX_THUMBNAILS, shortType, tablesByNode, THUMBNAIL } from "./ModuleTable.jsx";
+import { routes } from "./api.js";
 import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
 import { shortFunction } from "./useDebugger.js";
@@ -209,4 +210,71 @@ export default function DebugSidebar({ module, workspace, debug }) {
       )}
     </>
   );
+}
+
+// The data-flow arrows (see `Flows` in `server/debugger/lldb/adapter.py`)
+// through one arrow of the graph, in words: who read whose data, at a glance.
+export function flowSummary(flows) {
+  return flows.map((flow) => {
+    const uses = flow.functions.reduce((count, used) => count + used.uses.length, 0);
+    const names = flow.functions.map((used) => shortFunction(used.function, used.module)).join(", ");
+    return flow.kind === "write"
+      ? `${names} changed ${uses} value${uses === 1 ? "" : "s"} of ${flow.to}`
+      : `${names} read ${uses} value${uses === 1 ? "" : "s"} of ${flow.from}`;
+  }).join("\n");
+}
+
+// A link to a line of a module's code.
+function LineLink({ module, line, children }) {
+  return <a className="code-link" href={routes.code(module, { line: line - 1 })}>{children}</a>;
+}
+
+// What went along a data-flow arrow since the last stop: for each function
+// that read the data (or changed it), what it used and where in its code;
+// for a change, each field before and after.
+export function DataFlowSidebar({ flows }) {
+  return flows.map((flow) => (
+    <div key={`${flow.kind} ${flow.from} ${flow.to}`}>
+      <header className="properties-heading">
+        <div className={`eyebrow flow-${flow.kind}`}>{flow.kind === "write" ? "Data changed" : "Data read"} since the last stop</div>
+        <h2>{flow.from} → {flow.to}</h2>
+      </header>
+      <Section title={flow.kind === "write" ? `What ${flow.from} changed of ${flow.to}` : `What ${flow.to} read of ${flow.from}`}>
+        <ul className="debug-flows">
+          {flow.functions.map((used) => (
+            <li key={used.function}>
+              <span className="debug-flow-head">
+                <LineLink module={used.module} line={used.line}><code>{shortFunction(used.function, used.module)}</code></LineLink>
+                <span className="debug-value-type">{used.file.split("/").pop()}:{used.line} · called since the last stop</span>
+              </span>
+              <ul>
+                {used.uses.map((use) => (
+                  <li key={use.path}>
+                    <span className="debug-flow-head">
+                      <LineLink module={used.module} line={use.line}><code>{use.path}</code></LineLink>
+                      <span className="debug-value-type">{shortType(use.type)} · line {use.line}</span>
+                    </span>
+                    {flow.kind === "write" && (
+                      <>
+                        {use.shared && <p className="empty-copy">Another function could change it too; one of them did.</p>}
+                        <ul>
+                          {(use.fields ?? []).map((field) => (
+                            <li key={field.path}>
+                              <code>{field.path}</code>
+                              <pre className="debug-before">{field.before ?? "(none)"}</pre>
+                              <pre className="debug-after">{field.after ?? "(none)"}</pre>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
+      </Section>
+    </div>
+  ));
 }

@@ -267,26 +267,34 @@ class Values:
 
 def differences(before, after, path):
     """The fields that differ between two renderings of a value, as
-    `{path, before, after}` with the texts each had, a field `before` lacks
-    counting as new. Flags each changed node of `after` with `changed`."""
+    `{path, before, after}` with the texts each had. Only fields both read
+    count: a rendering stops at `MAX_PARTS`, not always at the same field,
+    so one missing from either says nothing; a collection whose size
+    changed counts as itself. Flags each changed node of `after` with
+    `changed`."""
     found = []
 
     def walk(old, new, path):
         # Not read on one side, for lack of time: nothing to compare.
-        if new.get("unread") or (old or {}).get("unread"):
+        if new.get("unread") or old.get("unread"):
             return False
-        old_children = {child["name"]: child for child in (old or {}).get("children", [])}
+        old_children = {child["name"]: child for child in old.get("children", [])}
         new_children = new.get("children", [])
         changed = False
-        if old is None or (old.get("value") != new.get("value") and not new_children):
-            # Only the fields themselves: a struct's summary changes with them.
+        grew = old.get("children") is not None and new_children and len(old_children) != len(new_children) and not (old.get("more") or new.get("more"))
+        # A field's own value, or a collection's size; a struct's summary
+        # is its fields', shown at whatever depth it was read at.
+        leaf = not new_children and not old.get("children")
+        if old.get("value") != new.get("value") and (leaf or grew):
             if len(found) < MAX_FIELDS:
-                found.append({"path": path, "before": None if old is None else old.get("value"), "after": new.get("value")})
+                found.append({"path": path, "before": old.get("value"), "after": new.get("value")})
             changed = True
         for child in new_children:
             name = child["name"]
+            if name not in old_children:
+                continue
             child_path = path + name if name.startswith("[") else f"{path}.{name}"
-            if walk(old_children.get(name) if old is not None else None, child, child_path) and old is not None:
+            if walk(old_children[name], child, child_path):
                 changed = True
         if changed:
             new["changed"] = True
@@ -294,6 +302,213 @@ def differences(before, after, path):
 
     walk(before, after, path)
     return found
+
+
+# How far `Flows` looks inside a field for the value of a module it leads
+# to (`Res<T>` keeps a `&T`): fields deep, and values looked at in all.
+MAX_FLOW_DEPTH = 3
+MAX_FLOW_LOOKS = 64
+
+
+class Flows:
+    """Where data went between modules since the last stop, as arrows. The
+    server says, per function, which of its parameters' fields (or which
+    parameters, whole) its body uses, from its code (see `functions` in the
+    start command). The first call of such a function after each resume
+    stops at a breakpoint of its own, which reads where each of those leads:
+    a value of another module is a read of that module's data, drawn from it
+    to the function's module. A value the function could change (reached
+    through a mutable reference, as the language plugin tells) and that
+    did change by the stop is a write as well, drawn the other way. A
+    function on the stack at a stop counts too, and so does a value two
+    functions could have changed: both are said to have."""
+
+    def __init__(self, session, functions):
+        self.session = session
+        self.by_file = {}
+        for function in functions:
+            self.by_file.setdefault(os.path.realpath(function["file"]), []).append(function)
+        # Breakpoint id, and function start, to (uses, module, name, line).
+        self.breakpoints = {}
+        self.by_start = {}
+        # Uses read since the last stop, by function and path; and those of
+        # functions on the stack at it, with what their values were then.
+        self.records = {}
+        self.carried = {}
+
+    def place(self, function, module, path, line, address):
+        """A breakpoint for `function` (of `module`, starting at `line` of
+        `path`), if the server said it uses its parameters."""
+        for uses in self.by_file.get(os.path.realpath(path), []):
+            first, last = uses["lines"]
+            if first <= line <= last:
+                about = (uses, module, function.GetName(), line)
+                breakpoint = self.session.target.BreakpointCreateBySBAddress(address)
+                breakpoint.SetEnabled(False)
+                self.breakpoints[breakpoint.GetID()] = about
+                self.by_start[function.GetStartAddress().GetFileAddress()] = about
+                return
+
+    def arm(self):
+        """Each function's breakpoint, for its first call from here on."""
+        for number in self.breakpoints:
+            self.session.target.FindBreakpointByID(number).SetEnabled(True)
+
+    def stopped(self):
+        """Reads every thread stopped at a function's breakpoint; whether
+        that was all the stop was, and the program is to run on."""
+        other = None
+        for thread in self.session.process:
+            reason = thread.GetStopReason()
+            if reason in (lldb.eStopReasonNone, lldb.eStopReasonInvalid):
+                continue
+            numbers = []
+            if reason == lldb.eStopReasonBreakpoint:
+                numbers = [thread.GetStopReasonDataAtIndex(index) for index in range(0, thread.GetStopReasonDataCount(), 2)]
+            mine = [number for number in numbers if number in self.breakpoints]
+            for number in mine:
+                self.read(thread.GetFrameAtIndex(0), *self.breakpoints[number])
+                self.session.target.FindBreakpointByID(number).SetEnabled(False)
+            if len(mine) < len(numbers) or not numbers:
+                other = other or thread
+        if other is not None:
+            # The stop is someone else's: theirs is the thread to look at.
+            self.session.pinned = other
+            return False
+        return True
+
+    def read(self, frame, uses, module, function, line):
+        for use in uses["uses"]:
+            key = (function, tuple(use["path"]))
+            if key in self.records:
+                continue
+            if key in self.carried:
+                self.records[key] = self.carried[key]
+                continue
+            found = self.leads_to(frame, use["path"], uses.get("mutable", ()))
+            if found is None:
+                continue
+            value, owner, mutable = found
+            if owner == module:
+                continue
+            record = {
+                "owner": owner, "module": module, "function": function, "file": uses["file"], "line": line,
+                "path": ".".join(use["path"]), "used": use["line"], "assigned": use["assigned"],
+                "type": value.GetTypeName(), "kind": value.GetType(), "address": value.GetLoadAddress(),
+                "mutable": mutable,
+            }
+            if mutable:
+                record["before"] = render(value)
+            self.records[key] = record
+
+    def lends(self, value, mutable):
+        """Whether what `value` leads to can be changed through it: as its
+        type says, if a plugin or the language knows it, or as the value
+        it is in."""
+        name = value.GetTypeName() or ""
+        for plugin in self.session.plugins:
+            said = plugin_call(plugin, "mutable", name)
+            if said is not None:
+                return said
+        said = language.mutable(name)
+        return mutable if said is None else said
+
+    def leads_to(self, frame, path, mutable_parameters=()):
+        """The value of a module that `path` in `frame` leads to, its module,
+        and whether it is reached through a mutable reference."""
+        value = frame.FindVariable(path[0])
+        if not value.IsValid():
+            return None
+        # A parameter the server says is a mutable reference; the types on
+        # the way may say otherwise (`Res<T>` lends `T` shared).
+        mutable = path[0] in mutable_parameters
+        for name in path[1:]:
+            inner = value
+            while inner.IsValid() and (inner.GetType().IsPointerType() or inner.GetType().IsReferenceType()):
+                inner = inner.Dereference()
+            field = inner.GetNonSyntheticValue().GetChildMemberWithName(name)
+            if not field.IsValid():
+                # Past what lldb sees (a field reached through a smart
+                # pointer's `Deref`): the value it is in stands for it.
+                break
+            value = field
+            mutable = self.lends(value, mutable)
+        # The nearest value of a module, through the field's own wrappers.
+        waiting = collections.deque([(value, mutable, 0)])
+        looks = 0
+        while waiting and looks < MAX_FLOW_LOOKS:
+            value, mutable, depth = waiting.popleft()
+            looks += 1
+            if not value.IsValid() or not language.readable(value.GetType()):
+                continue
+            kind = value.GetType()
+            if kind.IsPointerType() or kind.IsReferenceType():
+                target = value.Dereference()
+                if target.IsValid() and target.GetLoadAddress() not in (0, lldb.LLDB_INVALID_ADDRESS):
+                    waiting.append((target, mutable, depth))
+                continue
+            owner = self.session.values.owner(value.GetTypeName() or "")
+            if owner is not None:
+                return value, owner, mutable
+            if depth < MAX_FLOW_DEPTH:
+                inside = self.lends(value, mutable)
+                raw = value.GetNonSyntheticValue()
+                for index in range(min(raw.GetNumChildren(), 8)):
+                    waiting.append((raw.GetChildAtIndex(index), inside, depth + 1))
+        return None
+
+    def stop(self, thread):
+        """The arrows since the last stop, as `{from, to, kind, functions}`,
+        each function with what it used; and a fresh start for the next."""
+        on_stack = []
+        for frame in (list(thread) if thread is not None else []):
+            about = self.by_start.get(frame.GetFunction().GetStartAddress().GetFileAddress())
+            if about is not None:
+                self.read(frame, *about)
+                on_stack.append(about[2])
+        arrows = {}
+        written = collections.Counter()
+        changes = {}
+        for key, record in self.records.items():
+            if record["mutable"] and "before" in record:
+                now = self.session.target.CreateValueFromAddress(
+                    record["path"], lldb.SBAddress(record["address"], self.session.target), record["kind"]
+                )
+                after = render(now)
+                fields = differences(record["before"], after, record["path"])
+                if fields:
+                    changes[key] = (after, fields)
+                    written[(record["address"], record["type"])] += 1
+        for key, record in self.records.items():
+            use = {"path": record["path"], "type": record["type"], "line": record["used"], "mutable": record["mutable"]}
+            if not record["assigned"]:
+                self.arrow(arrows, "read", record["owner"], record["module"], record, use)
+            if key in changes:
+                after, fields = changes[key]
+                write = dict(use, before=record["before"], after=after, fields=fields,
+                             shared=written[(record["address"], record["type"])] > 1)
+                self.arrow(arrows, "write", record["module"], record["owner"], record, write)
+        # What the functions still running hold now is the next stop's before.
+        self.carried = {}
+        for key, record in self.records.items():
+            if record["function"] in on_stack:
+                carried = dict(record)
+                if record["mutable"]:
+                    now = self.session.target.CreateValueFromAddress(
+                        record["path"], lldb.SBAddress(record["address"], self.session.target), record["kind"]
+                    )
+                    carried["before"] = render(now)
+                self.carried[key] = carried
+        self.records = {}
+        return [dict(arrow, functions=list(arrow["functions"].values())) for arrow in arrows.values()]
+
+    @staticmethod
+    def arrow(arrows, kind, source, target, record, use):
+        arrow = arrows.setdefault((kind, source, target), {"kind": kind, "from": source, "to": target, "functions": {}})
+        function = arrow["functions"].setdefault(record["function"], {
+            "function": record["function"], "module": record["module"], "file": record["file"], "line": record["line"], "uses": [],
+        })
+        function["uses"].append(use)
 
 
 class Plugin:
@@ -390,6 +605,7 @@ class Session:
             raise RuntimeError("lldb could not load " + command["program"])
         self.regions = Regions(command["regions"])
         self.values = Values(region["module"] for region in command["regions"])
+        self.flows = Flows(self, command.get("functions", []))
         self.skip = set(command.get("skip", []))
         self.breakpoints = {}  # module -> [SBBreakpoint]
         self.sources = {}  # path -> its lines, to tell the compiler's code
@@ -464,6 +680,7 @@ class Session:
             )
             breakpoint = self.target.BreakpointCreateBySBAddress(address)
             self.breakpoints.setdefault(module, []).append(breakpoint)
+            self.flows.place(function, module, path, entry.GetLine(), address)
 
     def workspace_functions(self):
         """The functions in the compile units of the workspace's own code,
@@ -592,6 +809,7 @@ class Session:
                     return
         self.pinned = threads[0] if threads else None
         event = {"event": "stopped", "crossing": "pause", "module": None, "from": None, "stack": [], "values": []}
+        event["flows"] = self.flows.stop(None)
         for plugin in self.plugins:
             plugin_call(plugin, "stop", event)
         send(event)
@@ -624,6 +842,7 @@ class Session:
         event["values"] = variables(frame, locals=crossing == "pause")
         # Every module's values, against the last stop.
         event["modules"] = self.values.stop(self, thread)
+        event["flows"] = self.flows.stop(thread)
         # How long reading the stop took, while the program waited.
         event["took"] = round(time.monotonic() - started, 3)
         deadline[0] = float("inf")
@@ -636,6 +855,7 @@ class Session:
         following = stop_on is self.wanted
         stop_on = set(stop_on)
         self.enable(stop_on)
+        self.flows.arm()
         while True:
             if resume:
                 self.resume()
@@ -647,6 +867,9 @@ class Session:
                 if self.handle_interrupt(stop_on if following else None):
                     return
                 continue
+            if self.flows.stopped():
+                continue
+            thread = self.thread()
             if self.plugin_stop(thread):
                 continue
             module = self.module_of(thread.GetFrameAtIndex(0))
