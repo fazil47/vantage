@@ -19,7 +19,7 @@ function Section({ title, children }) {
   );
 }
 
-// A value from the debugger (`render` in `server/debugger/adapter.py`): its
+// A value from the debugger (`render` in `server/debugger/lldb/adapter.py`): its
 // fields open below it; one with an address can show its bytes.
 function Value({ value, onMemory }) {
   const head = (

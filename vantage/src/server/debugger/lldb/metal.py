@@ -14,7 +14,7 @@ import json
 
 import lldb
 
-# The debugger's adapter, which loads this plugin (`send`, `layouts`).
+# The debugger's adapter, which loads this plugin (`send`, `language`).
 vantage = None
 
 

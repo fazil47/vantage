@@ -18,7 +18,7 @@ const BANDS = [
 ];
 
 // Every node's rows at a stop: the values the adapter found for each module
-// (see `Values` in `server/debugger/adapter.py`), and the GPU resources each
+// (see `Values` in `server/debugger/lldb/adapter.py`), and the GPU resources each
 // module made, marked by what the step did to them.
 export function tablesByNode(workspace, stop, owners) {
   const byNode = new Map();

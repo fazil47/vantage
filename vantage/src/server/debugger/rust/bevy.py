@@ -14,7 +14,7 @@ Written for bevy_ecs 0.19's storage layout."""
 
 import lldb
 
-# The debugger's adapter, which loads this plugin (`layouts`, `send`).
+# The debugger's adapter, which loads this plugin (`language`, `send`).
 vantage = None
 
 # The most entities whose components are shown per column.
@@ -141,7 +141,7 @@ class Plugin:
     def type_of(self, name):
         if name not in self.types:
             kind = self.target.FindFirstType(name)
-            safe = kind.IsValid() and (vantage.layouts is None or vantage.layouts.safe(kind))
+            safe = kind.IsValid() and (vantage.language.readable(kind))
             self.types[name] = kind if safe else None
         return self.types[name]
 

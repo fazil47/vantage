@@ -1,11 +1,16 @@
-//! Debugging a Rust test or program module by module, on macOS with lldb.
+//! Debugging a program module by module: it runs to where control enters a
+//! module with a breakpoint, or to wherever a pause finds it, and each stop
+//! says what changed since the last.
 //!
-//! The program is built with cargo and run by `debugger/adapter.py`, which
-//! drives lldb through its Python API and stops where control crosses from one
-//! module to another (see the adapter for how). The server passes the page's
-//! commands to it and its events to every page, as JSON, keeping the latest so
-//! a page that opens later sees where the program is. One program runs at a
-//! time, single-threaded.
+//! This is the debugger's core, which knows no language. A language plugin
+//! builds what is to run and starts an adapter for it (see `rust`, which runs
+//! Rust programs under the lldb adapter of `lldb`); the core passes the
+//! page's commands to the adapter and its events to every page, as JSON,
+//! keeping the latest so a page that opens later sees where the program is.
+//! One program runs at a time, single-threaded.
+
+mod lldb;
+mod rust;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -19,24 +24,17 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, broadcast};
 
-use crate::analysis::{CodeRegion, RustTest};
+use crate::analysis::CodeRegion;
 
-const ADAPTER: &str = include_str!("debugger/adapter.py");
-/// Records the program's Metal calls; see the file.
-const METAL_RECORDER: &str = include_str!("debugger/plugins/metal.m");
-/// The adapter's plugins (see `Plugin` in the adapter), each one library or
-/// API the debugger knows; written beside it, in `plugins/`.
-const PLUGINS: [(&str, &str); 3] = [
-    ("metal", include_str!("debugger/plugins/metal.py")),
-    ("wgpu", include_str!("debugger/plugins/wgpu.py")),
-    ("bevy", include_str!("debugger/plugins/bevy.py")),
-];
+pub(super) use rust::Target;
 
-/// What to run: one test of a crate, or a crate's program.
-#[derive(Debug, Clone)]
-pub(super) enum Target {
-    Test(RustTest),
-    Program { crate_name: String },
+/// What a language plugin gives the core to run a program: the adapter that
+/// runs it, and what the adapter's start command says about it (the program,
+/// its arguments and folder, its code regions, the library plugins'
+/// settings). The core adds where its output goes and the breakpoints.
+pub(super) struct Launch {
+    adapter: Command,
+    start: Value,
 }
 
 /// A command for the running program, from the page.
@@ -182,16 +180,13 @@ impl Debugger {
         regions: Vec<CodeRegion>,
     ) -> anyhow::Result<()> {
         self.stop().await;
-        let label = match &target {
-            Target::Test(test) => test.filter.clone(),
-            Target::Program { crate_name } => crate_name.clone(),
-        };
+        let label = target.label();
         self.publish(json!({ "event": "building", "target": label }));
-        let root = self.root.clone();
-        let build_target = target.clone();
-        let built = tokio::task::spawn_blocking(move || build(&root, &build_target)).await?;
-        let (program, package) = match built {
-            Ok(built) => built,
+        let folder = tempfile::tempdir()?;
+        let output = folder.path().join("output.txt");
+        let launched = rust::launch(&self.root, &target, regions, folder.path()).await;
+        let Launch { mut adapter, mut start } = match launched {
+            Ok(launch) => launch,
             Err(error) => {
                 self.publish(
                     json!({ "event": "failed", "target": label, "message": format!("{error:#}") }),
@@ -199,62 +194,23 @@ impl Debugger {
                 return Err(error);
             }
         };
-        let (args, skip) = match &target {
-            // The test harness's own `main` is not the workspace's code.
-            Target::Test(test) => (
-                vec![
-                    test.filter.clone(),
-                    "--exact".into(),
-                    "--test-threads=1".into(),
-                    "--nocapture".into(),
-                ],
-                vec![format!("{}::main", test.crate_name)],
-            ),
-            Target::Program { .. } => (Vec::new(), Vec::new()),
-        };
-        let folder = tempfile::tempdir()?;
-        let adapter = folder.path().join("adapter.py");
-        std::fs::write(&adapter, ADAPTER)?;
-        std::fs::create_dir_all(folder.path().join("plugins"))?;
-        for (name, source) in PLUGINS {
-            std::fs::write(folder.path().join("plugins").join(format!("{name}.py")), source)?;
-        }
-        let output = folder.path().join("output.txt");
-        let metal = build_metal_recorder(folder.path()).await;
-        let python_path = lldb_python_path().await?;
-        let mut child = Command::new("xcrun")
-            .args(["python3", "-u"])
-            .arg(&adapter)
-            .env("PYTHONPATH", python_path)
+        let mut child = adapter
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .context("starting lldb's Python (xcrun python3)")?;
+            .context("starting the debugger's adapter")?;
         let stdin = child.stdin.take().context("adapter input")?;
         let stdout = child.stdout.take().context("adapter output")?;
         let stderr = child.stderr.take().context("adapter errors")?;
         let run = self.runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let mut session = Session { run, child, stdin };
         *self.folder.lock().expect("debugger folder") = Some(folder);
-        send(
-            &mut session,
-            json!({
-                "cmd": "start",
-                "program": program,
-                "args": args,
-                "cwd": package,
-                "regions": regions,
-                "skip": skip,
-                "output": output,
-                // Each plugin's settings; a plugin decides itself whether
-                // it applies to the program.
-                "plugins": { "metal": { "library": metal }, "wgpu": {}, "bevy": {} },
-                "modules": self.breakpoints(),
-            }),
-        )
-        .await?;
+        start["cmd"] = json!("start");
+        start["output"] = json!(output);
+        start["modules"] = json!(self.breakpoints());
+        send(&mut session, start).await?;
         send(
             &mut session,
             json!({ "cmd": "breakpoints", "modules": self.breakpoints() }),
@@ -372,112 +328,6 @@ async fn send(session: &mut Session, message: Value) -> anyhow::Result<()> {
         .write_all(line.as_bytes())
         .await
         .context("the debugger has ended")
-}
-
-/// The Metal recorder built into `folder` with the command line tools' clang,
-/// for the adapter to inject; none if it cannot be built, and the program
-/// runs without it.
-async fn build_metal_recorder(folder: &Path) -> Option<PathBuf> {
-    let source = folder.join("metal.m");
-    let library = folder.join("libvantage_metal.dylib");
-    std::fs::write(&source, METAL_RECORDER).ok()?;
-    let built = Command::new("xcrun")
-        .args([
-            "clang",
-            "-dynamiclib",
-            "-fobjc-arc",
-            "-framework",
-            "Metal",
-            "-framework",
-            "Foundation",
-            "-framework",
-            "QuartzCore",
-            "-o",
-        ])
-        .arg(&library)
-        .arg(&source)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .ok()?;
-    built.success().then_some(library)
-}
-
-/// Where lldb's Python module is (`xcrun lldb -P`).
-async fn lldb_python_path() -> anyhow::Result<String> {
-    let output = Command::new("xcrun")
-        .args(["lldb", "-P"])
-        .output()
-        .await
-        .context("finding lldb (xcrun lldb -P); install Xcode's command line tools")?;
-    if !output.status.success() {
-        bail!("lldb has no Python module (xcrun lldb -P failed)");
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
-/// Builds what `target` runs, returning the executable cargo made (the test
-/// harness of the test's crate, or the crate's program) and its package's
-/// folder, where `cargo test` and `cargo run` run it from.
-fn build(root: &Path, target: &Target) -> anyhow::Result<(PathBuf, PathBuf)> {
-    let (args, crate_name, test): (&[&str], &str, bool) = match target {
-        Target::Test(test) => (
-            // Every member, not only a workspace's default ones.
-            &["test", "--no-run", "--workspace", "--message-format=json"],
-            &test.crate_name,
-            true,
-        ),
-        Target::Program { crate_name } => (
-            &["build", "--workspace", "--message-format=json"],
-            crate_name,
-            false,
-        ),
-    };
-    let output = std::process::Command::new("cargo")
-        .args(args)
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .output()
-        .context("running cargo")?;
-    let wanted_kind = match target {
-        Target::Test(test) if test.binary => "bin",
-        Target::Test(_) => "lib",
-        Target::Program { .. } => "bin",
-    };
-    let found = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|message| message["reason"] == "compiler-artifact")
-        .filter(|message| {
-            let name = message["target"]["name"].as_str().unwrap_or_default();
-            name.replace('-', "_") == crate_name
-                && message["profile"]["test"].as_bool() == Some(test)
-                && message["target"]["kind"].as_array().is_some_and(|kinds| {
-                    kinds
-                        .iter()
-                        .any(|kind| kind.as_str().unwrap_or_default().contains(wanted_kind))
-                })
-        })
-        .find_map(|message| {
-            let program = PathBuf::from(message["executable"].as_str()?);
-            let package = Path::new(message["manifest_path"].as_str()?)
-                .parent()?
-                .to_path_buf();
-            Some((program, package))
-        });
-    match found {
-        Some(built) => Ok(built),
-        None if !output.status.success() => {
-            let errors = String::from_utf8_lossy(&output.stderr);
-            let tail = errors.lines().rev().take(400).collect::<Vec<_>>();
-            bail!(
-                "cargo could not build it:\n{}",
-                tail.into_iter().rev().collect::<Vec<_>>().join("\n")
-            )
-        }
-        None => bail!("cargo built nothing to run for {crate_name}"),
-    }
 }
 
 /// Every workspace's saved breakpoints, by folder; none if the file is

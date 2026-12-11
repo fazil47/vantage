@@ -1,6 +1,10 @@
-"""Vantage's debugger adapter: runs one program under lldb and steps it module
-by module, talking to the server in JSON lines (commands on stdin, events on
-stdout).
+"""Vantage's lldb adapter: runs one native program under lldb and stops it
+where control enters a module with a breakpoint, or wherever a pause finds
+it, talking to the server in JSON lines (commands on stdin, events on
+stdout). It knows no language: what reading one through lldb needs comes
+from the language plugin the server puts beside it as `language.py` (see
+`rust/language.py`), and what a library or API adds, from the library
+plugins it puts in `plugins/` (see `Plugin`).
 
 A frame belongs to the module whose code region holds its line (see
 `CodeRegion`): the smallest region of the frame's file that contains it.
@@ -17,28 +21,28 @@ Commands:
   {"cmd": "continue"}  to the next entry into a module with a breakpoint
   {"cmd": "pause"}     stops the program wherever it is
   {"cmd": "memory", "address", "size"}
-  {"cmd": "buffer", "id"}  a buffer's bytes, before the last step and now
+  {"cmd": "buffer", "id"}  a buffer's bytes, at the last stop and now
   {"cmd": "texture", "id", "before"}  a texture's pixels, or what it held
-                       before the last step first wrote it
+                       before it was first written since the last stop
   {"cmd": "stop"}
 
 Events: started, stopped, memory, exited, error.
 """
 
-import base64
 import collections
 import faulthandler
 import json
 import os
 import queue
-import select
 import signal
-import subprocess
 import sys
 import threading
 import time
 
 import lldb
+
+# The language plugin the server put beside this file (see `rust/language.py`).
+import language
 
 MAX_CHILDREN = 32
 MAX_DEPTH = 3
@@ -86,103 +90,6 @@ class Regions:
         return best[1] if best else None
 
 
-# The helper that tries types for `Layouts`: lldb with the program's file
-# loaded, no process, sizing each type named on its input.
-LAYOUT_HELPER = """
-import lldb, sys
-debugger = lldb.SBDebugger.Create()
-target = debugger.CreateTarget(sys.argv[1])
-print("ready", flush=True)
-for line in sys.stdin:
-    kind = target.FindFirstType(line.rstrip("\\n"))
-    print(kind.GetByteSize() if kind.IsValid() else "unknown", flush=True)
-"""
-
-
-class Layouts:
-    """Which types lldb can lay out. For some Rust types (egui's
-    `ClippedPrimitive`) lldb's C++ type importer recurses until it overflows
-    its stack, crashing the debugger, whenever their size or fields are
-    asked for. A type's layout comes from the program's file alone, so each
-    type is first tried by a helper lldb with that file loaded: one the
-    helper crashes on is never laid out here, and the helper starts again."""
-
-    # How long a try may take, the helper's start included.
-    WAIT = 20.0
-
-    def __init__(self, program):
-        self.program = program
-        self.known = {}
-        self.helper = None
-        self.size = lldb.SBType.GetByteSize
-        self.start()
-
-    def start(self):
-        self.helper = subprocess.Popen(
-            [sys.executable, "-c", LAYOUT_HELPER, self.program],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-        )
-
-    def answer(self):
-        """The helper's next line, or None if it ended or took too long."""
-        ready, _, _ = select.select([self.helper.stdout], [], [], self.WAIT)
-        line = self.helper.stdout.readline() if ready else ""
-        if not line:
-            self.helper.kill()
-            self.helper.wait()
-            self.start()
-            return None
-        return line.strip()
-
-    def safe(self, kind):
-        name = kind.GetName() if kind and kind.IsValid() else None
-        # Pointers and references are a word, whatever they point to.
-        if not name or name.endswith("*") or name.endswith("&"):
-            return True
-        if name not in self.known:
-            if self.helper.poll() is not None:
-                self.start()
-            if not getattr(self.helper, "ready", False):
-                self.helper.ready = self.answer() == "ready"
-            try:
-                self.helper.stdin.write(name + "\n")
-                self.helper.stdin.flush()
-                self.known[name] = self.answer() is not None
-            except OSError:
-                self.known[name] = False
-        return self.known[name]
-
-    def close(self):
-        if self.helper and self.helper.poll() is None:
-            self.helper.kill()
-
-
-layouts = None
-
-
-def guard_layouts(program):
-    """Routes every size lldb is asked for through `Layouts`: a type it
-    cannot lay out has size 0, which the Rust formatters' `Vec` shows as
-    empty rather than reading elements of it."""
-    global layouts
-    layouts = Layouts(program)
-    type_size = layouts.size
-    value_size = lldb.SBValue.GetByteSize
-    lldb.SBType.GetByteSize = lambda kind: type_size(kind) if layouts.safe(kind) else 0
-    lldb.SBValue.GetByteSize = lambda value: value_size(value) if layouts.safe(value.GetType()) else 0
-    providers = sys.modules.get("lldb_providers")
-    vec = getattr(providers, "StdVecSyntheticProvider", None)
-    if vec is not None:
-        update = vec.update
-
-        def guarded_update(self):
-            update(self)
-            if not self.element_type_size:
-                self.length = 0
-
-        vec.update = guarded_update
-
-
 def render(value, depth=0, budget=None):
     """A value as the views show it: its name, type, text, and fields, at
     most `MAX_PARTS` of them in all, the rest counted as `more`."""
@@ -191,7 +98,7 @@ def render(value, depth=0, budget=None):
     budget[0] -= 1
     if time.monotonic() > deadline[0]:
         return {"name": value.GetName() or "", "type": value.GetTypeName() or "", "value": None, "unread": True}
-    if layouts is not None and not layouts.safe(value.GetType()):
+    if not language.readable(value.GetType()):
         return {"name": value.GetName() or "", "type": value.GetTypeName() or "", "value": None, "unreadable": True}
     text = value.GetSummary() or value.GetValue()
     entry = {
@@ -234,29 +141,6 @@ WALK_SECONDS = 1.0
 MAX_ROW_TEXT = 200
 
 
-def function_label(name):
-    """A function's own name, without its path or generic arguments:
-    `<engine::Engine>::render::<app::build_ui>` reads `render`."""
-    name = name or ""
-    # Trailing generic arguments, `::<...>`, however nested.
-    while name.endswith(">"):
-        depth = 0
-        for index in range(len(name) - 1, -1, -1):
-            depth += {">": 1, "<": -1}.get(name[index], 0)
-            if depth == 0:
-                break
-        if name[max(0, index - 2):index] != "::":
-            break
-        name = name[:index - 2]
-    # The last segment outside any `<...>`.
-    depth = 0
-    for index in range(len(name) - 1, 0, -1):
-        depth += {">": 1, "<": -1}.get(name[index], 0)
-        if depth == 0 and name[index - 1:index + 1] == "::":
-            return name[index + 1:]
-    return name
-
-
 class Values:
     """Each module's values, as reachable at a stop: from the variables of
     the stopped thread's frames in the workspace's code, through fields and
@@ -276,13 +160,7 @@ class Values:
 
     def owner(self, type_name):
         """The workspace module defining the type named, if one does."""
-        outer = type_name.split("<", 1)[0].strip().rstrip("*&").strip()
-        segments = outer.split("::")
-        for end in range(len(segments) - 1, 0, -1):
-            module = "::".join(segments[:end])
-            if module in self.modules:
-                return module
-        return None
+        return language.owner(type_name, self.modules)
 
     def walk(self, session, thread, roots=()):
         """The rows of the values reachable from `roots` (path, value pairs
@@ -304,7 +182,7 @@ class Values:
         for frame in thread:
             if session.module_of(frame) is None:
                 continue
-            function = function_label(frame.GetFunctionName())
+            function = language.function_label(frame.GetFunctionName())
             variables = frame.GetVariables(True, True, False, True)
             for index in range(variables.GetSize()):
                 variable = variables.GetValueAtIndex(index)
@@ -315,7 +193,7 @@ class Values:
                 continue
             budget -= 1
             kind = value.GetType()
-            if layouts is not None and not layouts.safe(kind):
+            if not language.readable(kind):
                 continue
             if kind.IsPointerType() or kind.IsReferenceType():
                 target = value.Dereference()
@@ -387,109 +265,6 @@ class Values:
         return by_module
 
 
-def load_rust_formatters(debugger, folder):
-    """Rust's own lldb formatters, as `rust-lldb` loads them, from the
-    toolchain the program is built with: they show a `Vec`'s elements, a
-    `String`'s text, and an enum's variant, which lldb alone shows as raw
-    fields."""
-    try:
-        sysroot = subprocess.run(
-            ["rustc", "--print", "sysroot"], cwd=folder, capture_output=True, text=True, check=True
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return
-    scripts = os.path.join(sysroot, "lib", "rustlib", "etc")
-    lookup = os.path.join(scripts, "lldb_lookup.py")
-    commands = os.path.join(scripts, "lldb_commands")
-    interpreter = debugger.GetCommandInterpreter()
-    result = lldb.SBCommandReturnObject()
-    # Importing registers them; older toolchains also have a commands file.
-    if os.path.exists(lookup):
-        interpreter.HandleCommand(f"command script import {json.dumps(lookup)}", result)
-    if os.path.exists(commands):
-        interpreter.HandleCommand(f"command source -s 1 {json.dumps(commands)}", result)
-    bound_struct_summaries()
-
-
-def bound_struct_summaries():
-    """Makes the struct and tuple summaries of Rust's formatters shallow:
-    they summarise every field, recursively, so one summary of a large struct
-    (a renderer's state) never finished. Now two levels deep at most, six
-    fields each, a field's own value preferred to its summary."""
-    providers = sys.modules.get("lldb_providers")
-    if providers is None or not hasattr(providers, "aggregate_field_summary"):
-        return
-    depth = [0]
-    shown = 6
-
-    def aggregate_field_summary(valobj, _dict):
-        if depth[0] >= 2:
-            return
-        depth[0] += 1
-        try:
-            count = valobj.GetNumChildren(shown + 1)
-            for index in range(min(count, shown)):
-                child = valobj.GetChildAtIndex(index)
-                if layouts is not None and not layouts.safe(child.GetType()):
-                    yield "…"
-                    continue
-                summary = child.value
-                if summary is None:
-                    summary = child.summary
-                yield "…" if summary is None else summary
-            if count > shown:
-                yield "…"
-        finally:
-            depth[0] -= 1
-
-    providers.aggregate_field_summary = aggregate_field_summary
-    bound_text(providers)
-
-
-# The most text a string's summary reads.
-MAX_TEXT = 256
-
-
-def bound_text(providers):
-    """Makes Rust's formatters read at most `MAX_TEXT` bytes of a string: they
-    read whatever length a value claims, and a value not yet set up (a local
-    before its first assignment) can claim billions, which read a byte at a
-    time took minutes."""
-    read_string = providers.read_string
-
-    def text(process, address, length):
-        """Up to `MAX_TEXT` bytes at `address` as text, marked when cut."""
-        error = lldb.SBError()
-        data = process.ReadMemory(address, min(length, MAX_TEXT), error) if address else None
-        if not error.Success() or data is None:
-            return "<error: cannot read it>"
-        return data.decode("utf-8", "replace") + ("…" if length > MAX_TEXT else "")
-
-    def bounded_read_string(process, address, length, error=None):
-        if length <= MAX_TEXT:
-            return read_string(process, address, length, error)
-        return '"%s"' % text(process, address, length)
-
-    def vec_to_string(vec):
-        length = vec.GetNumChildren(MAX_TEXT + 1)
-        return text(vec.GetProcess(), vec.GetChildAtIndex(0).GetLoadAddress(), length) if length else ""
-
-    def str_summary(valobj, _dict):
-        valobj = valobj.GetNonSyntheticValue()
-        length = valobj.GetChildMemberWithName("length").GetValueAsUnsigned()
-        if length == 0:
-            return '""'
-        start = valobj.GetChildMemberWithName("data_ptr").GetValueAsUnsigned()
-        return '"%s"' % text(valobj.GetProcess(), start, length)
-
-    providers.read_string = bounded_read_string
-    providers.vec_to_string = vec_to_string
-    providers.StdStrSummaryProvider = str_summary
-    lookup = sys.modules.get("lldb_lookup")
-    if lookup is not None:
-        lookup.StdStrSummaryProvider = str_summary
-
-
 def differences(before, after, path):
     """The fields that differ between two renderings of a value, as
     `{path, before, after}` with the texts each had, a field `before` lacks
@@ -522,11 +297,11 @@ def differences(before, after, path):
 
 
 class Plugin:
-    """What a plugin is: a module in `plugins/` whose `Plugin` class has
-    these, all optional but `name`, `applies` and `__init__`. A plugin knows
-    one library or API (Metal, wgpu, bevy); the core knows none of them.
-    Each plugin module's `vantage` is set to this adapter, for `send`,
-    `layouts`, and the like."""
+    """What a library plugin is: a module in `plugins/` whose `Plugin` class
+    has these, all optional but `name`, `applies` and `__init__`. A plugin
+    knows one library or API (Metal, wgpu, bevy); the adapter knows none of
+    them. Each plugin module's `vantage` is set to this adapter, for `send`,
+    `language`, and the like."""
 
     name = ""
 
@@ -609,8 +384,7 @@ class Session:
     def __init__(self, command):
         self.debugger = lldb.SBDebugger.Create()
         self.debugger.SetAsync(False)
-        load_rust_formatters(self.debugger, command["cwd"])
-        guard_layouts(command["program"])
+        language.setup(self.debugger, command)
         self.target = self.debugger.CreateTarget(command["program"])
         if not self.target.IsValid():
             raise RuntimeError("lldb could not load " + command["program"])
@@ -722,7 +496,7 @@ class Session:
             except OSError:
                 lines = []
             self.sources[path] = lines
-        return 0 < line <= len(lines) and lines[line - 1].lstrip().startswith("#[")
+        return 0 < line <= len(lines) and language.generated(lines[line - 1])
 
     def enable(self, modules):
         for module, breakpoints in self.breakpoints.items():
@@ -892,8 +666,7 @@ class Session:
     def stop(self):
         if self.process.IsValid():
             self.process.Kill()
-        if layouts is not None:
-            layouts.close()
+        language.close()
 
 
 def main():

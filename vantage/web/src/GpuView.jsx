@@ -1,5 +1,5 @@
 // What the program's GPU resources are, and what a step did to them, as a
-// GPU plugin reports them (see `server/debugger/plugins/`): textures as
+// GPU plugin reports them (see `server/debugger/lldb/metal.py`): textures as
 // images, buffers as bytes, each change before and after, and the passes
 // that made it.
 import { useEffect, useMemo, useRef, useState } from "react";
