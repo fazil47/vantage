@@ -211,28 +211,6 @@ function graphStyle() {
       style: { display: "none" },
     },
     {
-      // A module's places on the call stack, on its node's corner.
-      selector: "node.debug-badge",
-      style: {
-        shape: "round-rectangle",
-        width: "label",
-        height: 18,
-        padding: "5px",
-        label: "data(label)",
-        "font-family": "IBM Plex Mono, ui-monospace, monospace",
-        "font-size": 11,
-        "font-weight": 700,
-        "text-valign": "center",
-        "text-halign": "center",
-        color: color("--surface"),
-        "background-color": color("--accent"),
-        "border-width": 0,
-        events: "no",
-        "z-compound-depth": "top",
-        "z-index": 1000,
-      },
-    },
-    {
       selector: "node.debug-changed",
       style: { "border-color": color("--git-modified"), "border-width": 2, "background-color": color("--git-modified-bg") },
     },
@@ -247,7 +225,22 @@ function graphStyle() {
       style: { opacity: 0.22 },
     },
     {
-      // A call on the stack: dashed, apart from the module's dependency lines.
+      // A call on the stack: dashed, apart from the module's dependency lines,
+      // with its place on the stack.
+      selector: "edge.debug-call, edge.debug-step",
+      style: {
+        label: "data(number)",
+        "font-family": "IBM Plex Mono, ui-monospace, monospace",
+        "font-size": 14,
+        "font-weight": 700,
+        color: color("--surface"),
+        "text-background-color": color("--accent"),
+        "text-background-opacity": 1,
+        "text-background-padding": "4px",
+        "text-background-shape": "round-rectangle",
+      },
+    },
+    {
       selector: "edge.debug-call",
       style: {
         "line-color": color("--accent"),
@@ -523,21 +516,22 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
         if (!drawn.empty()) return drawn;
         return graph.add({ group: "edges", data: { id, source: caller.id(), target: callee.id(), debugOnly: true } });
       };
-      // The call stack, numbered from where control is.
+      // The call stack: each call's arrow numbered with the place on the
+      // stack of the module it called, 1 where control is.
       let path = graph.collection();
       const numbers = new Map();
       (stop.stack ?? []).forEach((frame, index) => {
         const at = node(frame.module);
         if (at.empty()) return;
         path = path.union(at);
-        numbers.set(at.id(), [...(numbers.get(at.id()) ?? []), index + 1]);
         const caller = stop.stack[index + 1];
-        if (caller) call(node(caller.module), at).addClass("debug-call");
+        if (!caller) return;
+        const arrow = call(node(caller.module), at);
+        if (arrow.empty()) return;
+        arrow.addClass("debug-call");
+        numbers.set(arrow.id(), [...(numbers.get(arrow.id()) ?? []), index + 1]);
       });
-      for (const [id, list] of numbers) {
-        const box = graph.getElementById(id).boundingBox({ includeLabels: false, includeOverlays: false });
-        graph.add({ group: "nodes", data: { id: `debug-badge-${id}`, label: list.join(" "), debugOnly: true, follows: id }, classes: "debug-badge", position: { x: box.x1 + 4, y: box.y1 + 2 } });
-      }
+      for (const [id, list] of numbers) graph.getElementById(id).data("number", list.join(", "));
       // The call just crossed: down it from `from`, or back up it.
       const from = node(stop.from);
       const here = node(stop.module);
