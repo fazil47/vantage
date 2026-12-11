@@ -323,7 +323,7 @@ function ModuleProperties({ module, workspace, notes, debug }) {
 // by its `folder`), a module of the workspace (`moduleId`), or a crate or
 // package (`group`, by name). While the debugger runs, a module shows only
 // what debugging needs.
-export default function Properties({ whole, folder, moduleId, group, workspace, notes, debug, onClose }) {
+export default function Properties({ whole, folder, moduleId, group, workspace, notes, debug, selectedRow, onClose }) {
   const module = workspace.modules.find((candidate) => candidate.id === moduleId);
   if (!whole && !module && !group) return null;
   return (
@@ -334,7 +334,7 @@ export default function Properties({ whole, folder, moduleId, group, workspace, 
         : group
           ? <GroupProperties key={group} name={group} workspace={workspace} notes={notes} debug={debug} />
           : debug.state.status !== "idle"
-            ? <DebugSidebar key={module.id} module={module} workspace={workspace} debug={debug} />
+            ? <DebugSidebar key={module.id} module={module} workspace={workspace} debug={debug} selectedRow={selectedRow} />
             : <ModuleProperties key={module.id} module={module} workspace={workspace} notes={notes} debug={debug} />}
     </aside>
   );

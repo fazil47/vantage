@@ -5,6 +5,7 @@ import elk from "cytoscape-elk";
 import { routes, WORKSPACE } from "./api.js";
 import LanguageIcon from "./LanguageIcon.jsx";
 import DebugBar from "./DebugBar.jsx";
+import DebugTables, { TABLE_NODE } from "./DebugTables.jsx";
 import { changesByNode, debugNode } from "./debugView.js";
 import Properties from "./Properties.jsx";
 import { shortFunction, useDebugger } from "./useDebugger.js";
@@ -203,6 +204,18 @@ function graphStyle() {
     // calls between them; the call control just crossed; the modules owning
     // what changed; and the modules it stops on entering.
     {
+      // While debugging, a module's node holds its table (see DebugTables),
+      // its name along the top.
+      selector: "node.debug-table",
+      style: {
+        width: TABLE_NODE.width,
+        height: TABLE_NODE.height,
+        padding: "0px",
+        "text-valign": "top",
+        "text-margin-y": 26,
+      },
+    },
+    {
       selector: "node.debug-plain",
       style: { "border-color": color("--border-hover"), "border-width": 1, "background-color": color("--button"), "background-opacity": 1, "border-opacity": 1 },
     },
@@ -336,6 +349,21 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   const debug = useDebugger();
   const { breakpoints, stop, owners } = debug.state;
   const debugging = debug.state.status !== "idle";
+  // The row of a module's table the sidebar shows in full.
+  const [selectedRow, setSelectedRow] = useState(null);
+
+  // While debugging, every module's node holds its table: the graph is laid
+  // out again for their size when a run starts and ends, and kept as it is
+  // in between, so stops do not move it.
+  useEffect(() => {
+    const graph = graphRef.current;
+    if (!graph || readyGraph !== graph) return;
+    const modules = graph.nodes("[item]");
+    if (modules.hasClass("debug-table") === debugging) return;
+    if (debugging) modules.addClass("debug-table");
+    else modules.removeClass("debug-table");
+    graph.layout({ ...layoutOptions, fit: false }).run();
+  }, [debugging, readyGraph]);
 
   // Focus changes are browser history entries, so back steps out of them.
   const focusOn = useCallback((id) => {
@@ -662,6 +690,19 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             {box.label}
           </div>
         ))}
+        {debugging && (
+          <DebugTables
+            graph={readyGraph}
+            workspace={workspace}
+            stop={debug.state.stop}
+            owners={debug.state.owners}
+            selected={selectedRow}
+            onSelect={(node, row) => {
+              setSelectedRow(row);
+              if (focus !== node) focusOn(node);
+            }}
+          />
+        )}
         {focus && (
           <Properties
             whole={focus === WORKSPACE}
@@ -671,6 +712,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             workspace={workspace}
             notes={notes}
             debug={debug}
+            selectedRow={selectedRow}
             onClose={() => focusOn(null)}
           />
         )}

@@ -337,3 +337,21 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .gpu-internal { margin-top: 0.3rem; }
 .gpu-passes ol { margin: 0.3rem 0 0; padding-left: 1.2rem; font-size: 0.8rem; display: grid; gap: 0.2rem; }
 .debug-running { align-self: center; color: var(--accent); font-weight: 600; font-size: 0.9rem; }
+/* Each module's table while debugging (DebugTables.jsx) */
+.debug-table { position: absolute; top: 0; left: 0; z-index: 1; display: flex; flex-direction: column; gap: 4px; overflow: hidden; transform-origin: 0 0; font-family: "IBM Plex Mono", monospace; font-size: 10px; }
+.debug-band { display: flex; flex-direction: column; min-height: 0; flex: 0 1 auto; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.debug-band header { flex: none; padding: 2px 6px; font-weight: 700; font-size: 9px; letter-spacing: 0.05em; text-transform: uppercase; }
+.debug-band header span { color: var(--text-faint); font-weight: 400; }
+.debug-band.new header { color: var(--git-added); }
+.debug-band.modified header { color: var(--git-modified); }
+.debug-band.unchanged header { color: var(--text-muted); }
+.debug-band.deleted header { color: var(--git-removed); }
+.debug-band-rows { min-height: 0; max-height: 92px; overflow-y: auto; }
+.debug-row { display: grid; grid-template-columns: 40% 60%; width: 100%; padding: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.debug-row:hover, .debug-row.selected { background: var(--selected); }
+.debug-cell { min-width: 0; overflow-x: auto; white-space: nowrap; padding: 2px 6px; scrollbar-width: none; }
+.debug-band.new .debug-cell:first-child { color: var(--git-added); }
+.debug-band.modified .debug-cell:first-child { color: var(--git-modified); }
+.debug-band.deleted .debug-cell { color: var(--git-removed); text-decoration: line-through; }
+.debug-picked { display: grid; gap: 0.3rem; font-size: 0.82rem; }
+.debug-picked-value { margin: 0; padding: 0.4rem 0.5rem; white-space: pre-wrap; overflow-wrap: anywhere; font-family: "IBM Plex Mono", monospace; font-size: 0.76rem; background: var(--sunk); border-radius: 6px; }

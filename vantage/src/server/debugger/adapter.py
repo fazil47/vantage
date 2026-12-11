@@ -28,6 +28,7 @@ Events: started, stopped, memory, exited, error.
 """
 
 import base64
+import collections
 import faulthandler
 import json
 import os
@@ -223,6 +224,112 @@ def variables(frame, arguments=True, locals=False):
 
 
 MAX_FIELDS = 40
+
+# How far the walk for modules' values goes: values looked at, fields deep
+# from a frame's variable, and the time it may take.
+MAX_WALK = 600
+MAX_WALK_DEPTH = 4
+WALK_SECONDS = 1.0
+# The most text a value's row shows.
+MAX_ROW_TEXT = 200
+
+
+class Values:
+    """Each module's values, as reachable at a stop: from the variables of
+    the stopped thread's frames in the workspace's code, through fields and
+    what pointers lead to. A value belongs to the module defining its type
+    (the outer type: a `Vec` of a module's values is not the module's, its
+    elements are). Each is known by address and type, so a later stop tells
+    which are new, changed, the same, or gone since this one."""
+
+    def __init__(self, modules):
+        self.modules = set(modules)
+        self.last = {}
+
+    def owner(self, type_name):
+        """The workspace module defining the type named, if one does."""
+        outer = type_name.split("<", 1)[0].strip().rstrip("*&").strip()
+        segments = outer.split("::")
+        for end in range(len(segments) - 1, 0, -1):
+            module = "::".join(segments[:end])
+            if module in self.modules:
+                return module
+        return None
+
+    def walk(self, session, thread, roots=()):
+        """The rows of the values reachable from the thread's frames in the
+        workspace's code, and from `roots` (name, value pairs plugins give),
+        breadth first, so every frame's variables are seen before any one
+        value's depths use up the budget."""
+        rows = {}
+        seen = set()
+        budget = MAX_WALK
+        stop_at = time.monotonic() + WALK_SECONDS
+        waiting = collections.deque()
+        for frame in thread:
+            if session.module_of(frame) is None:
+                continue
+            function = (frame.GetFunctionName() or "").split("::")[-1]
+            variables = frame.GetVariables(True, True, False, True)
+            for index in range(variables.GetSize()):
+                variable = variables.GetValueAtIndex(index)
+                waiting.append((variable, f"{function}:{variable.GetName()}", 0))
+        for name, value in roots:
+            waiting.append((value, name, 0))
+        while waiting and budget > 0 and time.monotonic() < stop_at:
+            value, path, depth = waiting.popleft()
+            if not value.IsValid():
+                continue
+            budget -= 1
+            kind = value.GetType()
+            if layouts is not None and not layouts.safe(kind):
+                continue
+            if kind.IsPointerType() or kind.IsReferenceType():
+                target = value.Dereference()
+                if target.IsValid() and target.GetLoadAddress() not in (0, lldb.LLDB_INVALID_ADDRESS):
+                    waiting.append((target, path, depth))
+                continue
+            address = value.GetLoadAddress()
+            type_name = value.GetTypeName() or ""
+            key = f"{address:x}:{type_name}" if address != lldb.LLDB_INVALID_ADDRESS else f"{path}:{type_name}"
+            if key in seen:
+                continue
+            seen.add(key)
+            module = self.owner(type_name)
+            if module is not None:
+                text = value.GetSummary() or value.GetValue() or ""
+                rows[key] = {
+                    "key": key,
+                    "module": module,
+                    "name": path,
+                    "type": type_name,
+                    "value": text[:MAX_ROW_TEXT] + ("…" if len(text) > MAX_ROW_TEXT else ""),
+                    "address": address if address != lldb.LLDB_INVALID_ADDRESS else None,
+                }
+            if depth >= MAX_WALK_DEPTH:
+                continue
+            for index in range(value.GetNumChildren(MAX_CHILDREN)):
+                child = value.GetChildAtIndex(index)
+                name = child.GetName() or str(index)
+                waiting.append((child, f"{path}[{name.strip('[]')}]" if name.startswith("[") else f"{path}.{name}", depth + 1))
+        return rows
+
+    def stop(self, session, thread):
+        """Every module's rows at this stop, each marked against the last
+        stop: new, modified, unchanged, or deleted (as it was then)."""
+        rows = self.walk(session, thread)
+        by_module = {}
+        for key, row in rows.items():
+            before = self.last.get(key)
+            row["status"] = "new" if before is None else ("modified" if before["value"] != row["value"] else "unchanged")
+            if row["status"] == "modified":
+                row["before"] = before["value"]
+            by_module.setdefault(row["module"], []).append(row)
+        for key, row in self.last.items():
+            if key not in rows:
+                by_module.setdefault(row["module"], []).append(dict(row, status="deleted"))
+        self.last = {key: {k: v for k, v in row.items() if k not in ("status", "before")} for key, row in rows.items()}
+        return by_module
 
 
 def load_rust_formatters(debugger, folder):
@@ -645,6 +752,7 @@ class Session:
         if not self.target.IsValid():
             raise RuntimeError("lldb could not load " + command["program"])
         self.regions = Regions(command["regions"])
+        self.values = Values(region["module"] for region in command["regions"])
         self.skip = set(command.get("skip", []))
         self.breakpoints = {}  # module -> [SBBreakpoint]
         self.sources = {}  # path -> its lines, to tell the compiler's code
@@ -914,6 +1022,8 @@ class Session:
         else:
             event["values"] = variables(frame)
             self.remember_entry(thread, event["module"])
+        # Every module's values, against the last stop.
+        event["modules"] = self.values.stop(self, thread)
         # How long reading the stop took, while the program waited.
         event["took"] = round(time.monotonic() - started, 3)
         deadline[0] = float("inf")

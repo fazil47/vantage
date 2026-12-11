@@ -153,7 +153,7 @@ function statusNote(status) {
   return null;
 }
 
-export default function DebugSidebar({ module, workspace, debug }) {
+export default function DebugSidebar({ module, workspace, debug, selectedRow }) {
   const { state } = debug;
   const { stop } = state;
   const [memoryOf, setMemoryOf] = useState(null);
@@ -177,8 +177,11 @@ export default function DebugSidebar({ module, workspace, debug }) {
   const kept = Object.entries(state.owners).filter(([id, owner]) => here(owner) && resources[id] && !inStep.has(id)).map(([id]) => id);
   // Images and bytes are read afresh at each stop, a few at a time, for
   // what is shown: the step's changes first.
-  const textures = [...modified, ...created, ...kept].filter((id) => kind(id) === "texture" && !resources[id].framebufferOnly).slice(0, MAX_IMAGES);
-  const buffers = modified.filter((id) => kind(id) === "buffer").slice(0, MAX_IMAGES);
+  // The row picked in the module's table, shown in full first.
+  const picked = selectedRow && (selectedRow.kind === "gpu" ? resources[selectedRow.id] || selectedRow.status === "deleted" : here(selectedRow.module)) ? selectedRow : null;
+  const textures = [...(picked?.kind === "gpu" ? [picked.id] : []), ...modified, ...created, ...kept].filter((id) => kind(id) === "texture" && !resources[id].framebufferOnly).slice(0, MAX_IMAGES);
+  const buffers = [...new Set([...(picked?.kind === "gpu" && kind(picked.id) === "buffer" ? [picked.id] : []), ...modified])]
+    .filter((id) => kind(id) === "buffer").slice(0, MAX_IMAGES);
   const reads = [
     ...textures.map((id) => `texture ${id}`),
     ...textures.filter((id) => modified.includes(id)).map((id) => `before ${id}`),
@@ -222,6 +225,22 @@ export default function DebugSidebar({ module, workspace, debug }) {
   return (
     <>
       {heading}
+      {picked && (
+        <Section title={`Selected · ${picked.status}`}>
+          {picked.kind === "gpu" && kind(picked.id) === "texture" ? (
+            <ul className="gpu-textures"><GpuTexture id={picked.id} gpu={gpu} textures={state.textures} changed={picked.status === "modified"} /></ul>
+          ) : picked.kind === "gpu" && kind(picked.id) === "buffer" ? (
+            <ul className="gpu-textures"><BufferChange id={picked.id} gpu={gpu} bytes={state.buffers[picked.id]} /></ul>
+          ) : (
+            <div className="debug-picked">
+              <code className="debug-value-name">{picked.name}</code>
+              <span className="debug-value-type">{picked.type}</span>
+              {picked.status === "modified" && picked.before != null && <pre className="debug-picked-value debug-before">{picked.before}</pre>}
+              <pre className={picked.status === "modified" ? "debug-picked-value debug-after" : "debug-picked-value"}>{picked.value}</pre>
+            </div>
+          )}
+        </Section>
+      )}
       <Section title="Call stack">
         {frames.length ? (
           <ol className="debug-frames">
