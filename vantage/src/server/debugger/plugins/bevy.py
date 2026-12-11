@@ -1,0 +1,183 @@
+"""Vantage's bevy plugin: a bevy `World`'s components, as the program's own
+values. bevy keeps components in type-erased storage (tables and sparse
+sets of bytes), where lldb sees only bytes; this plugin finds what type each
+column holds and shows each entity's components as values of their types,
+so the values walk gives them to the modules defining them.
+
+bevy names a component's type only with its `debug` feature, so the names
+come from watching registration instead: bevy chooses a component's id,
+then calls `ComponentDescriptor::new::<T>()` (or `new_non_send::<T>`), so a
+breakpoint there reads T from the function's name and the id from its
+caller. Ids are per `World`, so names are kept per world, by its `WorldId`
+(a world is often made on the stack and moved, so not by its address).
+Written for bevy_ecs 0.19's storage layout."""
+
+import lldb
+
+# The debugger's adapter, which loads this plugin (`layouts`, `send`).
+vantage = None
+
+# The most entities whose components are shown per column.
+MAX_ENTITIES = 64
+# What marks a component type's constructor in a symbol's mangled name, and
+# starts its name.
+CONSTRUCTORS = ("19ComponentDescriptor3new", "19ComponentDescriptor12new_non_send")
+CONSTRUCTOR_NAME = "<bevy_ecs::component::info::ComponentDescriptor>::new"
+WORLD = "bevy_ecs::world::World"
+
+
+def child(value, *names):
+    """`value`'s field at the end of `names`, read past Rust's formatters."""
+    for name in names:
+        value = value.GetNonSyntheticValue().GetChildMemberWithName(name)
+    return value
+
+
+def elements(vector):
+    """A `Vec` as its elements, as Rust's formatters list them."""
+    listed = vector.GetSyntheticValue()
+    return listed if listed.IsValid() else vector
+
+
+def tuple_field(value):
+    """The one field of a tuple struct (`ComponentId(usize)`), however
+    lldb names it."""
+    for name in ("__0", "0"):
+        field = child(value, name)
+        if field.IsValid():
+            return field
+    return value
+
+
+def generic_argument(function):
+    """`T` in `<...ComponentDescriptor>::new::<T>`."""
+    start = function.find("::<", function.find("ComponentDescriptor>::"))
+    return function[start + 3:-1] if start >= 0 and function.endswith(">") else None
+
+
+class Plugin:
+    name = "bevy"
+
+    def __init__(self, session, config):
+        self.session = session
+        self.target = session.target
+        self.breakpoints = set()
+        # Component type names by world id, then component id.
+        self.names = {}
+        self.types = {}
+
+    @staticmethod
+    def applies(target, config):
+        return target.FindFirstType(WORLD).IsValid()
+
+    def launched(self):
+        # The mangled names are searched, which needs no demangling; only
+        # the few that match are demangled, to leave out closures and
+        # functions that merely mention a constructor in their own name.
+        for module in self.target.module_iter():
+            for index in range(module.GetNumSymbols()):
+                symbol = module.GetSymbolAtIndex(index)
+                mangled = symbol.GetMangledName()
+                if not mangled or not any(marker in mangled for marker in CONSTRUCTORS):
+                    continue
+                if not (symbol.GetName() or "").startswith(CONSTRUCTOR_NAME):
+                    continue
+                breakpoint = self.target.BreakpointCreateBySBAddress(symbol.GetStartAddress())
+                self.breakpoints.add(breakpoint.GetID())
+
+    def owns(self, thread):
+        if thread.GetStopReason() != lldb.eStopReasonBreakpoint:
+            return False
+        if thread.GetStopReasonDataAtIndex(0) not in self.breakpoints:
+            return False
+        type_name = generic_argument(thread.GetFrameAtIndex(0).GetFunctionName() or "")
+        # The registration calling it, with the fresh `id`; and further up,
+        # the world registering it.
+        number = world = None
+        for index in range(1, min(thread.GetNumFrames(), 24)):
+            frame = thread.GetFrameAtIndex(index)
+            if number is None:
+                ident = frame.FindVariable("id")
+                if ident.IsValid():
+                    number = tuple_field(ident).GetValueAsUnsigned()
+            this = frame.FindVariable("self")
+            if this.IsValid() and (this.GetType().GetPointeeType().GetName() or "") == WORLD:
+                world = tuple_field(child(this.Dereference(), "id")).GetValueAsUnsigned()
+                break
+        if type_name and number is not None and world is not None:
+            self.names.setdefault(world, {})[number] = type_name
+        return True
+
+    def type_of(self, name):
+        if name not in self.types:
+            kind = self.target.FindFirstType(name)
+            safe = kind.IsValid() and (vantage.layouts is None or vantage.layouts.safe(kind))
+            self.types[name] = kind if safe else None
+        return self.types[name]
+
+    def column(self, data, count, type_name, entities, path, found):
+        """The values of one column: `count` of `type_name` from `data`."""
+        kind = self.type_of(type_name)
+        if kind is None or not data:
+            return
+        size = kind.GetByteSize()
+        short = type_name.split("<", 1)[0].split("::")[-1]
+        for row in range(min(count, MAX_ENTITIES)):
+            label = entities[row] if row < len(entities) else f"#{row}"
+            address = lldb.SBAddress(data + row * size, self.target)
+            found.append((f"{path}.{label}.{short}", self.target.CreateValueFromAddress(short, address, kind)))
+
+    def entity_labels(self, vector):
+        """An entity list's labels (`e3`), read from bevy's packed indices."""
+        labels = []
+        for index in range(min(vector.GetNumChildren(), MAX_ENTITIES)):
+            entity = vector.GetChildAtIndex(index)
+            raw = child(entity, "index", "0", "0")
+            if not raw.IsValid():
+                raw = child(entity, "0", "0")
+            # A NonMaxU32 keeps its value inverted.
+            labels.append(f"e{0xFFFFFFFF - raw.GetValueAsUnsigned()}" if raw.IsValid() else f"#{index}")
+        return labels
+
+    def expand(self, value, path):
+        if (value.GetTypeName() or "") != WORLD:
+            return None
+        names = self.names.get(tuple_field(child(value, "id")).GetValueAsUnsigned(), {})
+        if not names:
+            return None
+        found = []
+        column_type = self.target.FindFirstType("bevy_ecs::storage::table::column::Column")
+        column_size = column_type.GetByteSize()
+        # Tables: columns of components, a row per entity.
+        tables = elements(child(value, "storages", "tables", "tables"))
+        for table_index in range(tables.GetNumChildren()):
+            table = tables.GetChildAtIndex(table_index)
+            entities = self.entity_labels(elements(child(table, "entities")))
+            columns = child(table, "columns")
+            dense = child(columns, "dense", "data_ptr").GetValueAsUnsigned()
+            count = child(columns, "dense", "length").GetValueAsUnsigned()
+            ids = child(columns, "indices", "data_ptr")
+            id_size = ids.GetType().GetPointeeType().GetByteSize() or 8
+            for index in range(count):
+                error = lldb.SBError()
+                number = self.session.process.ReadUnsignedFromMemory(ids.GetValueAsUnsigned() + index * id_size, 8, error)
+                if not error.Success() or number not in names:
+                    continue
+                column = self.target.CreateValueFromAddress("column", lldb.SBAddress(dense + index * column_size, self.target), column_type)
+                data = child(column, "data", "data", "pointer").GetValueAsUnsigned()
+                self.column(data, len(entities), names[number], entities, path, found)
+        # Sparse sets: a column per component, with its own entities.
+        sets = child(value, "storages", "sparse_sets", "sets")
+        dense = elements(child(sets, "dense"))
+        indices = elements(child(sets, "indices"))
+        for index in range(dense.GetNumChildren()):
+            number_value = indices.GetChildAtIndex(index)
+            number = tuple_field(number_value).GetValueAsUnsigned()
+            if number not in names:
+                continue
+            store = dense.GetChildAtIndex(index)
+            data = child(store, "dense", "data", "data", "pointer").GetValueAsUnsigned()
+            entities = elements(child(store, "entities"))
+            labels = [f"#{row}" for row in range(min(entities.GetNumChildren(), MAX_ENTITIES))]
+            self.column(data, entities.GetNumChildren(), names[number], labels, path, found)
+        return found

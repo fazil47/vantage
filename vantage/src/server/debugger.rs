@@ -23,7 +23,14 @@ use crate::analysis::{CodeRegion, RustTest};
 
 const ADAPTER: &str = include_str!("debugger/adapter.py");
 /// Records the program's Metal calls; see the file.
-const METAL_RECORDER: &str = include_str!("debugger/metal.m");
+const METAL_RECORDER: &str = include_str!("debugger/plugins/metal.m");
+/// The adapter's plugins (see `Plugin` in the adapter), each one library or
+/// API the debugger knows; written beside it, in `plugins/`.
+const PLUGINS: [(&str, &str); 3] = [
+    ("metal", include_str!("debugger/plugins/metal.py")),
+    ("wgpu", include_str!("debugger/plugins/wgpu.py")),
+    ("bevy", include_str!("debugger/plugins/bevy.py")),
+];
 
 /// What to run: one test of a crate, or a crate's program.
 #[derive(Debug, Clone)]
@@ -206,6 +213,10 @@ impl Debugger {
         let folder = tempfile::tempdir()?;
         let adapter = folder.path().join("adapter.py");
         std::fs::write(&adapter, ADAPTER)?;
+        std::fs::create_dir_all(folder.path().join("plugins"))?;
+        for (name, source) in PLUGINS {
+            std::fs::write(folder.path().join("plugins").join(format!("{name}.py")), source)?;
+        }
         let output = folder.path().join("output.txt");
         let metal = build_metal_recorder(folder.path()).await;
         let python_path = lldb_python_path().await?;
@@ -235,7 +246,9 @@ impl Debugger {
                 "regions": regions,
                 "skip": skip,
                 "output": output,
-                "metal": metal,
+                // Each plugin's settings; a plugin decides itself whether
+                // it applies to the program.
+                "plugins": { "metal": { "library": metal }, "wgpu": {}, "bevy": {} },
                 "modules": self.breakpoints(),
             }),
         )

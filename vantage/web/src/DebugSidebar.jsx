@@ -3,7 +3,7 @@
 // GPU resources it owns that changed, and its breakpoint.
 import { useEffect, useState } from "react";
 
-import { BufferChange, BufferRows, formatBytes, GpuTexture, isInternal, passList, passSummary } from "./GpuView.jsx";
+import { BufferChange, BufferRows, formatBytes, GpuTexture, passList, passSummary } from "./GpuView.jsx";
 import { changesByNode, debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
 import { shortFunction } from "./useDebugger.js";
@@ -98,13 +98,16 @@ function StepChanges({ title, ids, gpu, state, changed = false }) {
 }
 
 // The module's resources the step left alone: textures with their images,
-// buffers in a table, wgpu's own folded into one line.
+// buffers in a table; those a plugin grouped (wgpu's own, say) folded into
+// a line per group.
 function Resources({ ids, gpu, state }) {
-  const textures = ids.filter((id) => gpu.resources[id].kind === "texture");
-  const buffers = ids.filter((id) => gpu.resources[id].kind === "buffer");
-  const internal = buffers.filter((id) => isInternal(gpu.resources[id]));
-  const own = buffers.filter((id) => !isInternal(gpu.resources[id]));
-  const size = internal.reduce((sum, id) => sum + (gpu.resources[id].length ?? 0), 0);
+  const textures = ids.filter((id) => gpu.resources[id].kind === "texture" && !gpu.resources[id].group);
+  const buffers = ids.filter((id) => gpu.resources[id].kind === "buffer" && !gpu.resources[id].group);
+  const groups = new Map();
+  for (const id of ids) {
+    const group = gpu.resources[id].group;
+    if (group) groups.set(group, [...(groups.get(group) ?? []), id]);
+  }
   return (
     <>
       <h4 className="debug-subhead">Its resources</h4>
@@ -113,13 +116,13 @@ function Resources({ ids, gpu, state }) {
           {textures.map((id) => <GpuTexture key={id} id={id} gpu={gpu} textures={state.textures} />)}
         </ul>
       )}
-      {own.length > 0 && <BufferRows ids={own} gpu={gpu} />}
-      {internal.length > 0 && (
-        <details className="gpu-internal">
-          <summary>wgpu internal: {internal.length} buffer{internal.length === 1 ? "" : "s"}, {formatBytes(size)}</summary>
-          <BufferRows ids={internal} gpu={gpu} />
+      {buffers.length > 0 && <BufferRows ids={buffers} gpu={gpu} />}
+      {[...groups].map(([group, members]) => (
+        <details key={group} className="gpu-internal">
+          <summary>{group}: {members.length}, {formatBytes(members.reduce((sum, id) => sum + (gpu.resources[id].length ?? 0), 0))}</summary>
+          <BufferRows ids={members} gpu={gpu} />
         </details>
-      )}
+      ))}
     </>
   );
 }

@@ -306,6 +306,9 @@ class Values:
                     "value": text[:MAX_ROW_TEXT] + ("…" if len(text) > MAX_ROW_TEXT else ""),
                     "address": address if address != lldb.LLDB_INVALID_ADDRESS else None,
                 }
+            for plugin in session.plugins:
+                for inner_path, inner in plugin_call(plugin, "expand", value, path) or []:
+                    waiting.append((inner, inner_path, depth + 1))
             if depth >= MAX_WALK_DEPTH:
                 continue
             for index in range(value.GetNumChildren(MAX_CHILDREN)):
@@ -466,280 +469,83 @@ def differences(before, after, path):
     return found
 
 
-MAX_GPU_CALLS = 400
-# The largest buffer whose bytes are compared and shown (as in `metal.m`).
-MAX_BUFFER_BYTES = 64 * 1024
-# How many bytes of the program's shared buffers are compared at a stop.
-MAX_COMPARED_BYTES = 16 * 1024 * 1024
+class Plugin:
+    """What a plugin is: a module in `plugins/` whose `Plugin` class has
+    these, all optional but `name`, `applies` and `__init__`. A plugin knows
+    one library or API (Metal, wgpu, bevy); the core knows none of them.
+    Each plugin module's `vantage` is set to this adapter, for `send`,
+    `layouts`, and the like."""
 
+    name = ""
 
-class Gpu:
-    """What the program asks Metal to do, from the log `metal.m` keeps in its
-    memory, and its textures read back as images."""
+    def __init__(self, session, config):
+        """Made before the program is launched, with its server config."""
 
-    def __init__(self, session):
-        self.session = session
-        self.read = 0
-        self.addresses = {}
-        # Every texture and buffer seen, by id: as made, with its label.
-        self.resources = {}
-        # The bytes of each small buffer the CPU can read, as at the last
-        # stop, to see what the program wrote into them; and, for those that
-        # changed in the last step, what they held before it.
-        self.bytes = {}
-        self.before_bytes = {}
-        # What was freed in the step being read.
-        self.destroyed = []
+    @staticmethod
+    def applies(target, config):
+        """Whether the plugin has anything to do in this program."""
+        return False
 
-    def address(self, name):
-        """Where the recorder's variable `name` is, looked up in its own small
-        library only, and once."""
-        if name in self.addresses:
-            return self.addresses[name]
-        target = self.session.target
-        for module in target.module_iter():
-            if module.GetFileSpec().GetFilename() != "libvantage_metal.dylib":
-                continue
-            symbol = module.FindSymbol(name)
-            address = symbol.GetStartAddress().GetLoadAddress(target) if symbol.IsValid() else lldb.LLDB_INVALID_ADDRESS
-            if address != lldb.LLDB_INVALID_ADDRESS:
-                self.addresses[name] = address
-                return address
+    def environment(self):
+        """Variables for the program's environment; path lists (such as
+        DYLD_INSERT_LIBRARIES) are joined with others'."""
+        return {}
+
+    def launched(self):
+        """The program is launched and stopped at its entry: breakpoints
+        the plugin needs go in now."""
+
+    def owns(self, thread):
+        """Whether a stop is at one of the plugin's own breakpoints; it reads
+        what it needs there and the program runs on."""
+        return False
+
+    def expand(self, value, path):
+        """More values inside `value`, as (path, SBValue) pairs, where lldb
+        alone cannot see them (a store whose types were erased)."""
         return None
 
-    def next_step(self):
-        """Tells the recorder the program is about to run another step, so
-        textures are copied again before the step first writes them."""
-        address = self.address("vantage_metal_step")
-        if address is None:
-            return
-        error = lldb.SBError()
-        step = self.session.process.ReadUnsignedFromMemory(address, 8, error)
-        if error.Success():
-            self.session.process.WriteMemory(address, (step + 1).to_bytes(8, "little"), error)
+    def resumed(self):
+        """The program is about to run on, after a stop."""
 
-    def read_unsigned(self, name):
-        address = self.address(name)
-        if address is None:
-            return None
-        error = lldb.SBError()
-        value = self.session.process.ReadUnsignedFromMemory(address, 8, error)
-        return value if error.Success() else None
+    def stop(self, event):
+        """Adds what the plugin shows to a stop's event."""
 
-    def since_last_stop(self):
-        """The Metal calls made since the last stop, and every resource made
-        so far; None when the recorder is not in the program."""
-        length = self.read_unsigned("vantage_metal_log_length")
-        log = self.read_unsigned("vantage_metal_log")
-        if length is None or log is None:
-            return None
-        calls = []
-        if length > self.read and log:
-            error = lldb.SBError()
-            data = self.session.process.ReadMemory(log + self.read, length - self.read, error)
-            if error.Success():
-                self.read = length
-                for line in data.decode("utf-8", "replace").splitlines():
-                    try:
-                        calls.append(json.loads(line))
-                    except ValueError:
-                        continue
-        self.destroyed = []
-        for call in calls:
-            self.learn(call)
-        return {
-            "calls": calls[:MAX_GPU_CALLS],
-            "more": max(0, len(calls) - MAX_GPU_CALLS),
-            "step": self.step_changes(calls),
-            # Every texture and buffer made so far, so any can be named.
-            "resources": self.resources,
-            # Every texture made so far, to look at whatever the step wrote.
-            "textures": [resource for resource in self.resources.values() if resource.get("kind") == "texture"],
-        }
+    def command(self, command):
+        """Handles a command from the page; True if it was the plugin's."""
+        return False
 
-    def step_changes(self, calls):
-        """What a step's calls did to the GPU's resources: the ids it created,
-        those it wrote (by the GPU, or by the CPU into a buffer's bytes),
-        those a compute pass was given and so may have written, and what it
-        freed."""
-        created, modified, possibly = [], [], []
 
-        def add(into, id):
-            if id and id not in into:
-                into.append(id)
+def load_plugins(session, configs):
+    """The plugins the server named (`plugins/<name>.py`) that apply to the
+    program, made for this session."""
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "plugins")
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    loaded = []
+    for name, config in configs.items():
+        try:
+            module = __import__(name)
+        except ImportError as error:
+            send({"event": "error", "message": f"plugin {name}: {error}"})
+            continue
+        module.vantage = sys.modules[__name__]
+        if module.Plugin.applies(session.target, config):
+            loaded.append(module.Plugin(session, config))
+    return loaded
 
-        for call in calls:
-            op = call.get("op")
-            if op in ("new texture", "new buffer"):
-                add(created, call["id"])
-            elif op == "render pass":
-                # MTLStoreActionDontCare (0) throws the result away.
-                for attachment in call.get("attachments", []):
-                    if attachment.get("store") != 0:
-                        add(modified, attachment["texture"]["id"])
-            elif op in ("copy", "fill"):
-                add(modified, call.get("to"))
-            elif op == "write texture":
-                add(modified, call["id"])
-            elif op == "present" and call.get("frame"):
-                add(modified, call["frame"]["id"])
-            elif op == "bind":
-                add(possibly, call["id"])
-        for id in self.cpu_writes():
-            add(modified, id)
-        created_now = set(created)
-        modified = [id for id in modified if id not in created_now]
-        possibly = [id for id in possibly if id not in created_now and id not in modified]
-        return {"created": created, "modified": modified, "possibly": possibly, "destroyed": self.destroyed}
 
-    def cpu_writes(self):
-        """The small buffers whose bytes the CPU can read that changed since
-        the last stop, keeping what each held before."""
-        self.before_bytes = {}
-        changed = []
-        budget = MAX_COMPARED_BYTES
-        for id, resource in self.resources.items():
-            contents = resource.get("contents")
-            length = resource.get("length", 0)
-            if resource.get("kind") != "buffer" or not contents or length > MAX_BUFFER_BYTES or length > budget:
-                continue
-            budget -= length
-            error = lldb.SBError()
-            data = self.session.process.ReadMemory(int(contents, 16), length, error)
-            if not error.Success():
-                continue
-            previous = self.bytes.get(id)
-            if previous is not None and previous != data:
-                self.before_bytes[id] = previous
-                changed.append(id)
-            self.bytes[id] = data
-        return changed
-
-    def maker(self, stack):
-        """The workspace module whose code made a resource: the first of the
-        return addresses on the stack (the recorder's `stack`) in the
-        workspace's code."""
-        target = self.session.target
-        for address in stack or []:
-            # A return address points just after the call; the call's line
-            # is the byte before it.
-            resolved = target.ResolveLoadAddress(int(address, 16) - 1)
-            entry = resolved.GetLineEntry()
-            path = entry.GetFileSpec().fullpath
-            if path:
-                module = self.session.regions.module(path, entry.GetLine())
-                if module:
-                    return module
+def plugin_call(plugin, method, *args):
+    """`method` of `plugin` if it has one; a plugin failing is reported, not
+    fatal."""
+    function = getattr(plugin, method, None)
+    if function is None:
         return None
-
-    def learn(self, call):
-        op = call.get("op")
-        if op == "destroy":
-            gone = self.resources.pop(call["id"], None)
-            self.bytes.pop(call["id"], None)
-            if gone:
-                self.destroyed.append(gone)
-            return
-        if op in ("new texture", "new buffer"):
-            stack = call.pop("stack", None)
-            self.resources[call["id"]] = dict(call, kind=op.split()[1], module=self.maker(stack))
-        elif op == "label" and call["id"] in self.resources:
-            self.resources[call["id"]]["label"] = call["label"]
-        for texture in [attachment["texture"] for attachment in call.get("attachments", [])] + (
-            [call["frame"]] if call.get("frame") else []
-        ):
-            known = self.resources.setdefault(texture["id"], dict(texture, kind="texture"))
-            if texture.get("label"):
-                known["label"] = texture["label"]
-
-    def evaluate(self, expression):
-        """`expression`, a call into the recorder, as an unsigned number; 0
-        if it failed."""
-        frame = self.session.thread().GetFrameAtIndex(0)
-        options = lldb.SBExpressionOptions()
-        options.SetLanguage(lldb.eLanguageTypeC)
-        # The GPU's own threads must run for its work to finish.
-        options.SetTryAllThreads(True)
-        options.SetTimeoutInMicroSeconds(10_000_000)
-        result = frame.EvaluateExpression(expression, options)
-        return result.GetValueAsUnsigned(0) if result.GetError().Success() else 0
-
-    def snapshot_bytes(self, address):
-        """The bytes of buffer `address`, read through the recorder; None if
-        it cannot be read."""
-        length = self.evaluate(f"(unsigned long)vantage_metal_buffer_snapshot((unsigned long){address})")
-        pixels = self.read_unsigned("vantage_metal_pixels")
-        if not length or not pixels:
-            return None
-        error = lldb.SBError()
-        data = self.session.process.ReadMemory(pixels, length, error)
-        return data if error.Success() else None
-
-    def buffer(self, id):
-        """Sends buffer `id`'s bytes now, and what it held before the last
-        step changed it, when it did."""
-        resource = self.resources.get(id)
-        if resource is None:
-            send({"event": "buffer", "id": id, "error": "no such buffer"})
-            return
-        if resource.get("length", 0) > MAX_BUFFER_BYTES:
-            send({"event": "buffer", "id": id, "error": f"too large to show ({resource['length']} bytes)"})
-            return
-        after = self.bytes.get(id) if resource.get("contents") else self.snapshot_bytes(int(id, 16))
-        before = self.before_bytes.get(id)
-        if before is None:
-            copy = self.evaluate(f"(unsigned long)vantage_metal_before((unsigned long){int(id, 16)})")
-            before = self.snapshot_bytes(copy) if copy else None
-        send({
-            "event": "buffer",
-            "id": id,
-            "after": after.hex() if after is not None else None,
-            "before": before.hex() if before is not None else None,
-        })
-
-    def texture(self, id, before=False):
-        """Reads texture `id` back, the GPU's work on it done, and sends its
-        pixels; with `before`, what it held before the last step first
-        wrote it."""
-        thread = self.session.thread()
-        frame = thread.GetFrameAtIndex(0)
-        options = lldb.SBExpressionOptions()
-        options.SetLanguage(lldb.eLanguageTypeC)
-        # The GPU's own threads must run for its work to finish.
-        options.SetTryAllThreads(True)
-        options.SetTimeoutInMicroSeconds(10_000_000)
-        address = int(id, 16)
-        if before:
-            found = frame.EvaluateExpression(f"(unsigned long)vantage_metal_before((unsigned long){address})", options)
-            address = found.GetValueAsUnsigned(0) if found.GetError().Success() else 0
-            if not address:
-                send({"event": "texture", "id": id, "before": True, "error": "the step did not write it"})
-                return
-        result = frame.EvaluateExpression(f"(unsigned long)vantage_metal_snapshot((unsigned long){address})", options)
-        per_row = result.GetValueAsUnsigned(0) if result.GetError().Success() else 0
-        info = self.resources.get(id, {})
-        if not per_row:
-            reason = "it is only ever drawn to (a window's drawable)" if info.get("framebufferOnly") else (
-                result.GetError().GetCString() or "Metal could not copy it")
-            send({"event": "texture", "id": id, "before": before, "error": f"cannot read this texture: {reason}"})
-            return
-        length = self.read_unsigned("vantage_metal_pixels_length") or 0
-        pixels = self.read_unsigned("vantage_metal_pixels")
-        error = lldb.SBError()
-        data = self.session.process.ReadMemory(pixels, length, error) if pixels and length else b""
-        if not error.Success():
-            send({"event": "texture", "id": id, "before": before, "error": error.GetCString() or "could not read its pixels"})
-            return
-        send({
-            "event": "texture",
-            "id": id,
-            "before": before,
-            "width": info.get("width"),
-            "height": info.get("height"),
-            "format": info.get("format"),
-            "perRow": per_row,
-            "pixels": base64.b64encode(data).decode("ascii"),
-        })
+    try:
+        return function(*args)
+    except Exception as error:  # A plugin's fault stays the plugin's.
+        send({"event": "error", "message": f"plugin {plugin.name}: {error}"})
+        return None
 
 
 class Session:
@@ -775,12 +581,12 @@ class Session:
         # same shell (a quint-connect test finds `quint` on its PATH); lldb
         # otherwise starts it with none. Not this adapter's own Python path.
         environment = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
-        # Vantage's Metal recorder (`metal.m`), when the server built it.
-        if command.get("metal"):
-            inserted = environment.get("DYLD_INSERT_LIBRARIES")
-            environment["DYLD_INSERT_LIBRARIES"] = command["metal"] + (":" + inserted if inserted else "")
+        self.plugins = load_plugins(self, command.get("plugins", {}))
+        for plugin in self.plugins:
+            for name, value in (plugin_call(plugin, "environment") or {}).items():
+                joined = name.endswith("_LIBRARIES") or name.endswith("PATH")
+                environment[name] = value + (":" + environment[name] if joined and environment.get(name) else "")
         info.SetEnvironmentEntries([f"{name}={value}" for name, value in environment.items()], False)
-        self.gpu = Gpu(self)
         output = command["output"]
         info.AddOpenFileAction(0, "/dev/null", True, False)
         info.AddOpenFileAction(1, output, False, True)
@@ -793,6 +599,18 @@ class Session:
         # pass them on to the program.
         result = lldb.SBCommandReturnObject()
         self.debugger.GetCommandInterpreter().HandleCommand("process handle SIGSTOP -p false -s true -n false", result)
+        for plugin in self.plugins:
+            plugin_call(plugin, "launched")
+
+    def plugin_stop(self, thread):
+        """Whether a stop is a plugin's own, which it has read; the program
+        is to run on."""
+        return any(plugin_call(plugin, "owns", thread) for plugin in self.plugins)
+
+    def resumed(self):
+        """Tells the plugins the program is about to run on."""
+        for plugin in self.plugins:
+            plugin_call(plugin, "resumed")
 
     def place_breakpoints(self):
         # Only the workspace's crates' functions, by name: the crate's own
@@ -985,8 +803,10 @@ class Session:
                     self.report(thread, "pause", frame_index=index)
                     return
         self.pinned = threads[0] if threads else None
-        send({"event": "stopped", "crossing": "pause", "module": None, "from": None, "stack": [], "values": [],
-              "gpu": self.gpu.since_last_stop()})
+        event = {"event": "stopped", "crossing": "pause", "module": None, "from": None, "stack": [], "values": []}
+        for plugin in self.plugins:
+            plugin_call(plugin, "stop", event)
+        send(event)
 
     def resume(self):
         """Lets the program run on, until it next stops."""
@@ -1010,9 +830,10 @@ class Session:
             "stack": stack,
             # Going up, the function of the module left that returned.
             "returning": returning,
-            # What the program asked Metal to do since the last stop.
-            "gpu": self.gpu.since_last_stop(),
         }
+        # What the plugins show: the GPU's work since the last stop, say.
+        for plugin in self.plugins:
+            plugin_call(plugin, "stop", event)
         if crossing == "up":
             event["changed"], event["values"] = self.changes(left, frame)
             event["returned"] = returned
@@ -1047,6 +868,8 @@ class Session:
                 if self.handle_interrupt(stop_on if following else None):
                     return
                 continue
+            if self.plugin_stop(thread):
+                continue
             module = self.module_of(thread.GetFrameAtIndex(0))
             if module is not None and module != self.caller_module(thread) and module in stop_on:
                 self.report(thread, "down")
@@ -1079,6 +902,9 @@ class Session:
             if self.interrupted(thread):
                 if self.handle_interrupt():
                     return
+                self.resume()
+                continue
+            if self.plugin_stop(thread):
                 self.resume()
                 continue
             module = self.module_of(thread.GetFrameAtIndex(0))
@@ -1172,21 +998,19 @@ def main():
             elif session is None:
                 send({"event": "error", "message": "no program is running"})
             elif kind == "continue":
-                session.gpu.next_step()
+                session.resumed()
                 session.run_to_crossing(session.wanted)
             elif kind == "step":
-                session.gpu.next_step()
+                session.resumed()
                 session.step()
             elif kind == "memory":
                 session.memory(command["address"], command["size"])
-            elif kind == "buffer":
-                session.gpu.buffer(command["id"])
-            elif kind == "texture":
-                session.gpu.texture(command["id"], command.get("before", False))
             elif kind == "stop":
                 session.stop()
                 send({"event": "exited", "code": None})
                 return
+            elif not any(plugin_call(plugin, "command", command) for plugin in session.plugins):
+                send({"event": "error", "message": f"unknown command {kind}"})
         except Exception as error:  # Reported, and the session goes on.
             send({"event": "error", "message": str(error)})
     end()

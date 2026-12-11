@@ -16,18 +16,13 @@ const FORMATS = {
 
 const formatName = (format) => FORMATS[format]?.name ?? `format ${format}`;
 
-const INTERNAL = "(wgpu internal) ";
-
-// A resource as people know it: its label, or what it is. wgpu's own
-// resources are named without the prefix wgpu labels them with.
+// A resource as people know it: its label, as the program set it, or what
+// it is.
 export function resourceName(resources, id) {
   const resource = resources?.[id];
-  if (resource?.label) return resource.label.startsWith(INTERNAL) ? resource.label.slice(INTERNAL.length) : resource.label;
+  if (resource?.label) return resource.label;
   return `${resource?.kind ?? "resource"} ${id}`;
 }
-
-// Whether wgpu made `resource` for itself rather than for the program.
-export const isInternal = (resource) => Boolean(resource?.label?.startsWith(INTERNAL));
 
 // A size in bytes, as people read it: 208 B, 512 KiB, 7.3 MiB.
 export function formatBytes(bytes) {
@@ -257,7 +252,6 @@ function ResourceHead({ id, gpu }) {
   return (
     <div className="gpu-resource-head">
       <span className="gpu-name" title={name}>{name}</span>
-      {isInternal(resource) && <span className="gpu-tag">wgpu</span>}
       <span className="debug-value-type">{resourceSize(resource)}</span>
     </div>
   );
@@ -273,7 +267,6 @@ export function BufferRows({ ids, gpu, resources }) {
         return (
           <li key={id}>
             <span className="gpu-name" title={name}>{name}</span>
-            {isInternal(all?.[id]) && <span className="gpu-tag">wgpu</span>}
             <span className="debug-value-type">{resourceSize(all?.[id])}</span>
           </li>
         );

@@ -27,10 +27,10 @@ const gpu = {
 describe("the GPU view", () => {
   it("lists a step's passes and sums them up", () => {
     expect(passList(gpu)).toEqual([
-      "copy pass: Staging → uniforms",
+      "copy pass: (wgpu internal) Staging → uniforms",
       "render pass into color target, resource 0xb (3 draws)",
       "present the frame",
-      "copy pass: Staging → color target",
+      "copy pass: (wgpu internal) Staging → color target",
     ]);
     expect(passSummary(gpu)).toBe("2 copy passes, 1 render pass (3 draws), 1 present");
   });
@@ -56,7 +56,7 @@ describe("the GPU view", () => {
 
   it("names resources by their labels, or by what they are", () => {
     expect(resourceName(gpu.resources, "0xa")).toBe("color target");
-    expect(resourceName(gpu.resources, "0xc")).toBe("Staging");
+    expect(resourceName(gpu.resources, "0xc")).toBe("(wgpu internal) Staging");
     expect(resourceName(gpu.resources, "0xb")).toBe("resource 0xb");
   });
 });

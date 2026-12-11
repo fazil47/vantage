@@ -40,7 +40,7 @@ export function tablesByNode(workspace, stop, owners) {
     const owner = (id, resource) => owners[id] ?? resource?.module ?? stop.from;
     for (const [id, resource] of Object.entries(gpu.resources ?? {})) {
       const status = step.created.includes(id) ? "new" : step.modified.includes(id) ? "modified" : "unchanged";
-      add(owner(id, resource), { key: id, kind: "gpu", id, status, name: resourceName(gpu.resources, id), type: resource.kind, value: resourceSize(resource) });
+      add(owner(id, resource), { key: id, kind: "gpu", id, status, group: resource.group, name: resourceName(gpu.resources, id), type: resource.kind, value: resourceSize(resource) });
     }
     for (const resource of step.destroyed) {
       add(owner(resource.id, resource), {
@@ -52,7 +52,23 @@ export function tablesByNode(workspace, stop, owners) {
   return byNode;
 }
 
-function Band({ status, label, rows, selected, onSelect }) {
+// A band's rows, with those a plugin grouped (wgpu's own resources, say)
+// folded into a row per group.
+function folded(rows) {
+  const groups = new Map();
+  const shown = [];
+  for (const row of rows) {
+    if (!row.group) shown.push(row);
+    else groups.set(row.group, [...(groups.get(row.group) ?? []), row]);
+  }
+  for (const [group, members] of groups) {
+    shown.push({ key: `group:${group}`, kind: "group", name: group, type: "", value: `${members.length}`, status: members[0].status });
+  }
+  return shown;
+}
+
+function Band({ status, label, rows: all, selected, onSelect }) {
+  const rows = folded(all);
   if (!rows.length) return null;
   return (
     <section className={`debug-band ${status}`}>
@@ -63,7 +79,7 @@ function Band({ status, label, rows, selected, onSelect }) {
             key={row.key}
             type="button"
             className={selected === row.key ? "debug-row selected" : "debug-row"}
-            onClick={() => onSelect(row)}
+            onClick={() => row.kind !== "group" && onSelect(row)}
             title={`${row.name}: ${row.type}`}
           >
             <span className="debug-cell">{row.name}</span>
