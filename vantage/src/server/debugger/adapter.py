@@ -234,6 +234,29 @@ WALK_SECONDS = 1.0
 MAX_ROW_TEXT = 200
 
 
+def function_label(name):
+    """A function's own name, without its path or generic arguments:
+    `<engine::Engine>::render::<app::build_ui>` reads `render`."""
+    name = name or ""
+    # Trailing generic arguments, `::<...>`, however nested.
+    while name.endswith(">"):
+        depth = 0
+        for index in range(len(name) - 1, -1, -1):
+            depth += {">": 1, "<": -1}.get(name[index], 0)
+            if depth == 0:
+                break
+        if name[max(0, index - 2):index] != "::":
+            break
+        name = name[:index - 2]
+    # The last segment outside any `<...>`.
+    depth = 0
+    for index in range(len(name) - 1, 0, -1):
+        depth += {">": 1, "<": -1}.get(name[index], 0)
+        if depth == 0 and name[index - 1:index + 1] == "::":
+            return name[index + 1:]
+    return name
+
+
 class Values:
     """Each module's values, as reachable at a stop: from the variables of
     the stopped thread's frames in the workspace's code, through fields and
@@ -265,20 +288,24 @@ class Values:
         seen = set()
         budget = MAX_WALK
         stop_at = time.monotonic() + WALK_SECONDS
+        # Each waiting value with its path, depth, and whether it is part of
+        # a frame's own variables: those are known by where they are in the
+        # code (`render:ui_frame`), as a function's locals may be at another
+        # address each call; what pointers lead to, by its address.
         waiting = collections.deque()
         # The plugins' roots first: few, and kept all run.
         for name, value in roots:
-            waiting.append((value, name, 0))
+            waiting.append((value, name, 0, False))
         for frame in thread:
             if session.module_of(frame) is None:
                 continue
-            function = (frame.GetFunctionName() or "").split("::")[-1]
+            function = function_label(frame.GetFunctionName())
             variables = frame.GetVariables(True, True, False, True)
             for index in range(variables.GetSize()):
                 variable = variables.GetValueAtIndex(index)
-                waiting.append((variable, f"{function}:{variable.GetName()}", 0))
+                waiting.append((variable, f"{function}:{variable.GetName()}", 0, True))
         while waiting and budget > 0 and time.monotonic() < stop_at:
-            value, path, depth = waiting.popleft()
+            value, path, depth, local = waiting.popleft()
             if not value.IsValid():
                 continue
             budget -= 1
@@ -288,14 +315,16 @@ class Values:
             if kind.IsPointerType() or kind.IsReferenceType():
                 target = value.Dereference()
                 if target.IsValid() and target.GetLoadAddress() not in (0, lldb.LLDB_INVALID_ADDRESS):
-                    waiting.append((target, path, depth))
+                    waiting.append((target, path, depth, False))
                 continue
             address = value.GetLoadAddress()
             type_name = value.GetTypeName() or ""
-            key = f"{address:x}:{type_name}" if address != lldb.LLDB_INVALID_ADDRESS else f"{path}:{type_name}"
-            if key in seen:
+            # Each value once, however many ways it is reached.
+            place = f"{address:x}:{type_name}" if address != lldb.LLDB_INVALID_ADDRESS else f"{path}:{type_name}"
+            if place in seen:
                 continue
-            seen.add(key)
+            seen.add(place)
+            key = f"{path}:{type_name}" if local or address == lldb.LLDB_INVALID_ADDRESS else place
             module = self.owner(type_name)
             if module is not None:
                 text = value.GetSummary() or value.GetValue() or ""
@@ -309,13 +338,13 @@ class Values:
                 }
             for plugin in session.plugins:
                 for inner_path, inner in plugin_call(plugin, "expand", value, path) or []:
-                    waiting.append((inner, inner_path, depth + 1))
+                    waiting.append((inner, inner_path, depth + 1, False))
             if depth >= MAX_WALK_DEPTH:
                 continue
             for index in range(value.GetNumChildren(MAX_CHILDREN)):
                 child = value.GetChildAtIndex(index)
                 name = child.GetName() or str(index)
-                waiting.append((child, f"{path}[{name.strip('[]')}]" if name.startswith("[") else f"{path}.{name}", depth + 1))
+                waiting.append((child, f"{path}[{name.strip('[]')}]" if name.startswith("[") else f"{path}.{name}", depth + 1, local))
         # Whether everything reachable was looked at, within the budget.
         complete = not waiting
         return rows, complete
@@ -329,7 +358,8 @@ class Values:
             # What the walk did not reach in time is not known to be gone:
             # it stays as it was, marked stale.
             for key, row in self.last.items():
-                if key not in rows:
+                # Once: a value unseen two stops running is taken as gone.
+                if key not in rows and not row.get("stale"):
                     rows[key] = dict(row, stale=True)
         by_module = {}
         for key, row in rows.items():
