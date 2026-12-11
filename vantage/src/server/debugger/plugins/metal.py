@@ -25,6 +25,33 @@ MAX_BUFFER_BYTES = 64 * 1024
 MAX_COMPARED_BYTES = 16 * 1024 * 1024
 
 
+# Metal's pixel formats (MTLPixelFormat) by the plain names the page reads,
+# which plugins for other APIs share.
+FORMATS = {
+    70: "rgba8",
+    71: "rgba8-srgb",
+    80: "bgra8",
+    81: "bgra8-srgb",
+    115: "rgba16f",
+    55: "r32f",
+    252: "depth32f",
+}
+
+
+def plain(resource):
+    """`resource` as the page reads it, whatever API made it: a texture's
+    format by name, and why it cannot be read, if it cannot."""
+    if resource.get("kind") != "texture":
+        return
+    if isinstance(resource.get("format"), int):
+        number = resource["format"]
+        resource["format"] = FORMATS.get(number, f"Metal format {number}")
+    if resource.get("framebufferOnly"):
+        resource["unreadable"] = "only drawn to; Metal keeps it unreadable"
+    else:
+        resource.pop("unreadable", None)
+
+
 class Gpu:
     """What the program asks Metal to do, from the log `metal.m` keeps in its
     memory, and its textures read back as images."""
@@ -105,6 +132,8 @@ class Gpu:
         self.destroyed = []
         for call in calls:
             self.learn(call)
+        for resource in self.resources.values():
+            plain(resource)
         # Every call of the step, for other plugins (wgpu's) to read.
         self.calls = calls
         return {

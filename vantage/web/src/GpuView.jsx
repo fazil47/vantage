@@ -1,20 +1,22 @@
-// What the program's GPU resources are, and what a step did to them (see
-// `server/debugger/metal.m`): textures as images, buffers as bytes, each
-// change before and after, and the passes that made it.
+// What the program's GPU resources are, and what a step did to them, as a
+// GPU plugin reports them (see `server/debugger/plugins/`): textures as
+// images, buffers as bytes, each change before and after, and the passes
+// that made it.
 import { useEffect, useMemo, useRef, useState } from "react";
 
-// Metal's pixel formats this view can draw, by number (MTLPixelFormat).
+// The pixel formats this view can draw, by the plain names plugins give
+// (see `FORMATS` in the Metal plugin), and how their bytes are laid out.
 const FORMATS = {
-  70: { name: "rgba8", order: "rgba" },
-  71: { name: "rgba8 sRGB", order: "rgba" },
-  80: { name: "bgra8", order: "bgra" },
-  81: { name: "bgra8 sRGB", order: "bgra" },
-  115: { name: "rgba16 float", order: "half" },
-  55: { name: "r32 float", order: "float" },
-  252: { name: "depth32 float", order: "float" },
+  "rgba8": { order: "rgba" },
+  "rgba8-srgb": { order: "rgba" },
+  "bgra8": { order: "bgra" },
+  "bgra8-srgb": { order: "bgra" },
+  "rgba16f": { order: "half" },
+  "r32f": { order: "float" },
+  "depth32f": { order: "float" },
 };
 
-const formatName = (format) => FORMATS[format]?.name ?? `format ${format}`;
+const formatName = (format) => format ?? "unknown format";
 
 // A resource as people know it: its label, as the program set it, or what
 // it is.
@@ -235,7 +237,7 @@ export function GpuTexture({ id, gpu, textures, changed }) {
   const resource = gpu?.resources?.[id] ?? {};
   const after = textures[id];
   let body;
-  if (resource.framebufferOnly) body = <p className="empty-copy">Only drawn to; it cannot be read.</p>;
+  if (resource.unreadable) body = <p className="empty-copy">Cannot be read: {resource.unreadable}.</p>;
   else if (changed) body = <TextureChange before={textures[`${id} before`]} after={after} />;
   else body = after ? <TextureImage texture={after} /> : <p className="empty-copy">Reading…</p>;
   return (
