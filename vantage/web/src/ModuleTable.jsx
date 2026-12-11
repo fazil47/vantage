@@ -90,7 +90,7 @@ function Band({ status, label, rows: all, selected, onSelect, thumbnails }) {
             onClick={() => row.kind !== "group" && onSelect(row)}
             title={`${row.name}: ${row.type}`}
           >
-            <span className="debug-cell">{row.name}</span>
+            <span className="debug-cell">{row.kind === "value" ? <><b>{shortType(row.type)}</b> {row.name}</> : row.name}</span>
             <span className="debug-cell">
               {thumbnails[`${row.image} thumbnail`] && !thumbnails[`${row.image} thumbnail`].error && <TextureImage texture={thumbnails[`${row.image} thumbnail`]} />}
               {row.status === "modified" && row.before != null ? `${row.before} → ${row.value}` : row.value}
@@ -100,6 +100,14 @@ function Band({ status, label, rows: all, selected, onSelect, thumbnails }) {
       </div>
     </section>
   );
+}
+
+// A type's own name, without its path or generic arguments:
+// `renderer_wgpu::render_graph::color_pass::ColorPipeline` reads
+// `ColorPipeline`.
+export function shortType(type) {
+  const outer = (type ?? "").split("<")[0].replace(/[*&\s]+$/, "");
+  return outer.split("::").pop();
 }
 
 // The table: each band that has rows, a row each, picked rows open in the

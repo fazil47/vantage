@@ -168,6 +168,9 @@ class Gpu:
             if id and id not in into:
                 into.append(id)
 
+        # Writes recorded in this step into command buffers not committed.
+        recorded = []
+
         def written(commands, id):
             """A GPU write, in command buffer `commands`."""
             if commands is None or commands in self.committed:
@@ -175,6 +178,7 @@ class Gpu:
             else:
                 self.waiting.setdefault(commands, [])
                 add(self.waiting[commands], id)
+                add(recorded, id)
 
         for call in calls:
             op = call.get("op")
@@ -202,7 +206,10 @@ class Gpu:
                 add(possibly, call["id"])
         for id in self.cpu_writes():
             add(modified, id)
-        pending = [id for ids in self.waiting.values() for id in ids if id not in modified]
+        # Pending only in the step that recorded the write: until the step
+        # that commits it, nothing more happens to it.
+        waiting = {id for ids in self.waiting.values() for id in ids}
+        pending = [id for id in recorded if id in waiting and id not in modified]
         created_now = set(created)
         modified = [id for id in modified if id not in created_now]
         possibly = [id for id in possibly if id not in created_now and id not in modified]

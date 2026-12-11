@@ -212,8 +212,16 @@ function graphStyle() {
       style: { display: "none" },
     },
     {
+      selector: "node.debug-new",
+      style: { "border-color": color("--git-added"), "border-width": 2, "background-color": color("--git-added-bg") },
+    },
+    {
       selector: "node.debug-changed",
       style: { "border-color": color("--git-modified"), "border-width": 2, "background-color": color("--git-modified-bg") },
+    },
+    {
+      selector: "node.debug-deleted",
+      style: { "border-color": color("--git-removed"), "border-width": 2, "background-color": color("--git-removed-bg") },
     },
     {
       selector: "node.breakpoint",
@@ -502,7 +510,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     const step = graph.collection();
     // Not in a batch: Cytoscape leaves elements added in one unstyled (grey).
     (() => {
-      graph.elements().removeClass("breakpoint debug-plain debug-hidden debug-changed debug-off debug-call debug-step");
+      graph.elements().removeClass("breakpoint debug-plain debug-hidden debug-new debug-changed debug-deleted debug-off debug-call debug-step");
       graph.remove("[?debugOnly]");
       for (const module of breakpoints) node(module).addClass("breakpoint");
       if (!debugging) return;
@@ -539,12 +547,19 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       const here = node(stop.module);
       step.merge(stop.crossing === "up" ? call(here, from) : call(from, here));
       step.removeClass("debug-call").addClass("debug-step");
-      // The modules that own what changed.
+      // The modules that own what changed, coloured as git colours a file:
+      // all new, green; all deleted, red; anything modified, or a mix,
+      // orange.
       const changed = graph.collection();
       for (const [id, rows] of tablesByNode(workspace, stop, owners)) {
-        if (rows.some((row) => row.status !== "unchanged" && !row.stale)) changed.merge(graph.getElementById(id));
+        const kinds = new Set(rows.filter((row) => row.status !== "unchanged" && !row.stale).map((row) => row.status));
+        if (!kinds.size) continue;
+        const node = graph.getElementById(id);
+        changed.merge(node);
+        if (kinds.size === 1 && kinds.has("new")) node.addClass("debug-new");
+        else if (kinds.size === 1 && kinds.has("deleted")) node.addClass("debug-deleted");
+        else node.addClass("debug-changed");
       }
-      changed.addClass("debug-changed");
       const off = graph.nodes("[item]").not(path.union(from).union(changed));
       off.addClass("debug-off");
       off.connectedEdges().not(".debug-call, .debug-step").addClass("debug-off");
