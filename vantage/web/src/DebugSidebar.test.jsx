@@ -36,7 +36,7 @@ describe("a module's sidebar while debugging", () => {
     const down = { crossing: "down", module: "app::render", from: "app", stack: [{ module: "app::render", function: "app::render::draw", file: "render.rs", line: 3 }, { module: "app", function: "app::main" }], values: [value], gpu };
     expect(render("app::render", down)).toContain("Given to it");
     const html = render("app", down);
-    expect(html).toContain("This step");
+    expect(html).toContain("Values and resources");
     expect(html).toContain("Passes");
     const up = { ...down, crossing: "up", module: "app", from: "app::render", stack: [{ module: "app", function: "app::main" }], returned: value, changed: [] };
     expect(render("app::render", up)).toContain("Returned");

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { changesByNode, debugNode, typeOwner, withGpuOwners } from "./debugView.js";
+import { debugNode, typeOwner, withGpuOwners } from "./debugView.js";
 
 const workspace = {
   modules: [
@@ -33,7 +33,6 @@ describe("the debugger's view of the graph", () => {
       gpu: { resources: { "0xa": { module: "app::render" } }, step: { created: ["0xa"], modified: [], possibly: [], destroyed: [] } },
     };
     expect(withGpuOwners({}, stop)).toEqual({ "0xa": "app::render" });
-    expect(changesByNode(workspace, stop, {}).get("app::render").created).toEqual(["0xa"]);
   });
 
   it("gives a GPU resource to the module that made it, or else first wrote it", () => {
@@ -45,20 +44,4 @@ describe("the debugger's view of the graph", () => {
     expect(owners).toEqual({ "0xa": "app::render", "0xb": "app", "0xc": "app::render" });
   });
 
-  it("puts each change on the node of the module owning it", () => {
-    const stop = {
-      from: "app::render::passes",
-      changed: [
-        { name: "profile", after: { type: "app::shapes::Profile" } },
-        { name: "count", after: { type: "u32" } },
-      ],
-      gpu: { step: { created: ["0xn"], modified: ["0xa"], possibly: [], destroyed: [{ id: "0xd", kind: "buffer" }] } },
-    };
-    const byNode = changesByNode(workspace, stop, { "0xa": "app", "0xd": "app::shapes" });
-    expect(byNode.get("app::shapes").values.map((change) => change.name)).toEqual(["profile"]);
-    expect(byNode.get("app::render").values.map((change) => change.name)).toEqual(["count"]);
-    expect(byNode.get("app").modified).toEqual(["0xa"]);
-    expect(byNode.get("app::render").created).toEqual(["0xn"]);
-    expect(byNode.get("app::shapes").destroyed.map((resource) => resource.id)).toEqual(["0xd"]);
-  });
 });

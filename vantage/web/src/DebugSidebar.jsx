@@ -1,15 +1,14 @@
 // A module's sidebar while the debugger runs: only what debugging needs.
-// Where control is in it, what it was given or left behind, the values and
-// GPU resources it owns that changed, and its breakpoint.
-import { useEffect, useState } from "react";
+// Where control is in it, its table of values and GPU resources (new,
+// modified, unchanged, deleted since the last stop), what control was given
+// or left behind, and its breakpoint.
+import { useEffect, useMemo, useState } from "react";
 
-import { BufferChange, BufferRows, formatBytes, GpuTexture, passList, passSummary } from "./GpuView.jsx";
-import { changesByNode, debugNode } from "./debugView.js";
+import { BufferChange, GpuTexture, passList, passSummary } from "./GpuView.jsx";
+import ModuleTable, { MAX_THUMBNAILS, tablesByNode, THUMBNAIL } from "./ModuleTable.jsx";
+import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
 import { shortFunction } from "./useDebugger.js";
-
-// How many of a module's textures are read back at each stop.
-const MAX_IMAGES = 8;
 
 function Section({ title, children }) {
   return (
@@ -79,75 +78,6 @@ function Memory({ memory, value }) {
   );
 }
 
-// Textures and buffers of one kind of change: textures with their images
-// (before and after, when `changed`), buffers with their bytes when changed.
-function StepChanges({ title, ids, gpu, state, changed = false }) {
-  if (!ids.length) return null;
-  const textures = ids.filter((id) => gpu.resources[id]?.kind === "texture");
-  const buffers = ids.filter((id) => gpu.resources[id]?.kind !== "texture");
-  return (
-    <>
-      <h5 className="gpu-change-kind">{title}</h5>
-      <ul className="gpu-textures">
-        {textures.map((id) => <GpuTexture key={id} id={id} gpu={gpu} textures={state.textures} changed={changed} />)}
-        {changed && buffers.map((id) => <BufferChange key={id} id={id} gpu={gpu} bytes={state.buffers[id]} />)}
-      </ul>
-      {!changed && buffers.length > 0 && <BufferRows ids={buffers} gpu={gpu} />}
-    </>
-  );
-}
-
-// The module's resources the step left alone: textures with their images,
-// buffers in a table; those a plugin grouped (wgpu's own, say) folded into
-// a line per group.
-function Resources({ ids, gpu, state }) {
-  const textures = ids.filter((id) => gpu.resources[id].kind === "texture" && !gpu.resources[id].group);
-  const buffers = ids.filter((id) => gpu.resources[id].kind === "buffer" && !gpu.resources[id].group);
-  const groups = new Map();
-  for (const id of ids) {
-    const group = gpu.resources[id].group;
-    if (group) groups.set(group, [...(groups.get(group) ?? []), id]);
-  }
-  return (
-    <>
-      <h4 className="debug-subhead">Its resources</h4>
-      {textures.length > 0 && (
-        <ul className="gpu-textures">
-          {textures.map((id) => <GpuTexture key={id} id={id} gpu={gpu} textures={state.textures} />)}
-        </ul>
-      )}
-      {buffers.length > 0 && <BufferRows ids={buffers} gpu={gpu} />}
-      {[...groups].map(([group, members]) => (
-        <details key={group} className="gpu-internal">
-          <summary>{group}: {members.length}, {formatBytes(members.reduce((sum, id) => sum + (gpu.resources[id].length ?? 0), 0))}</summary>
-          <BufferRows ids={members} gpu={gpu} />
-        </details>
-      ))}
-    </>
-  );
-}
-
-// A changed value: each field that changed, before and after, and the whole
-// value as it is now.
-function Change({ change, onMemory }) {
-  return (
-    <div className="debug-change">
-      <div className="debug-change-head"><code className="debug-value-name">{change.name}</code><span className="debug-value-type">{change.after?.type}</span></div>
-      <ul className="debug-fields">
-        {(change.fields ?? []).map((field, index) => (
-          <li key={index}>
-            <code>{field.path}</code>
-            <span className="debug-before">{field.before ?? "new"}</span>
-            <span aria-hidden="true">→</span>
-            <span className="debug-after">{field.after ?? "?"}</span>
-          </li>
-        ))}
-      </ul>
-      {change.after && <Values values={[{ ...change.after, name: "now" }]} onMemory={onMemory} />}
-    </div>
-  );
-}
-
 function statusNote(status) {
   if (status === "building") return "Building. This fills in when the program first stops.";
   if (status === "running") return "Running. This fills in at the next stop.";
@@ -156,10 +86,12 @@ function statusNote(status) {
   return null;
 }
 
-export default function DebugSidebar({ module, workspace, debug, selectedRow }) {
+export default function DebugSidebar({ module, workspace, debug }) {
   const { state } = debug;
   const { stop } = state;
   const [memoryOf, setMemoryOf] = useState(null);
+  // The row of the table shown in full below it.
+  const [picked, setPicked] = useState(null);
   const breaks = state.breakpoints.has(module.id);
   const node = shownModule(workspace, module.id);
   const here = (id) => Boolean(id) && debugNode(workspace, id) === node;
@@ -167,34 +99,36 @@ export default function DebugSidebar({ module, workspace, debug, selectedRow }) 
     setMemoryOf(value);
     debug.readMemory(value.address, Math.min(value.size, 512));
   };
-  // What this step did to the module's GPU resources, and what it has.
-  const gpu = state.status === "stopped" ? stop?.gpu : null;
-  const owned = stop ? changesByNode(workspace, stop, state.owners).get(node) : null;
+  const stopped = state.status === "stopped" && stop;
+  const gpu = stopped ? stop.gpu : null;
   const resources = gpu?.resources ?? {};
   const kind = (id) => resources[id]?.kind;
-  const created = owned?.created ?? [];
-  const modified = owned?.modified ?? [];
-  const possibly = owned?.possibly ?? [];
-  const destroyed = owned?.destroyed ?? [];
-  const inStep = new Set([...created, ...modified, ...possibly]);
-  const kept = Object.entries(state.owners).filter(([id, owner]) => here(owner) && resources[id] && !inStep.has(id)).map(([id]) => id);
-  // Images and bytes are read afresh at each stop, a few at a time, for
-  // what is shown: the step's changes first.
-  // The row picked in the module's table, shown in full first.
-  const picked = selectedRow && (selectedRow.kind === "gpu" ? resources[selectedRow.id] || selectedRow.status === "deleted" : here(selectedRow.module)) ? selectedRow : null;
-  const textures = [...(picked?.kind === "gpu" ? [picked.id] : []), ...modified, ...created, ...kept].filter((id) => kind(id) === "texture" && !resources[id].framebufferOnly).slice(0, MAX_IMAGES);
-  const buffers = [...new Set([...(picked?.kind === "gpu" && kind(picked.id) === "buffer" ? [picked.id] : []), ...modified])]
-    .filter((id) => kind(id) === "buffer").slice(0, MAX_IMAGES);
-  const reads = [
-    ...textures.map((id) => `texture ${id}`),
-    ...textures.filter((id) => modified.includes(id)).map((id) => `before ${id}`),
-    ...buffers.map((id) => `buffer ${id}`),
-  ].join(",");
+  const rows = useMemo(() => (stopped ? tablesByNode(workspace, stop, state.owners).get(node) ?? [] : []), [stopped, workspace, stop, state.owners, node]);
+  // A row picked at an earlier stop shows as it is at this one.
+  const current = picked && rows.find((row) => row.key === picked.key);
+
+  // Read afresh at each stop: the table's textures as thumbnails (changed
+  // ones first), and the picked row's texture or buffer in full, before and
+  // after.
+  const reads = useMemo(() => {
+    const order = { modified: 0, new: 1, unchanged: 2 };
+    const thumbnails = rows
+      .filter((row) => row.kind === "gpu" && row.type === "texture" && row.status !== "deleted" && !row.group && !resources[row.id]?.framebufferOnly)
+      .sort((a, b) => order[a.status] - order[b.status]).slice(0, MAX_THUMBNAILS).map((row) => `thumbnail ${row.id}`);
+    const full = [];
+    if (current?.kind === "gpu" && kind(current.id) === "texture") {
+      full.push(`texture ${current.id}`);
+      if (current.status === "modified") full.push(`before ${current.id}`);
+    }
+    if (current?.kind === "gpu" && kind(current.id) === "buffer" && current.status === "modified") full.push(`buffer ${current.id}`);
+    return [...thumbnails, ...full].join(",");
+  }, [rows, current, resources]);
   useEffect(() => {
     if (!reads) return;
     for (const read of reads.split(",")) {
       const [what, id] = read.split(" ");
       if (what === "buffer") debug.readBuffer(id);
+      else if (what === "thumbnail") debug.readTexture(id, false, THUMBNAIL);
       else debug.readTexture(id, what === "before");
     }
   }, [reads, stop, debug.readBuffer, debug.readTexture]);
@@ -213,37 +147,18 @@ export default function DebugSidebar({ module, workspace, debug, selectedRow }) 
       )}
     </header>
   );
-  if (state.status !== "stopped" || !stop) {
+  if (!stopped) {
     return <>{heading}<p className="empty-copy">{statusNote(state.status)}</p></>;
   }
 
   const frames = (stop.stack ?? []).map((frame, index) => ({ ...frame, index })).filter((frame) => here(frame.module));
   const isCurrent = here(stop.module);
   const left = stop.crossing === "up" && here(stop.from);
-  // Going up, the module left made every change: they all show there, and
-  // where the values' types are defined.
-  const changes = left ? stop.changed ?? [] : owned?.values ?? [];
   const callsHere = here(stop.from) && passList(stop.gpu).length > 0;
 
   return (
     <>
       {heading}
-      {picked && (
-        <Section title={`Selected · ${picked.status}`}>
-          {picked.kind === "gpu" && kind(picked.id) === "texture" ? (
-            <ul className="gpu-textures"><GpuTexture id={picked.id} gpu={gpu} textures={state.textures} changed={picked.status === "modified"} /></ul>
-          ) : picked.kind === "gpu" && kind(picked.id) === "buffer" ? (
-            <ul className="gpu-textures"><BufferChange id={picked.id} gpu={gpu} bytes={state.buffers[picked.id]} /></ul>
-          ) : (
-            <div className="debug-picked">
-              <code className="debug-value-name">{picked.name}</code>
-              <span className="debug-value-type">{picked.type}</span>
-              {picked.status === "modified" && picked.before != null && <pre className="debug-picked-value debug-before">{picked.before}</pre>}
-              <pre className={picked.status === "modified" ? "debug-picked-value debug-after" : "debug-picked-value"}>{picked.value}</pre>
-            </div>
-          )}
-        </Section>
-      )}
       <Section title="Call stack">
         {frames.length ? (
           <ol className="debug-frames">
@@ -257,9 +172,30 @@ export default function DebugSidebar({ module, workspace, debug, selectedRow }) 
           </ol>
         ) : <p className="empty-copy">{here(stop.from) ? "Control just left it." : "Not on the call stack."}</p>}
       </Section>
+      <Section title="Values and resources">
+        <ModuleTable rows={rows} selected={current} onSelect={(row) => setPicked(current?.key === row.key ? null : row)} thumbnails={state.textures} />
+        {current && (
+          <div className="debug-picked">
+            <div className="debug-change-head">
+              <code className="debug-value-name">{current.name}</code>
+              <span className="debug-value-type">{current.type} · {current.status}</span>
+            </div>
+            {current.kind === "gpu" && kind(current.id) === "texture" ? (
+              <ul className="gpu-textures"><GpuTexture id={current.id} gpu={gpu} textures={state.textures} changed={current.status === "modified"} /></ul>
+            ) : current.kind === "gpu" && kind(current.id) === "buffer" && current.status === "modified" ? (
+              <ul className="gpu-textures"><BufferChange id={current.id} gpu={gpu} bytes={state.buffers[current.id]} /></ul>
+            ) : (
+              <>
+                {current.status === "modified" && current.before != null && <pre className="debug-picked-value debug-before">{current.before}</pre>}
+                <pre className={current.status === "modified" ? "debug-picked-value debug-after" : "debug-picked-value"}>{current.value}</pre>
+              </>
+            )}
+          </div>
+        )}
+      </Section>
       {isCurrent && (
-        <Section title={stop.crossing === "up" ? "Variables here" : "Given to it"}>
-          <Values values={stop.values} onMemory={onMemory} empty={stop.crossing === "up" ? "No variables." : "No arguments."} />
+        <Section title={stop.crossing === "up" ? "Variables here" : stop.crossing === "pause" ? "Variables here" : "Given to it"}>
+          <Values values={stop.values} onMemory={onMemory} empty={stop.crossing === "down" ? "No arguments." : "No variables."} />
         </Section>
       )}
       {left && (
@@ -267,41 +203,12 @@ export default function DebugSidebar({ module, workspace, debug, selectedRow }) 
           <Values values={stop.returned ? [stop.returned] : []} onMemory={onMemory} empty="Nothing, or nothing lldb can read." />
         </Section>
       )}
-      {(changes.length > 0 || left) && (
-        <Section title={left ? "What it changed" : "Its values that changed"}>
-          {changes.length
-            ? changes.map((change, index) => <Change key={index} change={change} onMemory={onMemory} />)
-            : <p className="empty-copy">Nothing the debugger can see: what its arguments point to.</p>}
-        </Section>
-      )}
-      {gpu && (inStep.size > 0 || destroyed.length > 0 || kept.length > 0 || callsHere) && (
-        <Section title="GPU">
-          {(inStep.size > 0 || destroyed.length > 0) && (
-            <>
-              <h4 className="debug-subhead">This step</h4>
-              <StepChanges title="Modified" ids={modified} gpu={gpu} state={state} changed />
-              <StepChanges title="Created" ids={created} gpu={gpu} state={state} />
-              {possibly.length > 0 && (
-                <>
-                  <h5 className="gpu-change-kind">Possibly written, by a compute pass</h5>
-                  <BufferRows ids={possibly} gpu={gpu} />
-                </>
-              )}
-              {destroyed.length > 0 && (
-                <>
-                  <h5 className="gpu-change-kind">Destroyed</h5>
-                  <BufferRows ids={destroyed.map((resource) => resource.id)} resources={Object.fromEntries(destroyed.map((resource) => [resource.id, resource]))} />
-                </>
-              )}
-            </>
-          )}
-          {callsHere && (
-            <details className="gpu-passes">
-              <summary className="debug-subhead">Passes: {passSummary(gpu) || "none"}</summary>
-              <ol>{passList(gpu).map((line, index) => <li key={index}>{line}</li>)}</ol>
-            </details>
-          )}
-          {kept.length > 0 && <Resources ids={kept} gpu={gpu} state={state} />}
+      {callsHere && (
+        <Section title="GPU work this step">
+          <details className="gpu-passes">
+            <summary className="debug-subhead">Passes: {passSummary(gpu) || "none"}</summary>
+            <ol>{passList(gpu).map((line, index) => <li key={index}>{line}</li>)}</ol>
+          </details>
         </Section>
       )}
       {memoryOf && state.memory && (

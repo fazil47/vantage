@@ -49,29 +49,3 @@ export function withGpuOwners(owners, stop) {
   for (const id of [...step.modified, ...step.possibly]) next[id] ??= maker(stop, id);
   return next;
 }
-
-// What a stop changed, by the graph node of the module each change is
-// shown on: a value's, the module that defines its type (or else the module
-// that changed it); a GPU resource's, the module that made it.
-export function changesByNode(workspace, stop, owners) {
-  const byNode = new Map();
-  if (!stop) return byNode;
-  const moduleIds = new Set(workspace.modules.map((module) => module.id));
-  const entry = (module) => {
-    const node = debugNode(workspace, module);
-    if (!node) return null;
-    if (!byNode.has(node)) byNode.set(node, { values: [], created: [], modified: [], possibly: [], destroyed: [] });
-    return byNode.get(node);
-  };
-  for (const change of stop.changed ?? []) {
-    entry(typeOwner(change.after?.type, moduleIds) ?? stop.from)?.values.push(change);
-  }
-  const step = stop.gpu?.step;
-  if (step) {
-    for (const id of step.created) entry(maker(stop, id))?.created.push(id);
-    for (const id of step.modified) entry(owners[id] ?? maker(stop, id))?.modified.push(id);
-    for (const id of step.possibly) entry(owners[id] ?? maker(stop, id))?.possibly.push(id);
-    for (const resource of step.destroyed) entry(owners[resource.id] ?? resource.module ?? stop.from)?.destroyed.push(resource);
-  }
-  return byNode;
-}
