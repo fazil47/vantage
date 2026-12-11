@@ -119,7 +119,7 @@ export default function DebugSidebar({ module, workspace, debug }) {
     if (current?.kind === "gpu" && kind(current.id) === "texture") {
       full.push(`texture ${current.id}`);
       if (current.status === "modified") full.push(`before ${current.id}`);
-      if (resources[current.id]?.presented) full.push(`texture ${resources[current.id].presented}`);
+      for (const view of resources[current.id]?.views ?? []) if (view.texture) full.push(`texture ${view.texture}`);
     }
     if (current?.kind === "gpu" && kind(current.id) === "buffer" && current.status === "modified") full.push(`buffer ${current.id}`);
     return [...thumbnails, ...full].join(",");
@@ -184,16 +184,15 @@ export default function DebugSidebar({ module, workspace, debug }) {
             {current.kind === "gpu" && kind(current.id) === "texture" ? (
               <>
                 <ul className="gpu-textures"><GpuTexture id={current.id} gpu={gpu} textures={state.textures} changed={current.status === "modified"} /></ul>
-                {resources[current.id]?.presented && (
-                  // A window's texture is reused for later frames; the frame
-                  // as it was shown is kept as a copy.
-                  <>
-                    <h4 className="debug-subhead">As presented to the window</h4>
-                    {state.textures[resources[current.id].presented]
-                      ? <TextureImage texture={state.textures[resources[current.id].presented]} />
+                {/* Other views of it a plugin gives, each a titled texture. */}
+                {(resources[current.id]?.views ?? []).filter((view) => view.texture).map((view) => (
+                  <div key={view.texture}>
+                    <h4 className="debug-subhead">{view.title}</h4>
+                    {state.textures[view.texture]
+                      ? <TextureImage texture={state.textures[view.texture]} />
                       : <p className="empty-copy">Reading…</p>}
-                  </>
-                )}
+                  </div>
+                ))}
               </>
             ) : current.kind === "gpu" && kind(current.id) === "buffer" && current.status === "modified" ? (
               <ul className="gpu-textures"><BufferChange id={current.id} gpu={gpu} bytes={state.buffers[current.id]} /></ul>

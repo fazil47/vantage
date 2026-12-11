@@ -38,8 +38,9 @@ export function tablesByNode(workspace, stop, owners) {
     // Its maker, as the plugin found it; else whoever first wrote it.
     const owner = (id, resource) => resource?.module ?? owners[id] ?? stop.from;
     for (const [id, resource] of Object.entries(gpu.resources ?? {})) {
-      // Vantage's own copy of a presented frame shows with its drawable.
-      if (resource.copyOf) continue;
+      // One a plugin keeps for itself, such as a copy it shows as a view of
+      // another resource.
+      if (resource.hidden) continue;
       const status = step.created.includes(id) ? "new" : step.modified.includes(id) ? "modified" : "unchanged";
       add(owner(id, resource), { key: id, kind: "gpu", id, status, group: resource.group, name: resourceName(gpu.resources, id), type: resource.kind, value: resourceSize(resource) });
     }

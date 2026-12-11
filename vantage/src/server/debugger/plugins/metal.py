@@ -220,13 +220,14 @@ class Gpu:
             known = self.resources.setdefault(texture["id"], dict(texture, kind="texture"))
             if texture.get("label"):
                 known["label"] = texture["label"]
-        # Vantage's copy of a frame as presented: a view of the drawable's,
-        # not one of the program's resources.
+        # Vantage's copy of a frame as presented is no resource of the
+        # program's: hidden, and shown as a view of the drawable it copies
+        # (the page shows any resource's `views`, knowing nothing of them).
         if op == "present" and call.get("frame") and call.get("drawable"):
-            self.resources[call["frame"]["id"]]["copyOf"] = call["drawable"]
+            self.resources[call["frame"]["id"]]["hidden"] = True
             drawable = self.resources.get(call["drawable"])
             if drawable is not None:
-                drawable["presented"] = call["frame"]["id"]
+                drawable["views"] = [{"title": "As presented to the window", "texture": call["frame"]["id"]}]
 
     def evaluate(self, expression):
         """`expression`, a call into the recorder, as an unsigned number; 0
