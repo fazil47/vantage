@@ -563,13 +563,13 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       const here = node(stop.module);
       step.merge(stop.crossing === "up" ? call(here, from) : call(from, here));
       step.removeClass("debug-call").addClass("debug-step");
-      // The modules that own what changed, coloured as git colours a file:
-      // all new, green; all deleted, red; anything modified, or a mix,
-      // orange.
+      // The modules that own what changed, coloured as git colours a file,
+      // by everything in it: all of it new (the module just appeared),
+      // green; all of it deleted (gone), red; any other change, orange.
       const changed = graph.collection();
       for (const [id, rows] of tablesByNode(workspace, stop, owners)) {
-        const kinds = new Set(rows.filter((row) => row.status !== "unchanged" && !row.stale).map((row) => row.status));
-        if (!kinds.size) continue;
+        const kinds = new Set(rows.filter((row) => !row.stale).map((row) => row.status));
+        if (![...kinds].some((kind) => kind !== "unchanged")) continue;
         const node = graph.getElementById(id);
         changed.merge(node);
         if (kinds.size === 1 && kinds.has("new")) node.addClass("debug-new");
