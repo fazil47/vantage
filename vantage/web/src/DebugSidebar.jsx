@@ -4,7 +4,7 @@
 // or left behind, and its breakpoint.
 import { useEffect, useMemo, useState } from "react";
 
-import { BufferChange, GpuTexture } from "./GpuView.jsx";
+import { BufferChange, GpuTexture, resourceSize } from "./GpuView.jsx";
 import ModuleTable, { MAX_THUMBNAILS, tablesByNode, THUMBNAIL } from "./ModuleTable.jsx";
 import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
@@ -179,7 +179,7 @@ export default function DebugSidebar({ module, workspace, debug }) {
           <div className="debug-picked">
             <div className="debug-change-head">
               <code className="debug-value-name">{current.name}</code>
-              <span className="debug-value-type">{current.type} · {current.status}</span>
+              <span className="debug-value-type">{[current.type, current.kind === "gpu" && resourceSize(resources[current.id]), current.status].filter(Boolean).join(" · ")}</span>
             </div>
             {current.pending ? (
               <p className="empty-copy">Drawn into by commands the program hasn't submitted to the GPU yet, so there is nothing to show; it shows as modified, before and after, at the stop where they are submitted.</p>

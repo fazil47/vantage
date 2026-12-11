@@ -175,21 +175,9 @@ export function GpuTexture({ id, gpu, textures, changed }) {
   else body = after ? <TextureImage texture={after} /> : <p className="empty-copy">Reading…</p>;
   return (
     <li className="gpu-texture">
-      <ResourceHead id={id} gpu={gpu} />
       {body}
       {resource.standIn?.note && <span className="debug-value-type">{resource.standIn.note}</span>}
     </li>
-  );
-}
-
-function ResourceHead({ id, gpu }) {
-  const resource = gpu?.resources?.[id];
-  const name = resourceName(gpu?.resources, id);
-  return (
-    <div className="gpu-resource-head">
-      <span className="gpu-name" title={name}>{name}</span>
-      <span className="debug-value-type">{resourceSize(resource)}</span>
-    </div>
   );
 }
 
@@ -241,7 +229,6 @@ export function BufferChange({ id, gpu, bytes }) {
   }
   return (
     <li className="gpu-texture">
-      <ResourceHead id={id} gpu={gpu} />
       {body}
     </li>
   );
