@@ -81,6 +81,7 @@ export function useDebugger() {
     debugProgram: useCallback((program) => post("/api/debug/start", { program }), [post]),
     step: useCallback(() => post("/api/debug/command", { cmd: "step" }), [post]),
     resume: useCallback(() => post("/api/debug/command", { cmd: "continue" }), [post]),
+    pause: useCallback(() => post("/api/debug/command", { cmd: "pause" }), [post]),
     stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),
     readMemory: useCallback((address, size) => post("/api/debug/command", { cmd: "memory", address, size }), [post]),
     readBuffer: useCallback((id) => post("/api/debug/command", { cmd: "buffer", id }), [post]),

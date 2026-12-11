@@ -38,6 +38,8 @@ pub(super) enum Target {
 pub(super) enum Request {
     Continue,
     Step,
+    /// Stop the running program wherever it is.
+    Pause,
     Stop,
     Memory {
         address: u64,
@@ -234,6 +236,7 @@ impl Debugger {
                 "skip": skip,
                 "output": output,
                 "metal": metal,
+                "modules": self.breakpoints(),
             }),
         )
         .await?;
@@ -317,6 +320,7 @@ impl Debugger {
                 self.publish(json!({ "event": "running" }));
                 json!({ "cmd": "step" })
             }
+            Request::Pause => json!({ "cmd": "pause" }),
             Request::Memory { address, size } => {
                 json!({ "cmd": "memory", "address": address, "size": size })
             }

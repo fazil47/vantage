@@ -16,7 +16,7 @@ function changeSummary(stop) {
 function Headline({ state, onSelectModule }) {
   const { status, stop, target, exit, message } = state;
   if (status === "building") return <>Building {target}…</>;
-  if (status === "running") return <>Running {target ?? ""}… A program's window may open behind others; its icon is in the Dock.</>;
+  if (status === "running") return <>Running {target ?? ""}… Pause stops it wherever it is. A program's window may open behind others; its icon is in the Dock.</>;
   if (status === "failed") return <>Could not debug {target ?? ""}: {message?.split("\n")[0]}</>;
   if (status === "exited") return <>{target ?? "The program"} exited{exit?.code != null ? ` with code ${exit.code}` : ""}</>;
   if (status !== "stopped" || !stop) return null;
@@ -29,6 +29,7 @@ function Headline({ state, onSelectModule }) {
   const caller = stop.stack?.[1];
   const at = place(here?.function, here?.module ?? stop.module);
   const extra = `${changeSummary(stop)}${gpuSummary(stop.gpu)}`;
+  if (stop.crossing === "pause") return here ? <>Paused in {at}{extra}</> : <>Paused, outside the workspace's code{extra}</>;
   if (stop.crossing === "up") return <>Back in {at} from {place(stop.returning, stop.from)}{extra}</>;
   if (!stop.from) return <>Entered {at}</>;
   return <>Entered {at} from {place(caller?.module === stop.from ? caller.function : null, stop.from)}{extra}</>;
@@ -71,7 +72,9 @@ export default function DebugBar({ debug, onSelectModule }) {
       <span className="debug-controls">
         <button type="button" className={showOutput ? "toggle active" : "toggle"} aria-pressed={showOutput} onClick={() => setShowOutput(!showOutput)}>Output</button>
         <button type="button" disabled={!stopped} onClick={debug.step} title="Run until control leaves this module, up or down">Step over module</button>
-        <button type="button" disabled={!stopped} onClick={debug.resume} title="Run to the next module with a breakpoint">Continue</button>
+        {state.status === "running"
+          ? <button type="button" onClick={debug.pause} title="Stop the program wherever it is">Pause</button>
+          : <button type="button" disabled={!stopped} onClick={debug.resume} title="Run to the next module with a breakpoint">Continue</button>}
         <button type="button" onClick={debug.stop}>{live ? "Stop" : "Close"}</button>
       </span>
     </footer>

@@ -15,6 +15,7 @@ Commands:
   {"cmd": "start", "program", "args", "cwd", "regions", "skip", "output"}
   {"cmd": "breakpoints", "modules": [...]}  modules to stop on entering
   {"cmd": "continue"}  to the next entry into a module with a breakpoint
+  {"cmd": "pause"}     stops the program wherever it is
   {"cmd": "step"}      to the next crossing out of the current module:
                        up to its caller, or down into another module
   {"cmd": "memory", "address", "size"}
@@ -30,10 +31,12 @@ import base64
 import faulthandler
 import json
 import os
+import queue
 import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import lldb
@@ -650,7 +653,15 @@ class Session:
         # what it changed when control leaves it.
         self.entered = []
         self.place_breakpoints()
+        self.wanted = set(command.get("modules", []))
+        # Interrupting the running program: why it was (`pause`, or
+        # `rearm` to take new breakpoints), and the thread a pause shows.
+        self.interrupt = None
+        self.pinned = None
+        self.running = False
         info = lldb.SBLaunchInfo(command.get("args", []))
+        # Stopped at its entry, so its process id is known before it runs.
+        info.SetLaunchFlags(info.GetLaunchFlags() | lldb.eLaunchFlagStopAtEntry)
         info.SetWorkingDirectory(command["cwd"])
         # The program gets the server's environment, as it would run from the
         # same shell (a quint-connect test finds `quint` on its PATH); lldb
@@ -670,6 +681,10 @@ class Session:
         self.process = self.target.Launch(info, error)
         if not error.Success():
             raise RuntimeError(error.GetCString() or "could not launch")
+        # The interrupts are Vantage's SIGSTOPs: stop for them, and never
+        # pass them on to the program.
+        result = lldb.SBCommandReturnObject()
+        self.debugger.GetCommandInterpreter().HandleCommand("process handle SIGSTOP -p false -s true -n false", result)
 
     def place_breakpoints(self):
         # Only the workspace's crates' functions, by name: the crate's own
@@ -742,6 +757,8 @@ class Session:
         return self.regions.module(path, entry.GetLine())
 
     def thread(self):
+        if self.pinned is not None and self.pinned.IsValid():
+            return self.pinned
         for thread in self.process:
             if thread.GetStopReason() not in (lldb.eStopReasonNone, lldb.eStopReasonInvalid):
                 return thread
@@ -822,12 +839,60 @@ class Session:
                 changed.append({"name": name, "before": before, "after": after, "fields": fields})
         return changed, variables(frame, locals=True)
 
-    def report(self, thread, crossing, returned=None, left=None, returning=None):
+    def interrupted(self, thread):
+        """Whether this stop is to be taken as Vantage's own interrupt: one
+        is pending (its SIGSTOP, or any stop that came first), or the stop
+        is a SIGSTOP left over from one already handled, to pass over."""
+        if self.interrupt is not None:
+            return True
+        return (
+            thread.GetStopReason() == lldb.eStopReasonSignal
+            and thread.GetStopReasonDataAtIndex(0) == signal.SIGSTOP
+        )
+
+    def handle_interrupt(self, stop_on=None):
+        """After any stop: a pause is reported where it is, and True returned;
+        an interrupt to take new breakpoints arms them (for `stop_on`, the
+        modules a continue stops on, when that is the wanted ones)."""
+        reason, self.interrupt = self.interrupt, None
+        if reason == "rearm" and stop_on is not None:
+            stop_on.clear()
+            stop_on.update(self.wanted)
+            self.enable(stop_on)
+        if reason != "pause":
+            return False
+        self.report_pause()
+        return True
+
+    def report_pause(self):
+        """The stop a pause made: where control is, at the workspace's code
+        nearest the top of the stack of the thread running it (the main
+        thread first)."""
+        threads = sorted(self.process, key=lambda thread: thread.GetIndexID())
+        for thread in threads:
+            for index, frame in enumerate(thread):
+                if self.module_of(frame) is not None:
+                    self.pinned = thread
+                    self.process.SetSelectedThread(thread)
+                    self.report(thread, "pause", frame_index=index)
+                    return
+        self.pinned = threads[0] if threads else None
+        send({"event": "stopped", "crossing": "pause", "module": None, "from": None, "stack": [], "values": [],
+              "gpu": self.gpu.since_last_stop()})
+
+    def resume(self):
+        """Lets the program run on, until it next stops."""
+        self.pinned = None
+        self.running = True
+        self.process.Continue()
+        self.running = False
+
+    def report(self, thread, crossing, returned=None, left=None, returning=None, frame_index=0):
         """A stop where control crossed into a module (`down`), or back into
-        one from `left` (`up`)."""
+        one from `left` (`up`), or where a pause found it (`pause`)."""
         started = time.monotonic()
         deadline[0] = started + READ_SECONDS
-        frame = thread.GetFrameAtIndex(0)
+        frame = thread.GetFrameAtIndex(frame_index)
         stack = self.stack(thread)
         event = {
             "event": "stopped",
@@ -843,6 +908,9 @@ class Session:
         if crossing == "up":
             event["changed"], event["values"] = self.changes(left, frame)
             event["returned"] = returned
+        elif crossing == "pause":
+            event["from"] = None
+            event["values"] = variables(frame, locals=True)
         else:
             event["values"] = variables(frame)
             self.remember_entry(thread, event["module"])
@@ -853,15 +921,22 @@ class Session:
 
     def run_to_crossing(self, stop_on, resume=True):
         """Continues until control enters a module in `stop_on` from another
-        one; without `resume`, the stop the process is at counts too."""
+        one, or a pause; without `resume`, the stop the process is at counts
+        too. `stop_on` follows the wanted modules when it is them."""
+        following = stop_on is self.wanted
+        stop_on = set(stop_on)
         self.enable(stop_on)
         while True:
             if resume:
-                self.process.Continue()
+                self.resume()
             resume = True
             if self.exited():
                 return
             thread = self.thread()
+            if self.interrupted(thread):
+                if self.handle_interrupt(stop_on if following else None):
+                    return
+                continue
             module = self.module_of(thread.GetFrameAtIndex(0))
             if module is not None and module != self.caller_module(thread) and module in stop_on:
                 self.report(thread, "down")
@@ -883,17 +958,25 @@ class Session:
         self.enable(set(self.breakpoints) - {current})
         returning = frames[outermost].GetFunctionName()
         error = lldb.SBError()
+        self.pinned = None
+        self.running = True
         thread.StepOutOfFrame(frames[outermost], error)
+        self.running = False
         while True:
             if self.exited():
                 return
             thread = self.thread()
+            if self.interrupted(thread):
+                if self.handle_interrupt():
+                    return
+                self.resume()
+                continue
             module = self.module_of(thread.GetFrameAtIndex(0))
             if thread.GetStopReason() == lldb.eStopReasonBreakpoint:
                 if module is not None and module != self.caller_module(thread):
                     self.report(thread, "down")
                     return
-                self.process.Continue()
+                self.resume()
                 continue
             if module is None:
                 # Returned into code outside the workspace, such as `main` or
@@ -944,20 +1027,40 @@ def main():
     stacks = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stacks.txt"), "w")
     faulthandler.register(signal.SIGUSR1, file=stacks, all_threads=False)
     faulthandler.enable(file=stacks, all_threads=True)
-    for line in sys.stdin:
+    # Commands are read on a thread of their own, so a pause, or new
+    # breakpoints, reach a program that is running: they interrupt it with a
+    # SIGSTOP, which the run waiting for it then handles.
+    commands = queue.Queue()
+
+    def read():
+        for line in sys.stdin:
+            try:
+                command = json.loads(line)
+            except ValueError:
+                continue
+            kind = command.get("cmd")
+            current = session
+            if current is not None and kind in ("pause", "breakpoints"):
+                if kind == "breakpoints":
+                    current.wanted = set(command.get("modules", []))
+                if current.running:
+                    current.interrupt = "pause" if kind == "pause" or current.interrupt == "pause" else "rearm"
+                    os.kill(current.process.GetProcessID(), signal.SIGSTOP)
+                continue
+            commands.put(command)
+        commands.put(None)
+
+    threading.Thread(target=read, daemon=True).start()
+    for command in iter(commands.get, None):
         try:
-            command = json.loads(line)
             kind = command.get("cmd")
             if kind == "start":
                 session = Session(command)
                 send({"event": "started", "pid": session.process.GetProcessID()})
-                # To the first entry into the workspace's code. Launching
-                # already stops at the first breakpoint it reaches.
-                session.run_to_crossing(set(session.breakpoints), resume=False)
+                # On to the first breakpoint, or a pause.
+                session.run_to_crossing(session.wanted)
             elif session is None:
                 send({"event": "error", "message": "no program is running"})
-            elif kind == "breakpoints":
-                session.wanted = set(command.get("modules", []))
             elif kind == "continue":
                 session.gpu.next_step()
                 session.run_to_crossing(session.wanted)
