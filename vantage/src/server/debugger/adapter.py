@@ -16,7 +16,9 @@ Commands:
   {"cmd": "breakpoints", "modules": [...]}  modules to stop on entering
   {"cmd": "continue"}  to the next entry into a module with a breakpoint
   {"cmd": "pause"}     stops the program wherever it is
-  {"cmd": "step"}      to the next crossing out of the current module:
+  {"cmd": "over"}      runs the current module, and all it calls, to where
+                       it returns to its caller (or a breakpoint)
+  {"cmd": "into"}      to the next crossing out of the current module:
                        up to its caller, or down into another module
   {"cmd": "memory", "address", "size"}
   {"cmd": "buffer", "id"}  a buffer's bytes, before the last step and now
@@ -920,8 +922,10 @@ class Session:
                 self.report(thread, "down")
                 return
 
-    def step(self):
-        """Runs until control leaves the current module, up or down."""
+    def step(self, over=False):
+        """Runs until control leaves the current module: up, or (unless
+        `over`, which runs what it calls) down into another module.
+        Breakpoints stop either."""
         thread = self.thread()
         current = self.module_of(thread.GetFrameAtIndex(0))
         frames = list(thread)
@@ -933,7 +937,7 @@ class Session:
                 outermost = index
             elif module is not None:
                 break
-        self.enable(set(self.breakpoints) - {current})
+        self.enable(set(self.wanted if over else self.breakpoints) - {current})
         returning = frames[outermost].GetFunctionName()
         error = lldb.SBError()
         self.pinned = None
@@ -962,8 +966,9 @@ class Session:
             if module is None:
                 # Returned into code outside the workspace, such as `main` or
                 # an event loop, which may call into this module again: on to
-                # where control enters another one.
-                self.run_to_crossing(set(self.breakpoints) - {current})
+                # where control enters another one (stepping over, this
+                # module again, at its own level, or a breakpoint).
+                self.run_to_crossing(self.wanted | {current} if over else set(self.breakpoints) - {current})
                 return
             self.report(thread, "up", self.returned(thread), left=current, returning=returning)
             return
@@ -1049,9 +1054,9 @@ def main():
             elif kind == "continue":
                 session.resumed()
                 session.run_to_crossing(session.wanted)
-            elif kind == "step":
+            elif kind in ("over", "into"):
                 session.resumed()
-                session.step()
+                session.step(over=kind == "over")
             elif kind == "memory":
                 session.memory(command["address"], command["size"])
             elif kind == "stop":

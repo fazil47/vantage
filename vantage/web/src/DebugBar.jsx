@@ -70,7 +70,8 @@ export default function DebugBar({ debug, onSelectModule }) {
       {state.message && state.status !== "failed" && <span className="form-error">{state.message}</span>}
       <span className="debug-controls">
         <button type="button" className={showOutput ? "toggle active" : "toggle"} aria-pressed={showOutput} onClick={() => setShowOutput(!showOutput)}>Output</button>
-        <button type="button" disabled={!stopped} onClick={debug.step} title="Run until control leaves this module, up or down">Step over module</button>
+        <button type="button" disabled={!stopped} onClick={debug.stepOver} title="Run this module, and all it calls, until it returns to its caller">Step over</button>
+        <button type="button" disabled={!stopped} onClick={debug.stepInto} title="Run until control enters another module, or returns from this one">Step into</button>
         {state.status === "running"
           ? <button type="button" onClick={debug.pause} title="Stop the program wherever it is">Pause</button>
           : <button type="button" disabled={!stopped} onClick={debug.resume} title="Run to the next module with a breakpoint">Continue</button>}

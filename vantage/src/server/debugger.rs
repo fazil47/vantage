@@ -44,7 +44,12 @@ pub(super) enum Target {
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub(super) enum Request {
     Continue,
-    Step,
+    /// Run the current module to its end, and everything it calls.
+    #[serde(rename = "over")]
+    StepOver,
+    /// Run into the next module control enters, or out of this one.
+    #[serde(rename = "into")]
+    StepInto,
     /// Stop the running program wherever it is.
     Pause,
     Stop,
@@ -332,9 +337,13 @@ impl Debugger {
                 self.publish(json!({ "event": "running" }));
                 json!({ "cmd": "continue" })
             }
-            Request::Step => {
+            Request::StepOver => {
                 self.publish(json!({ "event": "running" }));
-                json!({ "cmd": "step" })
+                json!({ "cmd": "over" })
+            }
+            Request::StepInto => {
+                self.publish(json!({ "event": "running" }));
+                json!({ "cmd": "into" })
             }
             Request::Pause => json!({ "cmd": "pause" }),
             Request::Memory { address, size } => {
