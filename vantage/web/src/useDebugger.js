@@ -79,8 +79,6 @@ export function useDebugger() {
     state,
     debugTest: useCallback((module, test) => post("/api/debug/start", { module, test }), [post]),
     debugProgram: useCallback((program) => post("/api/debug/start", { program }), [post]),
-    stepOver: useCallback(() => post("/api/debug/command", { cmd: "over" }), [post]),
-    stepInto: useCallback(() => post("/api/debug/command", { cmd: "into" }), [post]),
     resume: useCallback(() => post("/api/debug/command", { cmd: "continue" }), [post]),
     pause: useCallback(() => post("/api/debug/command", { cmd: "pause" }), [post]),
     stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),

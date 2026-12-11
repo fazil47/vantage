@@ -1,7 +1,7 @@
 // A module's sidebar while the debugger runs: only what debugging needs.
 // Where control is in it, its table of values and GPU resources (new,
-// modified, unchanged, deleted since the last stop), what control was given
-// or left behind, and its breakpoint.
+// modified, unchanged, deleted since the last stop), what control was given,
+// and its breakpoint.
 import { useEffect, useMemo, useState } from "react";
 
 import { BufferChange, GpuTexture, resourceSize } from "./GpuView.jsx";
@@ -155,7 +155,6 @@ export default function DebugSidebar({ module, workspace, debug }) {
 
   const frames = (stop.stack ?? []).map((frame, index) => ({ ...frame, index })).filter((frame) => here(frame.module));
   const isCurrent = here(stop.module);
-  const left = stop.crossing === "up" && here(stop.from);
 
   return (
     <>
@@ -171,7 +170,7 @@ export default function DebugSidebar({ module, workspace, debug }) {
               </li>
             ))}
           </ol>
-        ) : <p className="empty-copy">{here(stop.from) ? "Control just left it." : "Not on the call stack."}</p>}
+        ) : <p className="empty-copy">Not on the call stack.</p>}
       </Section>
       <Section title="Values and resources">
         <ModuleTable rows={rows} selected={current} onSelect={(row) => setPicked(current?.key === row.key ? null : row)} thumbnails={state.textures} />
@@ -199,13 +198,8 @@ export default function DebugSidebar({ module, workspace, debug }) {
         )}
       </Section>
       {isCurrent && (
-        <Section title={stop.crossing === "up" ? "Variables here" : stop.crossing === "pause" ? "Variables here" : "Given to it"}>
+        <Section title={stop.crossing === "pause" ? "Variables here" : "Given to it"}>
           <Values values={stop.values} onMemory={onMemory} empty={stop.crossing === "down" ? "No arguments." : "No variables."} />
-        </Section>
-      )}
-      {left && (
-        <Section title={`Returned${stop.returning ? ` from ${shortFunction(stop.returning, stop.from)}` : ""}`}>
-          <Values values={stop.returned ? [stop.returned] : []} onMemory={onMemory} empty="Nothing, or nothing lldb can read." />
         </Section>
       )}
       {memoryOf && state.memory && (

@@ -32,12 +32,12 @@ const debug = (stop) => ({
 const render = (module, stop) => renderToString(<DebugSidebar module={workspace.modules.find((m) => m.id === module)} workspace={workspace} debug={debug(stop)} />);
 
 describe("a module's sidebar while debugging", () => {
-  it("shows what control entered with, and what the step left, without failing", () => {
+  it("shows what control entered with, and the module's table, without failing", () => {
     const down = { crossing: "down", module: "app::render", from: "app", stack: [{ module: "app::render", function: "app::render::draw", file: "render.rs", line: 3 }, { module: "app", function: "app::main" }], values: [value], gpu };
     expect(render("app::render", down)).toContain("Given to it");
     const html = render("app", down);
     expect(html).toContain("Values and resources");
-    const up = { ...down, crossing: "up", module: "app", from: "app::render", stack: [{ module: "app", function: "app::main" }], returned: value, changed: [] };
-    expect(render("app::render", up)).toContain("Returned");
+    const paused = { ...down, crossing: "pause", from: null };
+    expect(render("app::render", paused)).toContain("Variables here");
   });
 });

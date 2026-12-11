@@ -252,7 +252,7 @@ function graphStyle() {
     {
       // A call on the stack: dashed, apart from the module's dependency lines,
       // with its place on the stack.
-      selector: "edge.debug-call, edge.debug-step",
+      selector: "edge.debug-call",
       style: {
         label: "data(number)",
         "font-family": "IBM Plex Mono, ui-monospace, monospace",
@@ -275,19 +275,6 @@ function graphStyle() {
         "line-dash-pattern": [6, 5],
         opacity: 0.85,
         "z-index": 997,
-      },
-    },
-    {
-      // The call control just went along, down it or back up it.
-      selector: "edge.debug-step",
-      style: {
-        "line-color": color("--accent"),
-        "target-arrow-color": color("--accent"),
-        width: 5,
-        "line-style": "dashed",
-        "line-dash-pattern": [10, 6],
-        opacity: 1,
-        "z-index": 998,
       },
     },
     {
@@ -523,10 +510,9 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     const graph = graphRef.current;
     if (!graph || readyGraph !== graph) return;
     const node = (id) => (id ? graph.getElementById(debugNode(workspace, id) ?? "") : graph.collection());
-    const step = graph.collection();
     // Not in a batch: Cytoscape leaves elements added in one unstyled (grey).
     (() => {
-      graph.elements().removeClass("breakpoint debug-plain debug-hidden debug-new debug-changed debug-deleted debug-off debug-call debug-step");
+      graph.elements().removeClass("breakpoint debug-plain debug-hidden debug-new debug-changed debug-deleted debug-off debug-call");
       graph.remove("[?debugOnly]");
       for (const module of breakpoints) node(module).addClass("breakpoint");
       if (!debugging) return;
@@ -558,11 +544,6 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
         numbers.set(arrow.id(), [...(numbers.get(arrow.id()) ?? []), index + 1]);
       });
       for (const [id, list] of numbers) graph.getElementById(id).data("number", list.join(", "));
-      // The call just crossed: down it from `from`, or back up it.
-      const from = node(stop.from);
-      const here = node(stop.module);
-      step.merge(stop.crossing === "up" ? call(here, from) : call(from, here));
-      step.removeClass("debug-call").addClass("debug-step");
       // The modules that own what changed, coloured as git colours a file,
       // by everything in it: all of it new (the module just appeared),
       // green; all of it deleted (gone), red; any other change, orange.
@@ -576,15 +557,10 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
         else if (kinds.size === 1 && kinds.has("deleted")) node.addClass("debug-deleted");
         else node.addClass("debug-changed");
       }
-      const off = graph.nodes("[item]").not(path.union(from).union(changed));
+      const off = graph.nodes("[item]").not(path.union(changed));
       off.addClass("debug-off");
-      off.connectedEdges().not(".debug-call, .debug-step").addClass("debug-off");
+      off.connectedEdges().not(".debug-call").addClass("debug-off");
     })();
-    // The crossed call's dashes run the way control went, for a moment.
-    if (!step.empty()) {
-      step.style("line-dash-offset", 0);
-      step.animate({ style: { "line-dash-offset": -96 } }, { duration: 1400, complete: () => step.removeStyle("line-dash-offset") });
-    }
     // The ring around where control is: it glides from the module it was on
     // to the next, then pulses, so a stop in the same module shows too.
     let cursor = graph.getElementById("debug-cursor");

@@ -16,10 +16,6 @@ Commands:
   {"cmd": "breakpoints", "modules": [...]}  modules to stop on entering
   {"cmd": "continue"}  to the next entry into a module with a breakpoint
   {"cmd": "pause"}     stops the program wherever it is
-  {"cmd": "over"}      runs the current module, and all it calls, to where
-                       it returns to its caller (or a breakpoint)
-  {"cmd": "into"}      to the next crossing out of the current module:
-                       up to its caller, or down into another module
   {"cmd": "memory", "address", "size"}
   {"cmd": "buffer", "id"}  a buffer's bytes, before the last step and now
   {"cmd": "texture", "id", "before"}  a texture's pixels, or what it held
@@ -624,9 +620,6 @@ class Session:
         self.breakpoints = {}  # module -> [SBBreakpoint]
         self.sources = {}  # path -> its lines, to tell the compiler's code
         self.wanted = set()  # modules to stop on entering
-        # What the arguments of the module last entered pointed to, to show
-        # what it changed when control leaves it.
-        self.entered = []
         self.place_breakpoints()
         self.wanted = set(command.get("modules", []))
         # Interrupting the running program: why it was (`pause`, or
@@ -786,46 +779,6 @@ class Session:
             return True
         return False
 
-    def remember_entry(self, thread, module):
-        """What a module being entered could change: what its arguments point
-        to, and the variables of the code that called it."""
-        frame = thread.GetFrameAtIndex(0)
-        targets = []
-        for value in frame.GetVariables(True, False, False, True):
-            kind = value.GetType()
-            target = value.Dereference() if kind.IsReferenceType() or kind.IsPointerType() else None
-            if target is None or not target.IsValid() or target.GetLoadAddress() == lldb.LLDB_INVALID_ADDRESS:
-                continue
-            before = render(target)
-            # Named as the value read back when the module is left is.
-            before["name"] = value.GetName()
-            targets.append((value.GetName(), target.GetLoadAddress(), target.GetType(), before))
-        self.entered.append({"module": module, "targets": targets})
-
-    def changes(self, left, frame):
-        """What module `left` changed, now that control is back in `frame`: in
-        what its arguments point to, each before and after, with the fields
-        that changed listed and flagged in the after; and the variables here.
-        (A value it returned is stored in a variable here only after the
-        stop, so comparing them showed little, and reading them all at every
-        entry cost seconds in a large program.)"""
-        entry = None
-        while self.entered:
-            candidate = self.entered.pop()
-            if candidate["module"] == left:
-                entry = candidate
-                break
-        if entry is None:
-            return [], variables(frame, locals=True)
-        changed = []
-        for name, address, kind, before in entry["targets"]:
-            now = self.target.CreateValueFromAddress(name, lldb.SBAddress(address, self.target), kind)
-            after = render(now)
-            fields = differences(before, after, name)
-            if fields:
-                changed.append({"name": name, "before": before, "after": after, "fields": fields})
-        return changed, variables(frame, locals=True)
-
     def interrupted(self, thread):
         """Whether this stop is to be taken as Vantage's own interrupt: one
         is pending (its SIGSTOP, or any stop that came first), or the stop
@@ -876,9 +829,9 @@ class Session:
         self.process.Continue()
         self.running = False
 
-    def report(self, thread, crossing, returned=None, left=None, returning=None, frame_index=0):
-        """A stop where control crossed into a module (`down`), or back into
-        one from `left` (`up`), or where a pause found it (`pause`)."""
+    def report(self, thread, crossing, frame_index=0):
+        """A stop where control crossed into a module (`down`), or where a
+        pause found it (`pause`)."""
         started = time.monotonic()
         deadline[0] = started + READ_SECONDS
         frame = thread.GetFrameAtIndex(frame_index)
@@ -887,23 +840,14 @@ class Session:
             "event": "stopped",
             "crossing": crossing,
             "module": stack[0]["module"] if stack else None,
-            "from": left if crossing == "up" else self.caller_module(thread),
+            "from": None if crossing == "pause" else self.caller_module(thread),
             "stack": stack,
-            # Going up, the function of the module left that returned.
-            "returning": returning,
         }
         # What the plugins show: the GPU's work since the last stop, say.
         for plugin in self.plugins:
             plugin_call(plugin, "stop", event)
-        if crossing == "up":
-            event["changed"], event["values"] = self.changes(left, frame)
-            event["returned"] = returned
-        elif crossing == "pause":
-            event["from"] = None
-            event["values"] = variables(frame, locals=True)
-        else:
-            event["values"] = variables(frame)
-            self.remember_entry(thread, event["module"])
+        # Entered, what it was given; paused, the variables where it is.
+        event["values"] = variables(frame, locals=crossing == "pause")
         # Every module's values, against the last stop.
         event["modules"] = self.values.stop(self, thread)
         # How long reading the stop took, while the program waited.
@@ -935,117 +879,6 @@ class Session:
             if module is not None and module != self.caller_module(thread) and module in stop_on:
                 self.report(thread, "down")
                 return
-
-    def step(self, over=False):
-        """Runs until control leaves the current module: up, or (unless
-        `over`, which runs what it calls) down into another module.
-        Breakpoints stop either."""
-        thread = self.thread()
-        current = self.module_of(thread.GetFrameAtIndex(0))
-        frames = list(thread)
-        # The outermost frame of the current module's run of frames.
-        outermost = 0
-        for index, frame in enumerate(frames):
-            module = self.module_of(frame)
-            if module == current:
-                outermost = index
-            elif module is not None:
-                break
-        self.enable(set(self.wanted if over else self.breakpoints) - {current})
-        returning = frames[outermost].GetFunctionName()
-        error = lldb.SBError()
-        self.pinned = None
-        self.running = True
-        thread.StepOutOfFrame(frames[outermost], error)
-        self.running = False
-        while True:
-            if self.exited():
-                return
-            thread = self.thread()
-            if self.interrupted(thread):
-                if self.handle_interrupt():
-                    return
-                self.resume()
-                continue
-            if self.plugin_stop(thread):
-                self.resume()
-                continue
-            module = self.module_of(thread.GetFrameAtIndex(0))
-            if thread.GetStopReason() == lldb.eStopReasonBreakpoint:
-                if module is not None and module != self.caller_module(thread):
-                    self.report(thread, "down")
-                    return
-                self.resume()
-                continue
-            if module is None:
-                stop_on = self.wanted if over else set(self.breakpoints) - {current}
-                waiting = next((frame for frame in thread if self.module_of(frame) is not None), None)
-                if waiting is not None:
-                    # Returned into code outside the workspace (a library,
-                    # such as bevy's executor running a system) that the
-                    # workspace's code further up called: on to where
-                    # control is back in that code.
-                    self.run_to_return(thread, waiting, current, returning, stop_on)
-                    return
-                # Returned into code outside the workspace with none of it
-                # above, such as `main` or an event loop, which may call into
-                # this module again: on to where control enters another one
-                # (stepping over, this module again, at its own level, or a
-                # breakpoint).
-                self.run_to_crossing(stop_on | {current} if over else stop_on)
-                return
-            self.report(thread, "up", self.returned(thread), left=current, returning=returning)
-            return
-
-    def run_to_return(self, thread, frame, left, returning, stop_on):
-        """Runs until control returns into `frame`, on its thread (the
-        workspace's code that called, through code outside the workspace,
-        the module `left`), or enters a module in `stop_on`."""
-        thread_id = thread.GetThreadID()
-        cfa = frame.GetCFA()
-        back = self.target.BreakpointCreateByAddress(frame.GetPC())
-        back.SetThreadID(thread_id)
-        self.enable(set(stop_on))
-        try:
-            while True:
-                self.resume()
-                if self.exited():
-                    return
-                thread = self.thread()
-                if self.interrupted(thread):
-                    if self.handle_interrupt():
-                        return
-                    continue
-                if self.plugin_stop(thread):
-                    continue
-                # Back, on the waiting thread (whichever thread stopped
-                # first), in the same call, not a deeper one of its function.
-                waiter = self.process.GetThreadByID(thread_id)
-                if (
-                    waiter.IsValid()
-                    and waiter.GetStopReason() == lldb.eStopReasonBreakpoint
-                    and waiter.GetStopReasonDataAtIndex(0) == back.GetID()
-                    and waiter.GetFrameAtIndex(0).GetCFA() == cfa
-                ):
-                    self.pinned = waiter
-                    self.report(waiter, "up", left=left, returning=returning)
-                    return
-                top = thread.GetFrameAtIndex(0)
-                module = self.module_of(top)
-                if module is not None and module != self.caller_module(thread) and module in stop_on:
-                    self.report(thread, "down")
-                    return
-        finally:
-            self.target.BreakpointDelete(back.GetID())
-
-    def returned(self, thread):
-        value = thread.GetStopReturnValue()
-        if not value.IsValid():
-            return None
-        if value.GetType().IsAggregateType():
-            # Rust returns these through memory lldb cannot find afterwards.
-            return {"name": "returned", "type": value.GetTypeName(), "value": "not readable: returned through memory"}
-        return render(value)
 
     def memory(self, address, size):
         size = max(0, min(int(size), MAX_MEMORY))
@@ -1119,9 +952,6 @@ def main():
             elif kind == "continue":
                 session.resumed()
                 session.run_to_crossing(session.wanted)
-            elif kind in ("over", "into"):
-                session.resumed()
-                session.step(over=kind == "over")
             elif kind == "memory":
                 session.memory(command["address"], command["size"])
             elif kind == "stop":
