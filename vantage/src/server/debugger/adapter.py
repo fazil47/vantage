@@ -978,14 +978,65 @@ class Session:
                 self.resume()
                 continue
             if module is None:
-                # Returned into code outside the workspace, such as `main` or
-                # an event loop, which may call into this module again: on to
-                # where control enters another one (stepping over, this
-                # module again, at its own level, or a breakpoint).
-                self.run_to_crossing(self.wanted | {current} if over else set(self.breakpoints) - {current})
+                stop_on = self.wanted if over else set(self.breakpoints) - {current}
+                waiting = next((frame for frame in thread if self.module_of(frame) is not None), None)
+                if waiting is not None:
+                    # Returned into code outside the workspace (a library,
+                    # such as bevy's executor running a system) that the
+                    # workspace's code further up called: on to where
+                    # control is back in that code.
+                    self.run_to_return(thread, waiting, current, returning, stop_on)
+                    return
+                # Returned into code outside the workspace with none of it
+                # above, such as `main` or an event loop, which may call into
+                # this module again: on to where control enters another one
+                # (stepping over, this module again, at its own level, or a
+                # breakpoint).
+                self.run_to_crossing(stop_on | {current} if over else stop_on)
                 return
             self.report(thread, "up", self.returned(thread), left=current, returning=returning)
             return
+
+    def run_to_return(self, thread, frame, left, returning, stop_on):
+        """Runs until control returns into `frame`, on its thread (the
+        workspace's code that called, through code outside the workspace,
+        the module `left`), or enters a module in `stop_on`."""
+        thread_id = thread.GetThreadID()
+        cfa = frame.GetCFA()
+        back = self.target.BreakpointCreateByAddress(frame.GetPC())
+        back.SetThreadID(thread_id)
+        self.enable(set(stop_on))
+        try:
+            while True:
+                self.resume()
+                if self.exited():
+                    return
+                thread = self.thread()
+                if self.interrupted(thread):
+                    if self.handle_interrupt():
+                        return
+                    continue
+                if self.plugin_stop(thread):
+                    continue
+                # Back, on the waiting thread (whichever thread stopped
+                # first), in the same call, not a deeper one of its function.
+                waiter = self.process.GetThreadByID(thread_id)
+                if (
+                    waiter.IsValid()
+                    and waiter.GetStopReason() == lldb.eStopReasonBreakpoint
+                    and waiter.GetStopReasonDataAtIndex(0) == back.GetID()
+                    and waiter.GetFrameAtIndex(0).GetCFA() == cfa
+                ):
+                    self.pinned = waiter
+                    self.report(waiter, "up", left=left, returning=returning)
+                    return
+                top = thread.GetFrameAtIndex(0)
+                module = self.module_of(top)
+                if module is not None and module != self.caller_module(thread) and module in stop_on:
+                    self.report(thread, "down")
+                    return
+        finally:
+            self.target.BreakpointDelete(back.GetID())
 
     def returned(self, thread):
         value = thread.GetStopReturnValue()
