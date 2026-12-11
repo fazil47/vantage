@@ -49,6 +49,21 @@ def tuple_field(value):
     return value
 
 
+def number(value):
+    """The number inside newtypes wrapping one (`EntityIndex(NonMaxU32(
+    NonZero(..(u32))))`), unwrapped down to it; None if there is none."""
+    value = value.GetNonSyntheticValue()
+    for _ in range(8):
+        if not value.IsValid():
+            return None
+        if not value.GetNumChildren():
+            return value.GetValueAsUnsigned()
+        value = tuple_field(value)
+        if value.GetNumChildren() == 0 and value.GetValue() is None:
+            return None
+    return None
+
+
 def generic_argument(function):
     """`T` in `<...ComponentDescriptor>::new::<T>`."""
     start = function.find("::<", function.find("ComponentDescriptor>::"))
@@ -140,18 +155,30 @@ class Plugin:
         for row in range(min(count, MAX_ENTITIES)):
             label = entities[row] if row < len(entities) else f"#{row}"
             address = lldb.SBAddress(data + row * size, self.target)
-            found.append((f"{path}.{label}.{short}", self.target.CreateValueFromAddress(short, address, kind)))
+            # `world[3v0].Camera`: the entity, then its component.
+            found.append((f"{path}[{label}].{short}", self.target.CreateValueFromAddress(short, address, kind)))
 
     def entity_labels(self, vector):
-        """An entity list's labels (`e3`), read from bevy's packed indices."""
+        """An entity list's labels, as bevy writes entities: `3v1`, index
+        then generation; a list of bare indices (a sparse set's) as `3`."""
         labels = []
-        for index in range(min(vector.GetNumChildren(), MAX_ENTITIES)):
-            entity = vector.GetChildAtIndex(index)
-            raw = child(entity, "index", "0", "0")
-            if not raw.IsValid():
-                raw = child(entity, "0", "0")
-            # A NonMaxU32 keeps its value inverted.
-            labels.append(f"e{0xFFFFFFFF - raw.GetValueAsUnsigned()}" if raw.IsValid() else f"#{index}")
+        for row in range(min(vector.GetNumChildren(), MAX_ENTITIES)):
+            entity = vector.GetChildAtIndex(row)
+            index = child(entity, "index")
+            generation = child(entity, "generation")
+            if not index.IsValid():
+                # A bare `EntityIndex`.
+                index, generation = entity, None
+            # `EntityIndex(NonMaxU32(NonZero(..(u32))))`: a NonMaxU32 keeps
+            # its value with every bit flipped, so u32::MAX is never stored.
+            raw = number(index)
+            if raw is None:
+                labels.append(f"#{row}")
+                continue
+            label = str(raw ^ 0xFFFFFFFF)
+            if generation is not None and number(generation) is not None:
+                label += f"v{number(generation)}"
+            labels.append(label)
         return labels
 
     def expand(self, value, path):
@@ -197,6 +224,6 @@ class Plugin:
             store = dense.GetChildAtIndex(index)
             data = child(store, "dense", "data", "data", "pointer").GetValueAsUnsigned()
             entities = elements(child(store, "entities"))
-            labels = [f"#{row}" for row in range(min(entities.GetNumChildren(), MAX_ENTITIES))]
+            labels = self.entity_labels(entities)
             self.column(data, entities.GetNumChildren(), names[number], labels, path, found)
         return found
