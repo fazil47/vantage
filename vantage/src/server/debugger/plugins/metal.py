@@ -141,8 +141,10 @@ class Gpu:
                 add(modified, call.get("to"))
             elif op == "write texture":
                 add(modified, call["id"])
-            elif op == "present" and call.get("frame"):
-                add(modified, call["frame"]["id"])
+            elif op == "present" and call.get("drawable"):
+                # Presenting shows the drawable; its copy is no change of
+                # the program's.
+                pass
             elif op == "bind":
                 add(possibly, call["id"])
         for id in self.cpu_writes():
@@ -203,6 +205,13 @@ class Gpu:
         if op in ("new texture", "new buffer"):
             stack = call.pop("stack", None)
             self.resources[call["id"]] = dict(call, kind=op.split()[1], module=self.maker(stack))
+        elif op == "drawable":
+            # A window's texture, which the system makes and reuses: its
+            # maker is the program's code that asked for it.
+            stack = call.pop("stack", None)
+            known = self.resources.setdefault(call["id"], dict(call, kind="texture"))
+            known.update({key: value for key, value in call.items() if key != "op"}, kind="texture", drawable=True)
+            known["module"] = self.maker(stack) or known.get("module")
         elif op == "label" and call["id"] in self.resources:
             self.resources[call["id"]]["label"] = call["label"]
         for texture in [attachment["texture"] for attachment in call.get("attachments", [])] + (
@@ -211,6 +220,13 @@ class Gpu:
             known = self.resources.setdefault(texture["id"], dict(texture, kind="texture"))
             if texture.get("label"):
                 known["label"] = texture["label"]
+        # Vantage's copy of a frame as presented: a view of the drawable's,
+        # not one of the program's resources.
+        if op == "present" and call.get("frame") and call.get("drawable"):
+            self.resources[call["frame"]["id"]]["copyOf"] = call["drawable"]
+            drawable = self.resources.get(call["drawable"])
+            if drawable is not None:
+                drawable["presented"] = call["frame"]["id"]
 
     def evaluate(self, expression):
         """`expression`, a call into the recorder, as an unsigned number; 0

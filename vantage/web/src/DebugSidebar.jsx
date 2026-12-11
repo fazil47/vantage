@@ -4,7 +4,7 @@
 // or left behind, and its breakpoint.
 import { useEffect, useMemo, useState } from "react";
 
-import { BufferChange, GpuTexture, passList, passSummary } from "./GpuView.jsx";
+import { BufferChange, GpuTexture, passList, passSummary, TextureImage } from "./GpuView.jsx";
 import ModuleTable, { MAX_THUMBNAILS, tablesByNode, THUMBNAIL } from "./ModuleTable.jsx";
 import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
@@ -119,6 +119,7 @@ export default function DebugSidebar({ module, workspace, debug }) {
     if (current?.kind === "gpu" && kind(current.id) === "texture") {
       full.push(`texture ${current.id}`);
       if (current.status === "modified") full.push(`before ${current.id}`);
+      if (resources[current.id]?.presented) full.push(`texture ${resources[current.id].presented}`);
     }
     if (current?.kind === "gpu" && kind(current.id) === "buffer" && current.status === "modified") full.push(`buffer ${current.id}`);
     return [...thumbnails, ...full].join(",");
@@ -181,7 +182,19 @@ export default function DebugSidebar({ module, workspace, debug }) {
               <span className="debug-value-type">{current.type} · {current.status}</span>
             </div>
             {current.kind === "gpu" && kind(current.id) === "texture" ? (
-              <ul className="gpu-textures"><GpuTexture id={current.id} gpu={gpu} textures={state.textures} changed={current.status === "modified"} /></ul>
+              <>
+                <ul className="gpu-textures"><GpuTexture id={current.id} gpu={gpu} textures={state.textures} changed={current.status === "modified"} /></ul>
+                {resources[current.id]?.presented && (
+                  // A window's texture is reused for later frames; the frame
+                  // as it was shown is kept as a copy.
+                  <>
+                    <h4 className="debug-subhead">As presented to the window</h4>
+                    {state.textures[resources[current.id].presented]
+                      ? <TextureImage texture={state.textures[resources[current.id].presented]} />
+                      : <p className="empty-copy">Reading…</p>}
+                  </>
+                )}
+              </>
             ) : current.kind === "gpu" && kind(current.id) === "buffer" && current.status === "modified" ? (
               <ul className="gpu-textures"><BufferChange id={current.id} gpu={gpu} bytes={state.buffers[current.id]} /></ul>
             ) : (

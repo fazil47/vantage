@@ -497,7 +497,9 @@ static void hookCommandBuffer(id buffer) {
     hook(cls, @selector(presentDrawable:), ^(id self, id drawable) {
         id<MTLTexture> frame = copyFrame(self, drawable);
         ((void (*)(id, SEL, id))original(self, @selector(presentDrawable:)))(self, @selector(presentDrawable:), drawable);
-        record(@"present", frame ? @{@"commands": ref(self), @"frame": describeTexture(frame)} : @{@"commands": ref(self)});
+        // The frame as presented: Vantage's copy of the drawable's texture.
+        id<MTLTexture> shown = [drawable respondsToSelector:@selector(texture)] ? [(id<CAMetalDrawable>)drawable texture] : nil;
+        record(@"present", frame ? @{@"commands": ref(self), @"frame": describeTexture(frame), @"drawable": ref(shown)} : @{@"commands": ref(self)});
     });
 }
 
@@ -727,7 +729,11 @@ static void hookLayers(void) {
         if ([self framebufferOnly]) {
             ((void (*)(id, SEL, BOOL))original(self, @selector(setFramebufferOnly:)))(self, @selector(setFramebufferOnly:), NO);
         }
-        return ((id (*)(id, SEL))original(self, @selector(nextDrawable)))(self, @selector(nextDrawable));
+        id drawable = ((id (*)(id, SEL))original(self, @selector(nextDrawable)))(self, @selector(nextDrawable));
+        // The window's texture for the next frame: the system makes it, not
+        // the program, so it is logged here, with where the program asked.
+        if (drawable && !quiet) record(@"drawable", made(describeTexture([(id<CAMetalDrawable>)drawable texture])));
+        return drawable;
     });
 }
 
