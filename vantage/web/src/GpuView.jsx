@@ -162,18 +162,22 @@ function TextureChange({ before, after }) {
 }
 
 // A texture: its image once read back, or, when the step changed it, what
-// it held before and after, and where they differ.
+// it held before and after, and where they differ. A plugin can have
+// another texture stand in for one it cannot read (`standIn`), whose images
+// are shown instead, with its note.
 export function GpuTexture({ id, gpu, textures, changed }) {
   const resource = gpu?.resources?.[id] ?? {};
-  const after = textures[id];
+  const image = resource.standIn?.texture ?? id;
+  const after = textures[image];
   let body;
-  if (resource.unreadable) body = <p className="empty-copy">Cannot be read: {resource.unreadable}.</p>;
-  else if (changed) body = <TextureChange before={textures[`${id} before`]} after={after} />;
+  if (image === id && resource.unreadable) body = <p className="empty-copy">Cannot be read: {resource.unreadable}.</p>;
+  else if (changed) body = <TextureChange before={textures[`${image} before`]} after={after} />;
   else body = after ? <TextureImage texture={after} /> : <p className="empty-copy">Reading…</p>;
   return (
     <li className="gpu-texture">
       <ResourceHead id={id} gpu={gpu} />
       {body}
+      {resource.standIn?.note && <span className="debug-value-type">{resource.standIn.note}</span>}
     </li>
   );
 }

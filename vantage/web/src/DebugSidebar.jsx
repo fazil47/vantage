@@ -4,7 +4,7 @@
 // or left behind, and its breakpoint.
 import { useEffect, useMemo, useState } from "react";
 
-import { BufferChange, GpuTexture, TextureImage } from "./GpuView.jsx";
+import { BufferChange, GpuTexture } from "./GpuView.jsx";
 import ModuleTable, { MAX_THUMBNAILS, tablesByNode, THUMBNAIL } from "./ModuleTable.jsx";
 import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
@@ -117,9 +117,10 @@ export default function DebugSidebar({ module, workspace, debug }) {
       .sort((a, b) => order[a.status] - order[b.status]).slice(0, MAX_THUMBNAILS).map((row) => `thumbnail ${row.image}`);
     const full = [];
     if (current?.kind === "gpu" && kind(current.id) === "texture" && !current.pending) {
-      if (!resources[current.id]?.unreadable) full.push(`texture ${current.id}`);
-      if (current.status === "modified") full.push(`before ${current.id}`);
-      for (const view of resources[current.id]?.views ?? []) if (view.texture) full.push(`texture ${view.texture}`);
+      // Its images, or those of what stands in for it.
+      const image = resources[current.id]?.standIn?.texture ?? current.id;
+      if (image !== current.id || !resources[current.id]?.unreadable) full.push(`texture ${image}`);
+      if (current.status === "modified") full.push(`before ${image}`);
     }
     if (current?.kind === "gpu" && kind(current.id) === "buffer" && current.status === "modified") full.push(`buffer ${current.id}`);
     return [...thumbnails, ...full].join(",");
@@ -184,19 +185,7 @@ export default function DebugSidebar({ module, workspace, debug }) {
               <p className="empty-copy">Drawn into by commands the program hasn't submitted to the GPU yet, so there is nothing to show; it shows as modified, before and after, at the stop where they are submitted.</p>
             ) : current.kind === "gpu" && kind(current.id) === "texture" ? (
               <>
-                {/* One that cannot be read shows by its plugin's views below instead. */}
-                {!(resources[current.id]?.unreadable && resources[current.id]?.views?.length) && (
-                  <ul className="gpu-textures"><GpuTexture id={current.id} gpu={gpu} textures={state.textures} changed={current.status === "modified"} /></ul>
-                )}
-                {/* Other views of it a plugin gives, each a titled texture. */}
-                {(resources[current.id]?.views ?? []).filter((view) => view.texture).map((view) => (
-                  <div key={view.texture}>
-                    <h4 className="debug-subhead">{view.title}</h4>
-                    {state.textures[view.texture]
-                      ? <TextureImage texture={state.textures[view.texture]} />
-                      : <p className="empty-copy">Reading…</p>}
-                  </div>
-                ))}
+                <ul className="gpu-textures"><GpuTexture id={current.id} gpu={gpu} textures={state.textures} changed={current.status === "modified"} /></ul>
               </>
             ) : current.kind === "gpu" && kind(current.id) === "buffer" && current.status === "modified" ? (
               <ul className="gpu-textures"><BufferChange id={current.id} gpu={gpu} bytes={state.buffers[current.id]} /></ul>

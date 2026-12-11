@@ -46,7 +46,7 @@ export function tablesByNode(workspace, stop, owners) {
       const pending = step.pending.includes(id);
       const status = step.created.includes(id) ? "new" : pending || step.modified.includes(id) ? "modified" : "unchanged";
       // Its image: itself, or when it cannot be read, its first view.
-      const image = pending ? null : resource.unreadable ? resource.views?.find((view) => view.texture)?.texture : id;
+      const image = pending ? null : resource.standIn?.texture ?? (resource.unreadable ? null : id);
       const value = pending ? `${resourceSize(resource)} · the GPU hasn't run it yet` : resourceSize(resource);
       add(owner(id, resource), { key: id, kind: "gpu", id, image, status, pending, group: resource.group, name: resourceName(gpu.resources, id), type: resource.kind, value });
     }

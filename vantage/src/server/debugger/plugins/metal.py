@@ -276,7 +276,7 @@ class Gpu:
             # Back from the window for a new frame: readable again, and
             # its copy as last presented is of an older frame.
             known.pop("presentedTo", None)
-            known.pop("views", None)
+            known.pop("standIn", None)
         elif op == "label" and call["id"] in self.resources:
             self.resources[call["id"]]["label"] = call["label"]
         for texture in [attachment["texture"] for attachment in call.get("attachments", [])] + (
@@ -286,13 +286,20 @@ class Gpu:
             if texture.get("label"):
                 known["label"] = texture["label"]
         # Vantage's copy of a frame as presented is no resource of the
-        # program's: hidden, and shown as a view of the drawable it copies
-        # (the page shows any resource's `views`, knowing nothing of them).
+        # program's: hidden, and standing in for the drawable it copies,
+        # whose images (now, and before the step) are read from it. The
+        # recorder keeps what the copy held before each step's present, the
+        # frame shown before, so the drawable compares as frames shown.
         if op == "present" and call.get("frame") and call.get("drawable"):
             self.resources[call["frame"]["id"]]["hidden"] = True
+            # One copy is kept, of the frame shown last: no other drawable
+            # stands on it any more.
+            for other in self.resources.values():
+                if other.get("standIn", {}).get("texture") == call["frame"]["id"]:
+                    other.pop("standIn")
             drawable = self.resources.get(call["drawable"])
             if drawable is not None:
-                drawable["views"] = [{"title": "As presented to the window", "texture": call["frame"]["id"]}]
+                drawable["standIn"] = {"texture": call["frame"]["id"], "note": "* frames as presented to the window"}
                 # Reading the texture itself now gives whatever the window
                 # has in it, so it is not read until it comes back.
                 drawable["presentedTo"] = True
