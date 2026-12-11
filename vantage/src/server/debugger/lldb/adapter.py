@@ -171,6 +171,9 @@ class Values:
         value's depths use up the budget; and whether the walk finished."""
         rows = {}
         seen = set()
+        # Which row each place's value has, to fold one into the value it
+        # turns out to be stored in, if that is reached later.
+        row_at = {}
         budget = MAX_WALK
         stop_at = time.monotonic() + WALK_SECONDS
         # Each waiting value with its path, depth, whether it is part of a
@@ -211,6 +214,19 @@ class Values:
             # Each value once, however many ways it is reached.
             place = f"{address:x}:{type_name}" if address != lldb.LLDB_INVALID_ADDRESS else f"{path}:{type_name}"
             if place in seen:
+                # Reached first through a pointer, it got a row of its own;
+                # stored in another module's value, it is part of that one.
+                own = row_at.get(place)
+                if inside is not None and own is not None and own != inside[0] and own in rows:
+                    folded = rows.pop(own)
+                    where = path[len(inside[1]):].lstrip(".")
+                    parts = rows[inside[0]]["parts"]
+                    for part, text in [(where, folded["value"])] + [
+                        (f"{where}.{name}", text) for name, text in folded["parts"].items()
+                    ]:
+                        if len(parts) < MAX_PARTS_PER_ROW:
+                            parts[part] = text
+                    row_at[place] = inside[0]
                 continue
             seen.add(place)
             key = f"{path}:{type_name}" if local or address == lldb.LLDB_INVALID_ADDRESS else place
@@ -227,6 +243,7 @@ class Values:
                     parts[path[len(inside[1]):].lstrip(".")] = text
             elif module is not None:
                 inside = (key, path)
+                row_at[place] = key
                 rows[key] = {
                     "key": key,
                     "module": module,
@@ -449,16 +466,16 @@ class Flows:
         # A parameter the server says is a mutable reference; the types on
         # the way may say otherwise (`Res<T>` lends `T` shared).
         mutable = path[0] in mutable_parameters
-        # Whose data it is: the first value of another module on the way
-        # (`value.view_proj` of a scene camera is the camera's matrix).
+        # Whose data it is: the first value of a module since the last
+        # pointer followed, as in the tables (`value.view_proj` of a scene
+        # camera is the camera's; `self.ui` of an engine, the engine's).
         holder = None
         for name in path[1:]:
             inner = value
             while inner.IsValid() and (inner.GetType().IsPointerType() or inner.GetType().IsReferenceType()):
                 inner = inner.Dereference()
-            owner = self.session.values.owner(inner.GetTypeName() or "")
-            if holder is None and owner is not None and owner != module:
-                holder = owner
+                holder = None
+            holder = holder or self.session.values.owner(inner.GetTypeName() or "")
             field = inner.GetNonSyntheticValue().GetChildMemberWithName(name)
             if not field.IsValid():
                 # Past what lldb sees (a field reached through a smart
@@ -467,10 +484,10 @@ class Flows:
             value = field
             mutable = self.lends(value, mutable)
         # The nearest value of a module, through the field's own wrappers.
-        waiting = collections.deque([(value, mutable, 0)])
+        waiting = collections.deque([(value, mutable, 0, holder)])
         looks = 0
         while waiting and looks < MAX_FLOW_LOOKS:
-            value, mutable, depth = waiting.popleft()
+            value, mutable, depth, holder = waiting.popleft()
             looks += 1
             if not value.IsValid() or not language.readable(value.GetType()):
                 continue
@@ -478,7 +495,7 @@ class Flows:
             if kind.IsPointerType() or kind.IsReferenceType():
                 target = value.Dereference()
                 if target.IsValid() and target.GetLoadAddress() not in (0, lldb.LLDB_INVALID_ADDRESS):
-                    waiting.append((target, mutable, depth))
+                    waiting.append((target, mutable, depth, None))
                 continue
             owner = self.session.values.owner(value.GetTypeName() or "")
             if owner is not None:
@@ -487,7 +504,7 @@ class Flows:
                 inside = self.lends(value, mutable)
                 raw = value.GetNonSyntheticValue()
                 for index in range(min(raw.GetNumChildren(), 8)):
-                    waiting.append((raw.GetChildAtIndex(index), inside, depth + 1))
+                    waiting.append((raw.GetChildAtIndex(index), inside, depth + 1, holder))
         return None
 
     def stop(self, thread):
