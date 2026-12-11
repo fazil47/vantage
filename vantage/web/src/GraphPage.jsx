@@ -76,6 +76,11 @@ function fullView(graph) {
 // pack it as a dot.
 const labelWidth = (node) => 7.3 * Math.max(...node.data("label").split("\n").map((line) => line.length));
 
+// A one-colour image, for drawing a band of that colour on a node.
+const band = (fill) => `data:image/svg+xml;utf8,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><rect width="1" height="1" fill="${fill}"/></svg>`,
+)}`;
+
 // Cytoscape draws on a canvas, so it takes the stylesheet's theme colors as values.
 function graphStyle() {
   const styles = getComputedStyle(document.documentElement);
@@ -224,8 +229,19 @@ function graphStyle() {
       style: { "border-color": color("--git-removed"), "border-width": 2, "background-color": color("--git-removed-bg") },
     },
     {
+      // A red band across the top of the node, over whatever colours it has.
+      // An image, not a gradient, so it leaves the node's own background be;
+      // the node's shape clips it to the rounded corners.
       selector: "node.breakpoint",
-      style: { "border-color": color("--error"), "border-width": 3, "border-style": "solid" },
+      style: {
+        "background-image": band(color("--error")),
+        "background-width": "100%",
+        "background-height": 6,
+        "background-position-x": 0,
+        "background-position-y": 0,
+        "background-clip": "node",
+        "background-image-smoothing": "no",
+      },
     },
     {
       // While the debugger is stopped, what is neither on the module call
