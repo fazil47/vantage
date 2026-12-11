@@ -75,3 +75,9 @@ class Plugin:
             resource = metal.gpu.resources.get(call["id"])
             if resource is not None and call["id"] not in mine:
                 resource["group"] = GROUP
+        # A window's drawable is what wgpu calls the surface texture (the
+        # frame `Surface::get_current_texture` gives): named as wgpu users
+        # know it, with what the system calls it after.
+        for resource in metal.gpu.resources.values():
+            if resource.get("drawable"):
+                resource["label"] = "Surface texture (CAMetalLayer)"

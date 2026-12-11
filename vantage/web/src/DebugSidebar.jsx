@@ -184,7 +184,10 @@ export default function DebugSidebar({ module, workspace, debug }) {
               <p className="empty-copy">Drawn into by commands the program hasn't submitted to the GPU yet, so there is nothing to show; it shows as modified, before and after, at the stop where they are submitted.</p>
             ) : current.kind === "gpu" && kind(current.id) === "texture" ? (
               <>
-                <ul className="gpu-textures"><GpuTexture id={current.id} gpu={gpu} textures={state.textures} changed={current.status === "modified"} /></ul>
+                {/* One that cannot be read shows by its plugin's views below instead. */}
+                {!(resources[current.id]?.unreadable && resources[current.id]?.views?.length) && (
+                  <ul className="gpu-textures"><GpuTexture id={current.id} gpu={gpu} textures={state.textures} changed={current.status === "modified"} /></ul>
+                )}
                 {/* Other views of it a plugin gives, each a titled texture. */}
                 {(resources[current.id]?.views ?? []).filter((view) => view.texture).map((view) => (
                   <div key={view.texture}>
