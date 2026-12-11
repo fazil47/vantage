@@ -277,6 +277,11 @@ class Gpu:
             # its copy as last presented is of an older frame.
             known.pop("presentedTo", None)
             known.pop("standIn", None)
+            # The window takes turns between a few textures; the one it gave
+            # last is the window's texture now, the others hidden.
+            for other_id, other in self.resources.items():
+                if other.get("drawable"):
+                    other["hidden"] = other_id != call["id"]
         elif op == "label" and call["id"] in self.resources:
             self.resources[call["id"]]["label"] = call["label"]
         for texture in [attachment["texture"] for attachment in call.get("attachments", [])] + (
