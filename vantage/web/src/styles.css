@@ -355,3 +355,4 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .debug-picked { display: grid; gap: 0.3rem; font-size: 0.82rem; }
 .debug-picked-value { margin: 0; padding: 0.4rem 0.5rem; white-space: pre-wrap; overflow-wrap: anywhere; font-family: "IBM Plex Mono", monospace; font-size: 0.76rem; background: var(--sunk); border-radius: 6px; }
 .debug-cell .gpu-image { display: block; flex-basis: auto; width: auto; max-width: 64px; max-height: 40px; margin: 1px 0; border-radius: 2px; }
+.debug-table-empty { margin: auto; padding: 0 12px; color: var(--text-faint); font-size: 10px; text-align: center; }

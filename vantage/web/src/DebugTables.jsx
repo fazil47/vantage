@@ -138,7 +138,9 @@ export default function DebugTables({ graph, workspace, stop, owners, selected, 
     return () => graph.off("render", place);
   }, [graph, tables]);
 
-  return [...tables].map(([node, rows]) => (
+  // Every module's node has its table, an empty one saying so.
+  const nodes = graph ? graph.nodes("[item]").map((node) => node.id()) : [];
+  return nodes.map((node) => [node, tables.get(node) ?? []]).map(([node, rows]) => (
     <div
       key={node}
       className="debug-table"
@@ -150,6 +152,7 @@ export default function DebugTables({ graph, workspace, stop, owners, selected, 
       // Scrolling a band scrolls it, not the graph.
       onWheel={(event) => event.stopPropagation()}
     >
+      {rows.length === 0 && <p className="debug-table-empty">{stop ? "Nothing of this module's seen at this stop." : "Running: this fills in at the next stop."}</p>}
       {BANDS.map(([status, label]) => (
         <Band key={status} status={status} label={label} rows={rows.filter((row) => row.status === status)} selected={selected?.key}
           onSelect={(row) => onSelect(node, row)} thumbnails={textures} />

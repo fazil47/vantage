@@ -1010,6 +1010,10 @@ def main():
                 send({"event": "started", "pid": session.process.GetProcessID()})
                 # On to the first breakpoint, or a pause.
                 session.run_to_crossing(session.wanted)
+            elif kind == "breakpoints":
+                # Before a run starts, or between stops: taken at the next run.
+                if session is not None:
+                    session.wanted = set(command.get("modules", []))
             elif session is None:
                 send({"event": "error", "message": "no program is running"})
             elif kind == "continue":
