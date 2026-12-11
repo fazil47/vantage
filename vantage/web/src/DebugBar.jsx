@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 
 import { apiUrl } from "./api.js";
-import { gpuSummary } from "./GpuView.jsx";
 import { shortFunction } from "./useDebugger.js";
 
 // A stop's changes in a few words.
@@ -28,7 +27,7 @@ function Headline({ state, onSelectModule }) {
   const here = stop.stack?.[0];
   const caller = stop.stack?.[1];
   const at = place(here?.function, here?.module ?? stop.module);
-  const extra = `${changeSummary(stop)}${gpuSummary(stop.gpu)}`;
+  const extra = changeSummary(stop);
   if (stop.crossing === "pause") return here ? <>Paused in {at}{extra}</> : <>Paused, outside the workspace's code{extra}</>;
   if (stop.crossing === "up") return <>Back in {at} from {place(stop.returning, stop.from)}{extra}</>;
   if (!stop.from) return <>Entered {at}</>;

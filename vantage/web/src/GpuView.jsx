@@ -161,76 +161,6 @@ function TextureChange({ before, after }) {
   );
 }
 
-// A step's GPU work in a few words, for the status line.
-export function gpuSummary(gpu) {
-  const calls = gpu?.calls ?? [];
-  const count = (op) => calls.filter((call) => call.op === op).length;
-  const parts = [
-    [count("render pass"), "render pass", "render passes"],
-    [count("compute pass"), "compute pass", "compute passes"],
-    [count("copy"), "copy", "copies"],
-    [count("commit"), "commit", "commits"],
-    [count("present"), "present", "presents"],
-  ].filter(([n]) => n > 0).map(([n, one, many]) => `${n} ${n === 1 ? one : many}`);
-  return parts.length ? ` · GPU: ${parts.join(", ")}` : "";
-}
-
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-
-// The passes of a step, in order, each as a line: what it wrote and how
-// much work it did.
-export function passList(gpu) {
-  const name = (id) => resourceName(gpu?.resources, id);
-  const passes = [];
-  const byEncoder = new Map();
-  for (const call of gpu?.calls ?? []) {
-    if (call.op === "render pass" || call.op === "compute pass" || call.op === "copy pass") {
-      const pass = { kind: call.op, targets: (call.attachments ?? []).map((a) => name(a.texture.id)), counts: {}, copies: [] };
-      passes.push(pass);
-      byEncoder.set(call.encoder, pass);
-    } else if (call.op === "end pass") {
-      const pass = byEncoder.get(call.encoder);
-      if (pass) pass.counts = call.counts ?? {};
-    } else if (call.op === "copy" || call.op === "fill") {
-      const line = call.op === "fill" ? `fill ${name(call.to)}` : `${name(call.from)} → ${name(call.to)}`;
-      // A copy pass begun in an earlier step goes on with its copies here.
-      if (!byEncoder.has(call.encoder)) {
-        const pass = { kind: "copy pass", targets: [], counts: {}, copies: [] };
-        passes.push(pass);
-        byEncoder.set(call.encoder, pass);
-      }
-      byEncoder.get(call.encoder).copies.push(line);
-    } else if (call.op === "present") {
-      passes.push({ kind: "present", targets: call.frame ? [name(call.frame.id)] : [], counts: {}, copies: [] });
-    }
-  }
-  return passes.map((pass) => {
-    if (pass.kind === "present") return "present the frame";
-    if (pass.kind === "render pass") {
-      const draws = pass.counts.draws ?? 0;
-      return `render pass into ${pass.targets.join(", ") || "nothing"} (${plural(draws, "draw", "draws")})`;
-    }
-    if (pass.kind === "compute pass") return `compute pass (${plural(pass.counts.dispatches ?? 0, "dispatch", "dispatches")})`;
-    return pass.copies.length ? `copy pass: ${pass.copies.join("; ")}` : "copy pass";
-  });
-}
-
-// The passes of a step in a few words: 1 copy pass, 2 render passes (5
-// draws), 1 present.
-export function passSummary(gpu) {
-  const calls = gpu?.calls ?? [];
-  const count = (op) => calls.filter((call) => call.op === op).length;
-  const draws = calls.filter((call) => call.op === "end pass").reduce((sum, call) => sum + (call.counts?.draws ?? 0), 0);
-  const parts = [];
-  // Copy passes, counting those begun in an earlier step.
-  const copyPasses = new Set(calls.filter((call) => call.op === "copy pass" || call.op === "copy" || call.op === "fill").map((call) => call.encoder)).size;
-  if (copyPasses) parts.push(plural(copyPasses, "copy pass", "copy passes"));
-  if (count("render pass")) parts.push(`${plural(count("render pass"), "render pass", "render passes")} (${plural(draws, "draw", "draws")})`);
-  if (count("compute pass")) parts.push(plural(count("compute pass"), "compute pass", "compute passes"));
-  if (count("present")) parts.push(plural(count("present"), "present", "presents"));
-  return parts.join(", ");
-}
-
 // A texture: its image once read back, or, when the step changed it, what
 // it held before and after, and where they differ.
 export function GpuTexture({ id, gpu, textures, changed }) {
@@ -256,24 +186,6 @@ function ResourceHead({ id, gpu }) {
       <span className="gpu-name" title={name}>{name}</span>
       <span className="debug-value-type">{resourceSize(resource)}</span>
     </div>
-  );
-}
-
-// Buffers, one row each: name and size.
-export function BufferRows({ ids, gpu, resources }) {
-  const all = resources ?? gpu?.resources;
-  return (
-    <ul className="gpu-rows">
-      {ids.map((id) => {
-        const name = resourceName(all, id);
-        return (
-          <li key={id}>
-            <span className="gpu-name" title={name}>{name}</span>
-            <span className="debug-value-type">{resourceSize(all?.[id])}</span>
-          </li>
-        );
-      })}
-    </ul>
   );
 }
 

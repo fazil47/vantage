@@ -4,7 +4,7 @@
 // or left behind, and its breakpoint.
 import { useEffect, useMemo, useState } from "react";
 
-import { BufferChange, GpuTexture, passList, passSummary, TextureImage } from "./GpuView.jsx";
+import { BufferChange, GpuTexture, TextureImage } from "./GpuView.jsx";
 import ModuleTable, { MAX_THUMBNAILS, tablesByNode, THUMBNAIL } from "./ModuleTable.jsx";
 import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
@@ -155,7 +155,6 @@ export default function DebugSidebar({ module, workspace, debug }) {
   const frames = (stop.stack ?? []).map((frame, index) => ({ ...frame, index })).filter((frame) => here(frame.module));
   const isCurrent = here(stop.module);
   const left = stop.crossing === "up" && here(stop.from);
-  const callsHere = here(stop.from) && passList(stop.gpu).length > 0;
 
   return (
     <>
@@ -213,14 +212,6 @@ export default function DebugSidebar({ module, workspace, debug }) {
       {left && (
         <Section title={`Returned${stop.returning ? ` from ${shortFunction(stop.returning, stop.from)}` : ""}`}>
           <Values values={stop.returned ? [stop.returned] : []} onMemory={onMemory} empty="Nothing, or nothing lldb can read." />
-        </Section>
-      )}
-      {callsHere && (
-        <Section title="GPU work this step">
-          <details className="gpu-passes">
-            <summary className="debug-subhead">Passes: {passSummary(gpu) || "none"}</summary>
-            <ol>{passList(gpu).map((line, index) => <li key={index}>{line}</li>)}</ol>
-          </details>
         </Section>
       )}
       {memoryOf && state.memory && (
