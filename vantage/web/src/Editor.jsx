@@ -399,6 +399,10 @@ export default function Editor({ debug, moduleId, testFile, workspaceRevision, a
   const showHover = useCallback(async ({ line, character }) => {
     const content = current.current.editor?.getText() ?? "";
     const notify = (text, failed) => helixActions.current?.notify(text, failed);
+    // The language server may take a while on the first question after it
+    // starts, when it analyses what it needs: said, as gotos say it.
+    notify("looking up hover…");
+    setLookups((count) => count + 1);
     try {
       const { text } = await api("/api/hover", {
         method: "POST",
@@ -414,6 +418,7 @@ export default function Editor({ debug, moduleId, testFile, workspaceRevision, a
       const caret = carets.at(-1)?.getBoundingClientRect();
       const left = caret && pane ? Math.max(8, Math.min(caret.left - pane.left, pane.width - 520)) : 16;
       const top = caret && pane ? caret.bottom - pane.top + 4 : 16;
+      notify("");
       setHover({ text, left, top, below: !pane || top < pane.height * 0.6 });
     } catch (reason) {
       notify(reason.message, true);

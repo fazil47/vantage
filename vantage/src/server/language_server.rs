@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -392,6 +392,10 @@ struct Client {
     alive: Arc<AtomicBool>,
     next_id: AtomicI64,
     lookup: Mutex<()>,
+    /// Requests sent and not yet answered: the server is busy with them,
+    /// though it may report no progress (as on the first question after
+    /// it starts, when it analyses what that needs).
+    answering: AtomicUsize,
     reader: JoinHandle<()>,
     _child: Child,
 }
@@ -451,6 +455,7 @@ impl Client {
             status,
             alive,
             next_id: AtomicI64::new(1),
+            answering: AtomicUsize::new(0),
             lookup: Mutex::new(()),
             reader,
             _child: child,
@@ -531,6 +536,11 @@ impl Client {
             .lock()
             .expect("progress mutex poisoned");
         if self.status.quiescent.load(Ordering::SeqCst) && tasks.is_empty() {
+            if self.answering.load(Ordering::SeqCst) > 0 {
+                return ServerState::Indexing {
+                    progress: Some("analysing".to_owned()),
+                };
+            }
             ServerState::Ready
         } else {
             ServerState::Indexing {
@@ -624,13 +634,33 @@ impl Client {
         )
         .await?;
         params["textDocument"] = json!({ "uri": uri });
-        let response = self.request(method, params).await;
+        let response = {
+            let _answering = Answering::start(&self.answering);
+            self.request(method, params).await
+        };
         self.notify(
             "textDocument/didClose",
             json!({ "textDocument": { "uri": uri } }),
         )
         .await?;
         Ok((response?, self.indexing()))
+    }
+}
+
+/// A request the server is answering, counted while it lives (so also
+/// when the page gives up on it and drops it).
+struct Answering<'a>(&'a AtomicUsize);
+
+impl<'a> Answering<'a> {
+    fn start(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Answering<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
