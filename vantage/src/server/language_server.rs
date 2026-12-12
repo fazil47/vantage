@@ -282,6 +282,28 @@ impl LanguageServers {
         Ok(locations)
     }
 
+    /// What the language server for `path` says about the symbol at
+    /// `position` (its hover: signature and documentation, as Markdown);
+    /// None if nothing is there.
+    pub(super) async fn hover(
+        &self,
+        path: &Path,
+        text: &str,
+        (line, character): (u32, u32),
+    ) -> Result<Option<String>, NavigationError> {
+        let (program, language) = Program::for_file(path).ok_or(NavigationError::Unsupported)?;
+        let params = json!({ "position": { "line": line, "character": character } });
+        let client = self.client(program).await?;
+        let (response, indexing) = client
+            .document_request(path, language, text, "textDocument/hover", params)
+            .await?;
+        let text = hover_text(&response["contents"]);
+        if text.is_none() && indexing {
+            return Err(NavigationError::indexing(program));
+        }
+        Ok(text)
+    }
+
     /// Starts the language server for `path` if it was never started, as an
     /// editor does when a file opens, and reports whether it is still loading.
     /// None if no server handles such files.
@@ -452,6 +474,7 @@ impl Client {
                             "typeDefinition": { "linkSupport": true },
                             "implementation": { "linkSupport": true },
                             "references": {},
+                            "hover": { "contentFormat": ["markdown", "plaintext"] },
                         },
                     },
                     "initializationOptions": program.initialization_options(),
@@ -771,9 +794,53 @@ fn parse_locations(value: Value) -> Result<Vec<Location>, NavigationError> {
         .collect())
 }
 
+/// A hover's contents as Markdown: markup content, a marked string (code
+/// in a language, or plain), or a list of those; None if empty.
+fn hover_text(contents: &Value) -> Option<String> {
+    let part = |value: &Value| -> Option<String> {
+        match value {
+            Value::String(text) => Some(text.clone()),
+            Value::Object(object) => {
+                let text = object.get("value")?.as_str()?;
+                Some(match object.get("language").and_then(Value::as_str) {
+                    Some(language) => format!("```{language}\n{text}\n```"),
+                    None => text.to_owned(),
+                })
+            }
+            _ => None,
+        }
+    };
+    let text = match contents {
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(part)
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        other => part(other)?,
+    };
+    (!text.trim().is_empty()).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_hovers_contents_in_each_shape() {
+        assert_eq!(
+            hover_text(&json!({ "kind": "markdown", "value": "**x**" })),
+            Some("**x**".to_owned())
+        );
+        assert_eq!(
+            hover_text(&json!([{ "language": "rust", "value": "fn f()" }, "docs"])),
+            Some("```rust\nfn f()\n```\n\ndocs".to_owned())
+        );
+        assert_eq!(hover_text(&json!(null)), None);
+        assert_eq!(
+            hover_text(&json!({ "kind": "plaintext", "value": " " })),
+            None
+        );
+    }
 
     /// A server process for the model: running until it exits.
     #[derive(Clone)]

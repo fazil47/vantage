@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, routes } from "./api.js";
 import { lineChanges, markStaged } from "./gitChanges.js";
 import LocationPicker from "./LocationPicker.jsx";
+import Markdown from "./Markdown.jsx";
 import PierreEditor from "./PierreEditor.jsx";
 import { languageOf } from "./shikiLanguages.js";
 
@@ -391,6 +392,44 @@ export default function Editor({ debug, moduleId, testFile, workspaceRevision, a
     }
   }, [moduleId, testFile, openLocation]);
 
+  // The language server's hover (`space k`), in a popup at the cursor
+  // until the next key or click, as Helix shows it.
+  const [hover, setHover] = useState(null);
+  const paneRef = useRef(null);
+  const showHover = useCallback(async ({ line, character }) => {
+    const content = current.current.editor?.getText() ?? "";
+    const notify = (text, failed) => helixActions.current?.notify(text, failed);
+    try {
+      const { text } = await api("/api/hover", {
+        method: "POST",
+        body: JSON.stringify({ module: moduleId, file: testFile, line, character, content }),
+      });
+      if (!text) {
+        notify("no hover for this", true);
+        return;
+      }
+      // At the primary caret, below its line, kept inside the pane.
+      const pane = paneRef.current?.getBoundingClientRect();
+      const carets = [...(document.querySelector("diffs-container")?.shadowRoot?.querySelectorAll("[data-caret]") ?? [])];
+      const caret = carets.at(-1)?.getBoundingClientRect();
+      const left = caret && pane ? Math.max(8, Math.min(caret.left - pane.left, pane.width - 520)) : 16;
+      const top = caret && pane ? caret.bottom - pane.top + 4 : 16;
+      setHover({ text, left, top, below: !pane || top < pane.height * 0.6 });
+    } catch (reason) {
+      notify(reason.message, true);
+    }
+  }, [moduleId, testFile]);
+  useEffect(() => {
+    if (!hover) return undefined;
+    const close = () => setHover(null);
+    window.addEventListener("keydown", close, true);
+    window.addEventListener("pointerdown", close, true);
+    return () => {
+      window.removeEventListener("keydown", close, true);
+      window.removeEventListener("pointerdown", close, true);
+    };
+  }, [hover]);
+
   const onHelixCommand = useCallback((command) => {
     // Returns an error for the Helix status line when the command cannot run.
     const leave = (force) => {
@@ -409,6 +448,8 @@ export default function Editor({ debug, moduleId, testFile, workspaceRevision, a
     } else if (command.type === "toggleChanges") {
       if (base === undefined) return "not in a git repository";
       setShowChanges((current) => !current);
+    } else if (command.type === "hover") {
+      showHover(command);
     } else if (command.type === "navigate") {
       navigate(command);
     } else if (command.type === "jumpFile") {
@@ -419,7 +460,7 @@ export default function Editor({ debug, moduleId, testFile, workspaceRevision, a
       window.history.go(command.direction);
     }
     return undefined;
-  }, [dirty, save, load, navigate, base, onQuit]);
+  }, [dirty, save, load, navigate, base, onQuit, showHover]);
 
   useEffect(() => {
     const actions = helixActions.current;
@@ -465,7 +506,7 @@ export default function Editor({ debug, moduleId, testFile, workspaceRevision, a
   if (!source) return <div className="files-editor"><p className="empty-copy">Reading…</p></div>;
 
   return (
-    <div className="files-editor">
+    <div className="files-editor" ref={paneRef}>
       {externalChange && (
         <div className="conflict-banner">
           This file changed outside this editor.
@@ -490,6 +531,11 @@ export default function Editor({ debug, moduleId, testFile, workspaceRevision, a
         currentLine={currentLine}
         onLineNumberClick={testFile ? undefined : (line) => debug.toggleBreakpoint(lineKey(line))}
       />
+      {hover && (
+        <div className="helix-hover" style={hover.below ? { left: hover.left, top: hover.top } : { left: hover.left, bottom: `calc(100% - ${hover.top - 28}px)` }}>
+          <Markdown>{hover.text}</Markdown>
+        </div>
+      )}
       {picker && (
         <LocationPicker
           title={picker.title}

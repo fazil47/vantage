@@ -367,6 +367,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/source", get(get_source).put(put_source))
         .route("/api/source-base", get(get_source_base))
         .route("/api/navigate", post(navigate))
+        .route("/api/hover", post(hover))
         .route("/api/language-server", get(language_server))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/drawing", get(get_drawing).put(put_drawing))
@@ -960,6 +961,21 @@ struct NavigateRequest {
     content: String,
 }
 
+#[derive(Deserialize)]
+struct HoverRequest {
+    module: String,
+    file: Option<String>,
+    line: u32,
+    character: u32,
+    content: String,
+}
+
+#[derive(Serialize)]
+struct HoverResponse {
+    /// Markdown; null if there is nothing to say.
+    text: Option<String>,
+}
+
 #[derive(Serialize)]
 struct NavigateResponse {
     locations: Vec<LocationResponse>,
@@ -1016,6 +1032,23 @@ fn navigation_error(error: NavigationError) -> ApiError {
         NavigationError::Failed(_) => StatusCode::BAD_GATEWAY,
     };
     ApiError::new(status, error.to_string())
+}
+
+/// What the file's language server says about the symbol at a place in it.
+async fn hover(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AuthQuery>,
+    Json(body): Json<HoverRequest>,
+) -> ApiResult<Json<HoverResponse>> {
+    state.authorize(&query.token)?;
+    let path = source_path(&state, &body.module, body.file.as_deref()).await?;
+    ensure_safe_existing_file(&state.root, &path)?;
+    let text = state
+        .language_servers
+        .hover(&path, &body.content, (body.line, body.character))
+        .await
+        .map_err(navigation_error)?;
+    Ok(Json(HoverResponse { text }))
 }
 
 async fn navigate(

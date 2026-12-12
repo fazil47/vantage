@@ -512,3 +512,8 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .function-stack li.returned code { color: var(--flow-write); }
 .function-stack li.returned .debug-frame-number { background: var(--flow-write); color: var(--surface); }
 .debug-origin { margin: 0.3rem 0 0; font-size: 0.85rem; color: var(--text-muted); }
+/* The language server's hover (space k), at the cursor. */
+.helix-hover { position: absolute; z-index: 6; width: min(520px, calc(100% - 16px)); max-height: 45%; overflow: auto; padding: 0.5rem 0.75rem; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface); box-shadow: 0 12px 32px rgb(0 0 0 / 0.28); font-size: 0.85rem; }
+.helix-hover .markdown > :first-child { margin-top: 0; }
+.helix-hover .markdown > :last-child { margin-bottom: 0; }
+.helix-hover pre { margin: 0.3rem 0; padding: 0.4rem 0.5rem; overflow: auto; border-radius: 6px; background: var(--bg); font-size: 0.8rem; }

@@ -718,6 +718,12 @@ export function clipboardYank(primaryOnly) {
 
 export const clipboardPaste = (mode) => (cx) => cx.command({ type: "pasteClipboard", mode, count: cx.count });
 
+// The language server's hover for the symbol at the cursor, shown by the page.
+function hover(cx) {
+  const position = cx.text.positionAt(cursor(cx.ranges[cx.primary]));
+  cx.command({ type: "hover", line: position.line, character: position.character });
+}
+
 // Language server navigation, answered by the file's language server through the page.
 function navigate(kind) {
   return (cx) => {
@@ -1077,7 +1083,7 @@ export const KEYMAP = {
     "/": NEEDS_PICKER,
     "'": NEEDS_PICKER,
     g: NEEDS_PICKER,
-    k: NEEDS_LANGUAGE_SERVER,
+    k: hover,
     a: NEEDS_LANGUAGE_SERVER,
     r: NEEDS_LANGUAGE_SERVER,
     d: NEEDS_LANGUAGE_SERVER,
