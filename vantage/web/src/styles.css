@@ -521,3 +521,6 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .schedule-systems { display: grid; gap: 0.2rem; margin: 0.3rem 0 0; padding-left: 1.4rem; font-size: 0.82rem; }
 .code-list .schedule-systems li { display: list-item; }
 .schedule-systems li > span { margin-left: 0.5rem; color: var(--text-faint); font-size: 0.75rem; }
+/* What is bevy's (a schedule, a system): its bird and the word. */
+.bevy-tag { display: inline-flex; align-items: center; gap: 3px; margin-left: 0.45rem; padding: 1px 6px 1px 4px; border: 1px solid var(--border-strong); border-radius: 999px; color: var(--text-muted); font: 600 0.68rem/1.4 "IBM Plex Sans", system-ui, sans-serif; vertical-align: 0.12em; white-space: nowrap; }
+.bevy-icon { width: 0.95em; height: 0.95em; flex: none; }

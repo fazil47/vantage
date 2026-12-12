@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { resourceName } from "./GpuView.jsx";
+import { BevyTag } from "./BevyIcon.jsx";
 import { frameName, typeLabel } from "./debugNames.js";
 
 const NODE_HEIGHT = 42;
@@ -236,7 +237,7 @@ export default function FunctionView({ debug, picked, onPick, running }) {
               <button type="button" onClick={() => debug.showFrame(entry.index)} title={`${entry.module} · ${entry.file?.split("/").pop()}:${entry.line}`}>
                 <span className="debug-frame-number">{position + 1}</span>
                 <code>{frameName(entry)}</code>
-                {entry.schedule && <span className="tag">schedule</span>}
+                {entry.schedule && <BevyTag>schedule</BevyTag>}
               </button>
             </li>
           ))}

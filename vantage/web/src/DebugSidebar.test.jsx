@@ -96,3 +96,16 @@ describe("a module's schedules", () => {
     expect(html).toContain("reads Device");
   });
 });
+
+describe("a module's systems", () => {
+  it("are the functions of its that schedules run, with the schedule and their access", async () => {
+    const { systemsOf } = await import("./Interface.jsx");
+    const schedules = {
+      "app::Update": [{ function: "app::render::tick", reads: [], writes: ["app::Time"] }],
+      "app::render::Draw": [{ function: "app::render::triangle", reads: ["app::Device"], writes: [] }, { function: "app::ui::draw", reads: [], writes: [] }],
+    };
+    expect(systemsOf({ id: "app::render" }, schedules).map((system) => [system.name, system.schedule])).toEqual([
+      ["tick", "app::Update"], ["triangle", "app::render::Draw"],
+    ]);
+  });
+});

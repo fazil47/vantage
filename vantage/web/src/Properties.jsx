@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { api, routes, WORKSPACE } from "./api.js";
-import Interface, { CodeLink } from "./Interface.jsx";
+import Interface, { CodeLink, Systems, systemsOf } from "./Interface.jsx";
 import Markdown from "./Markdown.jsx";
 import { suggestedFilename } from "./names.js";
 
@@ -277,6 +277,11 @@ function ModuleProperties({ module, workspace, notes, debug }) {
           : <p className="empty-copy">No module documentation.</p>}
       </Section>
       <Section title="Interface"><Interface module={module} debug={debug} /></Section>
+      {systemsOf(module, debug.state.schedules).length > 0 && (
+        <Section title="Systems">
+          <Systems module={module} debug={debug} systems={systemsOf(module, debug.state.schedules)} />
+        </Section>
+      )}
       <Tests module={module} debug={debug} />
       <Files modules={members} />
       <Notes subject={module.id} notes={notes} />

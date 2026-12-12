@@ -7,6 +7,7 @@ import { routes } from "./api.js";
 import { shortFunction } from "./useDebugger.js";
 import { functionNodes } from "./FunctionView.jsx";
 import { accessText, functionName, typeLabel } from "./debugNames.js";
+import { BevyTag } from "./BevyIcon.jsx";
 
 function Section({ title, children }) {
   return (
@@ -142,7 +143,7 @@ export function FunctionSidebar({ pick, debug, workspace }) {
       <>
         <header className="properties-heading">
           <div className="eyebrow">Schedule</div>
-          <h2>{typeLabel(label)}</h2>
+          <h2>{typeLabel(label)} <BevyTag>schedule</BevyTag></h2>
           <p className="debug-value-type">{label}</p>
           {origin && <Origin origin={{ ...origin, verb: "Defined in" }} />}
         </header>
