@@ -363,7 +363,8 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .debug-band-rows { min-height: 0; max-height: 240px; overflow-y: auto; }
 .debug-row { display: grid; grid-template-columns: 40% 60%; width: 100%; padding: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .debug-row:hover, .debug-row.selected { background: var(--selected); }
-.debug-cell { min-width: 0; overflow-x: auto; white-space: nowrap; padding: 3px 8px; scrollbar-width: thin; }
+/* Room under the text for the scrollbar, which macOS draws over it. */
+.debug-cell { min-width: 0; overflow-x: auto; white-space: nowrap; padding: 3px 8px 10px; scrollbar-width: thin; }
 .debug-band.new .debug-cell:first-child { color: var(--git-added); }
 .debug-band.modified .debug-cell:first-child { color: var(--git-modified); }
 .debug-band.deleted .debug-cell { color: var(--git-removed); text-decoration: line-through; }

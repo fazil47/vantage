@@ -62,3 +62,12 @@ describe("a data-flow arrow's sidebar", () => {
     expect(flowSummary([write])).toBe("draw changed 1 value of app::scene");
   });
 });
+
+describe("instance rows in a module's table", () => {
+  it("say what changed, or how many fields there are, for a struct with no text of its own", async () => {
+    const { instanceText } = await import("./ModuleTable.jsx");
+    expect(instanceText({ value: "", parts: { a: "1", b: "2" }, changes: [{ path: "a" }] })).toEqual({ value: "1 field changed", before: null });
+    expect(instanceText({ value: "", parts: { a: "1", b: "2" } })).toEqual({ value: "2 fields", before: null });
+    expect(instanceText({ value: "Some(3)" })).toEqual({});
+  });
+});

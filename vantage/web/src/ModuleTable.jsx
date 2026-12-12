@@ -31,7 +31,7 @@ export function tablesByNode(workspace, stop, owners) {
   };
   // The instances of each module's types (a library container, such as a
   // bevy World, is no module's).
-  for (const row of stop.instances ?? []) add(row.module, { ...row, kind: "value" });
+  for (const row of stop.instances ?? []) add(row.module, { ...row, kind: "value", ...instanceText(row) });
   const gpu = stop.gpu;
   if (gpu) {
     const step = { created: [], modified: [], pending: [], possibly: [], destroyed: [], ...gpu.step };
@@ -58,6 +58,19 @@ export function tablesByNode(workspace, stop, owners) {
     }
   }
   return byNode;
+}
+
+// An instance's row text: its own value if it has one (an enum's), else
+// what changed in it, or how many fields it has; a struct's own text is
+// not read (see `Values` in the adapter), its fields are.
+export function instanceText(row) {
+  if (row.value) return {};
+  const fields = Object.keys(row.parts ?? {}).length;
+  const changed = row.changes?.length ?? 0;
+  const value = changed
+    ? `${changed} field${changed === 1 ? "" : "s"} changed`
+    : fields ? `${fields} field${fields === 1 ? "" : "s"}` : "";
+  return { value, before: null };
 }
 
 // A band's rows, with those a plugin grouped (wgpu's own resources, say)
