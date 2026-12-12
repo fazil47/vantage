@@ -11,7 +11,7 @@ import { FunctionSidebar } from "./DebugSidebar.jsx";
 import FunctionView from "./FunctionView.jsx";
 import ViewSwitch from "./ViewSwitch.jsx";
 import { graphGestures } from "./graphGestures.js";
-import { shortFunction, useBreakpointHit, useDebugger } from "./useDebugger.js";
+import { useBreakpointHit, useDebugger } from "./useDebugger.js";
 import { boxId, boxName, graphElements, shownModule } from "./graph.js";
 
 cytoscape.use(elk);
@@ -225,25 +225,13 @@ function graphStyle() {
     },
     {
       // Where control is, while debugging: a ring over the module's node
-      // that glides to the next one on each stop, the function above it.
+      // that glides to the next one on each stop.
       selector: "node#debug-cursor",
       style: {
         shape: "round-rectangle",
         "background-opacity": 0,
         "border-color": color("--accent"),
         "border-width": 4,
-        label: "data(label)",
-        "text-valign": "top",
-        "text-halign": "center",
-        "text-margin-y": -6,
-        "font-family": "IBM Plex Mono, ui-monospace, monospace",
-        "font-size": 12,
-        "font-weight": 700,
-        color: color("--text-strong"),
-        "text-background-color": color("--surface"),
-        "text-background-opacity": 0.95,
-        "text-background-padding": "3px",
-        "text-background-shape": "round-rectangle",
         events: "no",
         "z-compound-depth": "top",
         "z-index": 999,
@@ -436,8 +424,6 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       cursor.remove();
       return;
     }
-    const here = stop.stack?.[0];
-    const label = here ? shortFunction(here.function, here.module) : "";
     const box = target.boundingBox({ includeLabels: false, includeOverlays: false });
     const position = { x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 };
     const size = { width: box.w + 14, height: box.h + 14 };
@@ -445,13 +431,13 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       .animate({ style: { "border-width": 9 } }, { duration: CURSOR_PULSE })
       .animate({ style: { "border-width": 4 } }, { duration: CURSOR_PULSE });
     if (cursor.empty()) {
-      cursor = graph.add({ group: "nodes", data: { id: "debug-cursor", label, follows: target.id() }, position });
+      cursor = graph.add({ group: "nodes", data: { id: "debug-cursor", follows: target.id() }, position });
       cursor.style(size);
       pulse();
       return;
     }
     cursor.stop(true, true);
-    cursor.data({ label, follows: target.id() });
+    cursor.data({ follows: target.id() });
     cursor.animate({ position, style: size }, { duration: CURSOR_MOVE, easing: "ease-in-out-cubic", complete: pulse });
   }, [workspace, stop, readyGraph]);
 
@@ -547,7 +533,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             {instancePick && instancePick !== "function" && (
               <button className="properties-close" type="button" aria-label="Back to the function" onClick={() => setInstancePick(null)}>×</button>
             )}
-            <FunctionSidebar key={instancePick ?? "function"} pick={instancePick ?? "function"} debug={debug} />
+            <FunctionSidebar key={instancePick ?? "function"} pick={instancePick ?? "function"} debug={debug} workspace={workspace} />
           </aside>
         ) : focus && (
           <Properties

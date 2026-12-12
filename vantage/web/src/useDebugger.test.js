@@ -65,3 +65,14 @@ describe("a function stepped to its return", () => {
     expect(interrupted.returned).toBe(null);
   });
 });
+
+describe("a page opening after a function returned", () => {
+  it("shows the function the server kept with the step", () => {
+    const caller = { index: 0, function: "app::main", nodes: [] };
+    const returned = { index: 0, function: "app::draw", nodes: [] };
+    let state = debugReducer(initialDebugState, { event: "stopped", crossing: "step", frames: [caller], view: caller });
+    state = debugReducer(state, { event: "stepped", index: 0, nodes: [], frame: returned });
+    expect(state.frame).toBe(returned);
+    expect(state.returned.frame).toBe(returned);
+  });
+});

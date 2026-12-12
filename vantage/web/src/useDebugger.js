@@ -71,11 +71,15 @@ export function debugReducer(state, event) {
       };
     case "frame":
       return { ...state, frame: event, stepped: null };
-    case "stepped":
+    case "stepped": {
+      // The function stepped: the one shown, or for a page opening later,
+      // the one the server kept with the step (`frame`).
+      const frame = event.frame ?? state.frame;
       return {
-        ...state, stepped: event, keepStep: true, textures: {}, buffers: {},
-        returned: event.interrupted ? null : { frame: state.frame, stepped: event },
+        ...state, frame, stepped: event, keepStep: true, textures: {}, buffers: {},
+        returned: event.interrupted ? null : { frame, stepped: event },
       };
+    }
     case "show-returned":
       return state.returned ? { ...state, frame: state.returned.frame, stepped: state.returned.stepped } : state;
     case "texture":

@@ -239,9 +239,9 @@ class Gpu:
         return changed
 
     def maker(self, stack):
-        """The workspace module whose code made a resource: the first of the
-        return addresses on the stack (the recorder's `stack`) in the
-        workspace's code."""
+        """Where the workspace's code made a resource: the module, file and
+        line of the first of the return addresses on the stack (the
+        recorder's `stack`) in the workspace's code; None if none is."""
         target = self.session.target
         for address in stack or []:
             # A return address points just after the call; the call's line
@@ -252,7 +252,7 @@ class Gpu:
             if path:
                 module = self.session.regions.module(path, entry.GetLine())
                 if module:
-                    return module
+                    return {"module": module, "file": path, "line": entry.GetLine()}
         return None
 
     def learn(self, call):
@@ -265,14 +265,18 @@ class Gpu:
             return
         if op in ("new texture", "new buffer"):
             stack = call.pop("stack", None)
-            self.resources[call["id"]] = dict(call, kind=op.split()[1], module=self.maker(stack))
+            made = self.maker(stack) or {}
+            self.resources[call["id"]] = dict(call, kind=op.split()[1], module=made.get("module"), made=made or None)
         elif op == "drawable":
             # A window's texture, which the system makes and reuses: its
             # maker is the program's code that asked for it.
             stack = call.pop("stack", None)
             known = self.resources.setdefault(call["id"], dict(call, kind="texture"))
             known.update({key: value for key, value in call.items() if key != "op"}, kind="texture", drawable=True)
-            known["module"] = self.maker(stack) or known.get("module")
+            made = self.maker(stack)
+            if made:
+                known["module"] = made["module"]
+                known["made"] = made
             # Back from the window for a new frame: readable again, and
             # its copy as last presented is of an older frame.
             known.pop("presentedTo", None)

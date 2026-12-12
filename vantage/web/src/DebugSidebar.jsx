@@ -75,6 +75,34 @@ function Memory({ memory, value }) {
   );
 }
 
+// Where something of the debugger view comes from in the workspace: for a
+// data structure, the module defining its type and the definition; for a
+// GPU resource, the module and line whose code made it. Null for what the
+// workspace's code did not define or make (a library's type, say).
+export function originOf(node, workspace, gpu) {
+  if (node.kind === "gpu") {
+    const made = gpu?.resources?.[node.id]?.made;
+    return made?.module ? { verb: "Made in", module: made.module, line: made.line } : null;
+  }
+  const path = (node.type ?? "").split("<")[0].replace(/[*&\s]+$/, "").replace(/^[*&\s]+/, "");
+  const at = path.lastIndexOf("::");
+  if (at < 0) return null;
+  const module = workspace?.modules.find((candidate) => candidate.id === path.slice(0, at));
+  if (!module) return null;
+  const name = path.slice(at + 2);
+  const item = module.items?.find((candidate) => candidate.name === name);
+  return { verb: "Defined in", module: module.id, line: item?.line };
+}
+
+function Origin({ origin }) {
+  return (
+    <p className="debug-origin">
+      {origin.verb} <a href={routes.graph({ view: "modules", focus: origin.module })}>{origin.module}</a>
+      {" · "}<a href={routes.code(origin.module, origin.line ? { line: origin.line - 1 } : {})}>{origin.line ? `code, line ${origin.line}` : "code"}</a>
+    </p>
+  );
+}
+
 // A link to a line of a module's code.
 function LineLink({ module, line, children }) {
   return <a className="code-link" href={routes.code(module, { line: line - 1 })}>{children}</a>;
@@ -85,7 +113,7 @@ function LineLink({ module, line, children }) {
 // it; what a step changed in it, before and after), what a step returned,
 // or a GPU resource a step made or wrote; or, for the function itself,
 // where it is and what it was given.
-export function FunctionSidebar({ pick, debug }) {
+export function FunctionSidebar({ pick, debug, workspace }) {
   const { frame, stepped, stop } = debug.state;
   const [memoryOf, setMemoryOf] = useState(null);
   const onMemory = (value) => {
@@ -143,6 +171,7 @@ export function FunctionSidebar({ pick, debug }) {
         <div className="eyebrow">{node.kind === "gpu" ? "GPU resource" : node.kind === "returned" ? "Returned" : sides[node.side]}</div>
         <h2>{node.label}</h2>
         {node.type && <p className="debug-value-type">{node.type}</p>}
+        {originOf(node, workspace, gpu) && <Origin origin={originOf(node, workspace, gpu)} />}
         {node.kind === "structure" && <p className="debug-held">As <code>{node.path}</code> in {shortFunction(frame.function, frame.module)}</p>}
       </header>
       {node.uses?.length > 0 && (

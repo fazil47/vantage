@@ -70,3 +70,13 @@ describe("the debugger view", () => {
     expect(html).not.toContain("*value");
   });
 });
+
+describe("where a node of the debugger view comes from", () => {
+  it("names the module defining a structure's type, and the code that made a GPU resource", async () => {
+    const { originOf } = await import("./DebugSidebar.jsx");
+    expect(originOf({ kind: "structure", type: "app::render::Pass *" }, workspace, null)).toEqual({ verb: "Defined in", module: "app::render", line: 2 });
+    expect(originOf({ kind: "structure", type: "bevy_ecs::world::World *" }, workspace, null)).toBe(null);
+    const gpu = { resources: { t: { made: { module: "app::render", file: "/w/app/src/render.rs", line: 9 } } } };
+    expect(originOf({ kind: "gpu", id: "t" }, workspace, gpu)).toEqual({ verb: "Made in", module: "app::render", line: 9 });
+  });
+});

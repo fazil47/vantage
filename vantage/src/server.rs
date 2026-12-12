@@ -741,7 +741,7 @@ async fn debug_events(
     let (latest, receiver) = state.debugger.subscribe();
     let breakpoints =
         serde_json::json!({ "event": "breakpoints", "breakpoints": state.debugger.breakpoints() });
-    let first = tokio_stream::iter([breakpoints, latest]);
+    let first = tokio_stream::iter(std::iter::once(breakpoints).chain(latest));
     let stream = first
         .chain(BroadcastStream::new(receiver).filter_map(Result::ok))
         .map(|event| Ok(Event::default().data(event.to_string())));

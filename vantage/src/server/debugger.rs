@@ -108,6 +108,12 @@ pub(super) struct Debugger {
     /// The run's last stop at a breakpoint or pause, which a step's place
     /// goes over for a page opening later (see `latest_stop`).
     last_stop: StdMutex<Option<Value>>,
+    /// The function the debugger view shows (its last `frame`, or a stop's
+    /// `view`), and the last step of one to its return, with that function
+    /// as `frame`: shown, though the function has left the stack, until
+    /// the program runs on, so a page opening later shows it too.
+    shown_frame: StdMutex<Option<Value>>,
+    last_step: StdMutex<Option<Value>>,
     /// The code regions of the latest run, to find functions by.
     regions: StdMutex<Vec<CodeRegion>>,
     /// Where breakpoints are kept between servers: every workspace's, by
@@ -151,18 +157,21 @@ impl Debugger {
             breakpoints: StdMutex::new(breakpoints),
             regions: StdMutex::new(Vec::new()),
             last_stop: StdMutex::new(None),
+            shown_frame: StdMutex::new(None),
+            last_step: StdMutex::new(None),
             runs: std::sync::atomic::AtomicU64::new(0),
             folder: StdMutex::new(None),
         }
     }
 
-    /// The latest state, then every event after it.
-    pub(super) fn subscribe(&self) -> (Value, broadcast::Receiver<Value>) {
+    /// The latest state (where the program is, then the last step of a
+    /// function to its return, if one is still shown), then every event
+    /// after it.
+    pub(super) fn subscribe(&self) -> (Vec<Value>, broadcast::Receiver<Value>) {
         let receiver = self.events.subscribe();
-        (
-            self.latest.lock().expect("debugger state").clone(),
-            receiver,
-        )
+        let mut state = vec![self.latest.lock().expect("debugger state").clone()];
+        state.extend(self.last_step.lock().expect("debugger last step").clone());
+        (state, receiver)
     }
 
     /// Where the latest run's adapter was when it crashed, if it wrote that.
@@ -201,7 +210,32 @@ impl Debugger {
             let latest = self.latest_stop(&event);
             *self.latest.lock().expect("debugger state") = latest;
         }
+        self.remember_step(&event);
         let _ = self.events.send(event);
+    }
+
+    /// Keeps the function the debugger view shows, and a step of it to its
+    /// return until the program runs on (see `last_step`).
+    fn remember_step(&self, event: &Value) {
+        let mut shown = self.shown_frame.lock().expect("debugger shown frame");
+        let mut step = self.last_step.lock().expect("debugger last step");
+        match (event["event"].as_str(), event["crossing"].as_str()) {
+            (Some("frame"), _) => *shown = Some(event.clone()),
+            (Some("stepped"), _) => {
+                let mut kept = event.clone();
+                kept["frame"] = shown.clone().unwrap_or(Value::Null);
+                *step = (!event["interrupted"].as_bool().unwrap_or(false)).then_some(kept);
+            }
+            (Some("stopped"), Some("step")) => {}
+            (Some("stopped"), _) => {
+                *shown = event.get("view").cloned();
+                *step = None;
+            }
+            (Some("running" | "started" | "building" | "idle" | "exited" | "failed"), _) => {
+                *step = None
+            }
+            _ => {}
+        }
     }
 
     /// What a page opening after `event` starts from: the event itself,
@@ -505,11 +539,31 @@ mod tests {
         debugger.publish(json!({ "event": "stopped", "crossing": "line", "instances": [1], "flows": [2], "stack": ["at"] }));
         debugger.publish(json!({ "event": "running" }));
         debugger.publish(json!({ "event": "stopped", "crossing": "step", "stack": ["on"] }));
-        let (latest, _) = debugger.subscribe();
+        let (state, _) = debugger.subscribe();
+        let latest = &state[0];
         assert_eq!(latest["instances"], json!([1]));
         assert_eq!(latest["stack"], json!(["on"]));
         assert_eq!(latest["crossing"], json!("step"));
         assert_eq!(latest["flows"], json!([]));
+    }
+
+    #[test]
+    fn a_page_opening_after_a_function_returned_sees_that_step_until_the_program_runs_on() {
+        let debugger = Debugger::new(PathBuf::from("/a"), None);
+        let view = json!({ "index": 0, "function": "app::draw" });
+        debugger.publish(json!({ "event": "stopped", "crossing": "function", "view": view }));
+        debugger.publish(json!({ "event": "stepped", "index": 0, "nodes": [] }));
+        debugger.publish(json!({ "event": "stopped", "crossing": "step" }));
+        let (state, _) = debugger.subscribe();
+        assert_eq!(state.len(), 2);
+        assert_eq!(state[1]["event"], json!("stepped"));
+        assert_eq!(state[1]["frame"], view);
+        debugger.publish(json!({ "event": "running" }));
+        assert_eq!(debugger.subscribe().0.len(), 1);
+        // One a breakpoint interrupted never returned: nothing to keep.
+        debugger.publish(json!({ "event": "stopped", "crossing": "line", "view": view }));
+        debugger.publish(json!({ "event": "stepped", "interrupted": true }));
+        assert_eq!(debugger.subscribe().0.len(), 1);
     }
 
     #[test]
