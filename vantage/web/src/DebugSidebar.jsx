@@ -50,7 +50,7 @@ function Value({ value, onMemory }) {
   );
 }
 
-function Values({ values, onMemory, empty }) {
+export function Values({ values, onMemory, empty }) {
   if (!values?.length) return <p className="empty-copy">{empty}</p>;
   return <ul className="debug-values top">{values.map((value, index) => <Value key={index} value={value} onMemory={onMemory} />)}</ul>;
 }

@@ -13,8 +13,9 @@ export const initialDebugState = {
   // The latest stop: where control crossed and what it carried.
   stop: null,
   // By key: a module's id (stop entering it), `module#function` (stop in
-  // that function), `@address:type` (stop when a method runs on that
-  // instance, this run only).
+  // that function), `module#L12` (stop whenever line 12 of its file runs),
+  // `@address:type` (stop when a method runs on that instance, this run
+  // only).
   breakpoints: new Set(),
   memory: null,
   // Textures read back at this stop, by the recorder's id.
@@ -41,6 +42,11 @@ export function debugReducer(state, event) {
     case "running":
       return { ...state, status: "running", target: event.target ?? state.target, message: null };
     case "stopped":
+      // A step reads only where it ended and the variables there: the
+      // program's instances, GPU and data flows stay as the last stop's.
+      if (event.crossing === "step" && state.stop) {
+        return { ...state, status: "stopped", stop: { ...state.stop, ...event, flows: [] }, memory: null };
+      }
       return { ...state, status: "stopped", stop: event, memory: null, textures: {}, buffers: {}, owners: withGpuOwners(state.owners, event) };
     case "texture":
       // What a texture held before the step, beside what it holds now.
@@ -84,6 +90,8 @@ export function useDebugger() {
     debugProgram: useCallback((program) => post("/api/debug/start", { program }), [post]),
     resume: useCallback(() => post("/api/debug/command", { cmd: "continue" }), [post]),
     pause: useCallback(() => post("/api/debug/command", { cmd: "pause" }), [post]),
+    // A line on from a stop: "over" calls, "into" them, or "out" of the function.
+    step: useCallback((kind) => post("/api/debug/command", { cmd: "step", kind }), [post]),
     stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),
     readMemory: useCallback((address, size) => post("/api/debug/command", { cmd: "memory", address, size }), [post]),
     readBuffer: useCallback((id) => post("/api/debug/command", { cmd: "buffer", id }), [post]),

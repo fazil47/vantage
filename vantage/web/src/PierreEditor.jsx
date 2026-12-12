@@ -78,8 +78,8 @@ export default function PierreEditor({
   commands,
   changes,
   showChanges = false,
-  breakableLines,
   breakpointLines,
+  currentLine,
   onLineNumberClick,
 }) {
   const [editor, setEditor] = useState(undefined);
@@ -145,8 +145,8 @@ export default function PierreEditor({
     const root = frame?.querySelector("diffs-container")?.shadowRoot;
     if (!root || !editor) return;
     if (!root.adoptedStyleSheets.includes(breakSheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, breakSheet];
-    breakSheet.replaceSync(breakpointStyles(breakableLines ?? [], breakpointLines ?? []));
-  }, [frame, editor, breakableLines, breakpointLines, breakSheet]);
+    breakSheet.replaceSync(onLineNumberClick ? breakpointStyles(breakpointLines ?? [], currentLine) : "");
+  }, [frame, editor, breakpointLines, currentLine, breakSheet, onLineNumberClick]);
   const lineClick = useRef(onLineNumberClick);
   lineClick.current = onLineNumberClick;
   const options = useMemo(() => ({ ...fileOptions, onLineNumberClick: (event) => lineClick.current?.(event.lineNumber - 1) }), []);

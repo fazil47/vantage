@@ -15,15 +15,20 @@ workspace frame above is the caller. Every workspace function has a
 breakpoint just after its prologue, where its arguments can be read, enabled
 when a breakpoint the page set could stop there.
 
-Breakpoints are of three kinds: a module's, which stops where control
-crosses into it; a function's, which stops whenever it is called; and an
-instance's, which stops when one of its type's methods is called on it.
+Breakpoints are of four kinds: a module's, which stops where control
+crosses into it; a function's, which stops whenever it is called; an
+instance's, which stops when one of its type's methods is called on it;
+and a line's, which stops whenever that line runs. From a stop, the
+stopped thread can step a line at a time, over calls, into them, or out of
+its function, within the workspace's code.
 
 Commands:
   {"cmd": "start", "program", "args", "cwd", "regions", "skip", "output",
    "functions", "modules", "function_breakpoints", "instance_breakpoints"}
   {"cmd": "breakpoints", "modules": [...], "function_breakpoints":
-   [{"file", "lines"}], "instance_breakpoints": [{"address", "type"}]}
+   [{"file", "lines"}], "instance_breakpoints": [{"address", "type"}],
+   "line_breakpoints": [{"file", "line"}]}
+  {"cmd": "step", "kind": "over" | "into" | "out"}  a line, from a stop
   {"cmd": "continue"}  to the next breakpoint
   {"cmd": "pause"}     stops the program wherever it is
   {"cmd": "memory", "address", "size"}
@@ -64,6 +69,9 @@ MAX_VARIABLES = 16
 READ_SECONDS = 1.5
 deadline = [float("inf")]
 MAX_MEMORY = 4096
+# How many times a step steps out of code outside the workspace's, back to
+# the workspace's.
+MAX_STEP_OUTS = 16
 
 
 def send(event):
@@ -449,6 +457,11 @@ class Flows:
         for number in self.breakpoints:
             self.session.target.FindBreakpointByID(number).SetEnabled(True)
 
+    def disarm(self):
+        """No function's breakpoint, while the program steps."""
+        for number in self.breakpoints:
+            self.session.target.FindBreakpointByID(number).SetEnabled(False)
+
     def stopped(self):
         """Reads every thread stopped at a function's breakpoint; whether
         that was all the stop was, and the program is to run on."""
@@ -726,6 +739,8 @@ class Session:
         # Each function breakpoint's id to its function: module, file, line
         # of its start, and name.
         self.functions = {}
+        # Each line breakpoint's id, by its file and line.
+        self.lines = {}
         self.sources = {}  # path -> its lines, to tell the compiler's code
         self.place_breakpoints()
         self.want(command)
@@ -846,6 +861,8 @@ class Session:
                 first, last = place["lines"]
                 if os.path.realpath(place["file"]) == function["file"] and first <= function["line"] <= last:
                     self.wanted_functions.add(number)
+        # Set by `enable`, on the thread running the program, as lldb wants.
+        self.wanted_lines = {(os.path.realpath(place["file"]), place["line"]) for place in command.get("line_breakpoints", [])}
         self.instances = {}
         for instance in command.get("instance_breakpoints", []):
             for number, function in self.functions.items():
@@ -857,6 +874,12 @@ class Session:
             for breakpoint in breakpoints:
                 number = breakpoint.GetID()
                 breakpoint.SetEnabled(module in self.wanted or number in self.wanted_functions or number in self.instances)
+        # The lines' breakpoints, made or deleted to match the wanted ones.
+        for place in list(self.lines):
+            if place not in self.wanted_lines:
+                self.target.BreakpointDelete(self.lines.pop(place))
+        for place in self.wanted_lines - set(self.lines):
+            self.lines[place] = self.target.BreakpointCreateByLocation(place[0], place[1]).GetID()
 
     def why_stop(self, thread):
         """Why a stop at the workspace's breakpoints is one to report: a
@@ -867,6 +890,8 @@ class Session:
         numbers = []
         if reason == lldb.eStopReasonBreakpoint:
             numbers = [thread.GetStopReasonDataAtIndex(index) for index in range(0, thread.GetStopReasonDataCount(), 2)]
+        if any(number in self.lines.values() for number in numbers):
+            return "line"
         if any(number in self.wanted_functions for number in numbers):
             return "function"
         frame = thread.GetFrameAtIndex(0)
@@ -1035,6 +1060,61 @@ class Session:
                 self.report(thread, why)
                 return
 
+    def step(self, kind):
+        """Runs the stopped thread a line on: over calls, into them, or out
+        of its function; within the workspace's code, stepping out of any
+        other code it lands in. Only the step stops it, or a line's
+        breakpoint on the way; the plugins' own breakpoints are read and
+        passed, and the program's other threads run meanwhile."""
+        thread = self.thread()
+        if thread is None or not thread.IsValid():
+            send({"event": "error", "message": "no thread to step"})
+            return
+        self.pinned = thread
+        # The modules', functions', instances' and data flows' breakpoints
+        # wait for the next continue; lines' and the plugins' stay.
+        for breakpoints in self.breakpoints.values():
+            for breakpoint in breakpoints:
+                breakpoint.SetEnabled(False)
+        self.flows.disarm()
+        moves = {"over": thread.StepOver, "into": thread.StepInto, "out": thread.StepOut}
+        if not self.step_once(thread, moves.get(kind, thread.StepOver)):
+            return
+        for _ in range(MAX_STEP_OUTS):
+            if self.module_of(thread.GetFrameAtIndex(0)) is not None:
+                break
+            if not self.step_once(thread, thread.StepOut):
+                return
+        self.report_step(thread)
+
+    def step_once(self, thread, move):
+        """One step, through the plugins' breakpoints it meets; False if the
+        program ended."""
+        move()
+        while True:
+            if self.exited():
+                return False
+            if thread.GetStopReason() == lldb.eStopReasonBreakpoint and self.plugin_stop(thread):
+                # The step's plan is still the thread's: it goes on.
+                self.process.Continue()
+                continue
+            return True
+
+    def report_step(self, thread):
+        """Where a step ended: the stack, and the variables there. The
+        program's instances are not walked again (it takes a second); they
+        stay as the last stop showed them."""
+        frame = thread.GetFrameAtIndex(0)
+        stack = self.stack(thread)
+        send({
+            "event": "stopped",
+            "crossing": "step",
+            "module": stack[0]["module"] if stack else None,
+            "from": None,
+            "stack": stack,
+            "values": variables(frame, locals=True),
+        })
+
     def memory(self, address, size):
         size = max(0, min(int(size), MAX_MEMORY))
         error = lldb.SBError()
@@ -1108,6 +1188,8 @@ def main():
                 session.run_to_crossing()
             elif kind == "memory":
                 session.memory(command["address"], command["size"])
+            elif kind == "step":
+                session.step(command.get("kind", "over"))
             elif kind == "stop":
                 session.stop()
                 send({"event": "exited", "code": None})

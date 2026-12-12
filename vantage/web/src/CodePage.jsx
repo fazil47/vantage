@@ -5,7 +5,8 @@ import { lineChanges, markStaged } from "./gitChanges.js";
 import LocationPicker from "./LocationPicker.jsx";
 import useHelixSetting from "./helixSetting.js";
 import PierreEditor from "./PierreEditor.jsx";
-import { useDebugger } from "./useDebugger.js";
+import { shortFunction, useDebugger } from "./useDebugger.js";
+import { Values } from "./DebugSidebar.jsx";
 
 const NAVIGATION_LABELS = {
   definition: "definition",
@@ -121,11 +122,30 @@ function LanguageServer({ moduleId, testFile, lookups }) {
 }
 
 // The source of module `moduleId`, or `testFile` if it is one of the module's test files.
+// While the debugger is stopped: where, and the controls to run on, or a
+// line on, from there. Steps run in this view, which follows them.
+function DebugStrip({ debug, here, showVariables, onShowVariables, onRun }) {
+  return (
+    <div className="code-debug-strip" role="toolbar" aria-label="Debugger">
+      <span className="code-debug-where">
+        {here ? <>Stopped in <code>{shortFunction(here.function, here.module)}</code>, line {here.line}</> : "Stopped outside the workspace's code"}
+      </span>
+      <button type="button" onClick={() => onRun(debug.resume)} title="Run to the next breakpoint">Continue</button>
+      <button type="button" onClick={() => onRun(() => debug.step("over"))} title="Run this line, calls and all">Step over</button>
+      <button type="button" onClick={() => onRun(() => debug.step("into"))} title="Into the call on this line, if it is the workspace's code">Step into</button>
+      <button type="button" onClick={() => onRun(() => debug.step("out"))} title="Run to where this function returns">Step out</button>
+      <button type="button" className={showVariables ? "toggle active" : "toggle"} aria-pressed={showVariables} onClick={() => onShowVariables(!showVariables)}>Variables</button>
+      <a className="back-link" href={routes.graph()}>Instances</a>
+    </div>
+  );
+}
+
 // Leaving a source page goes back to the module, in the module graph.
 export default function CodePage({ moduleId, testFile, folder, workspaceRevision }) {
   const back = { href: routes.graph({ focus: moduleId }), label: moduleId };
-  // Function breakpoints from the gutter: a click on a function's first
-  // line number sets or clears the one its module's sidebar lists.
+  // Breakpoints from the gutter: a click on a line number sets or clears
+  // one there; on a function's first line, the function's, as its module's
+  // sidebar lists it.
   const debug = useDebugger();
   const [functions, setFunctions] = useState([]);
   useEffect(() => {
@@ -138,14 +158,28 @@ export default function CodePage({ moduleId, testFile, folder, workspaceRevision
       current = false;
     };
   }, [moduleId, testFile, workspaceRevision]);
-  const breakable = useMemo(() => {
-    const keys = new Map(functions.map((function_) => [function_.line, `${moduleId}#${function_.name}`]));
-    return { keys, lines: [...keys.keys()] };
-  }, [functions, moduleId]);
-  const breakpointLines = useMemo(
-    () => breakable.lines.filter((line) => debug.state.breakpoints.has(breakable.keys.get(line))),
-    [breakable, debug.state.breakpoints],
+  const functionKeys = useMemo(
+    () => new Map(functions.map((function_) => [function_.line, `${moduleId}#${function_.name}`])),
+    [functions, moduleId],
   );
+  const lineKey = (line) => functionKeys.get(line) ?? `${moduleId}#L${line + 1}`;
+  const breakpointLines = useMemo(() => {
+    const lines = [];
+    for (const [line, key] of functionKeys) if (debug.state.breakpoints.has(key)) lines.push(line);
+    for (const key of debug.state.breakpoints) {
+      const name = key.startsWith(`${moduleId}#`) ? key.slice(moduleId.length + 1) : "";
+      if (/^L\d+$/.test(name)) lines.push(Number(name.slice(1)) - 1);
+    }
+    return lines;
+  }, [functionKeys, debug.state.breakpoints, moduleId]);
+  // Where a stopped thread is, if it is in this module's code.
+  const stopped = debug.state.status === "stopped" ? debug.state.stop : null;
+  const here = stopped?.stack?.[0];
+  const currentLine = !testFile && here?.module === moduleId ? here.line - 1 : null;
+  // After a step or continue from this page, the page follows where it
+  // stopped: to its line here, or to its module's code.
+  const following = useRef(false);
+  const [showVariables, setShowVariables] = useState(true);
   const [source, setSource] = useState(null);
   const [file, setFile] = useState(null);
   const [generation, setGeneration] = useState(0);
@@ -431,6 +465,19 @@ export default function CodePage({ moduleId, testFile, folder, workspaceRevision
     return () => cancelAnimationFrame(frame);
   }, [editor, helixEnabled]);
 
+  // Following a step: its line here, or its module's code.
+  useEffect(() => {
+    if (!following.current || !here) return;
+    following.current = false;
+    const line = here.line - 1;
+    if (here.module === moduleId && !testFile) {
+      if (helixEnabled) helixActions.current?.jumpTo({ start: { line, character: 0 }, end: { line, character: 0 } }, { record: false, reveal: "centerIfHidden" });
+      else editor?.setViewState({ selections: [{ start: { line, character: 0 }, end: { line, character: 0 }, direction: 1 }] });
+      return;
+    }
+    openLocation({ module: here.module, line, character: 0, end_line: line, end_character: 0 });
+  }, [stopped]);
+
   // A page restored from the back-forward cache is not leaving anymore.
   useEffect(() => {
     const pageshow = (event) => {
@@ -483,13 +530,20 @@ export default function CodePage({ moduleId, testFile, folder, workspaceRevision
         changes={changes}
         showChanges={showChanges}
         statusExtra={<LanguageServer moduleId={moduleId} testFile={testFile} lookups={lookups} />}
-        breakableLines={breakable.lines}
         breakpointLines={breakpointLines}
-        onLineNumberClick={(line) => {
-          const key = breakable.keys.get(line);
-          if (key) debug.toggleBreakpoint(key);
-        }}
+        currentLine={currentLine}
+        onLineNumberClick={testFile ? undefined : (line) => debug.toggleBreakpoint(lineKey(line))}
       />
+      {stopped && !testFile && (
+        <DebugStrip debug={debug} here={here} showVariables={showVariables} onShowVariables={setShowVariables}
+          onRun={(run) => { following.current = true; run(); }} />
+      )}
+      {stopped && showVariables && !testFile && (
+        <aside className="code-debug-panel" aria-label="Variables">
+          <h3>{here ? shortFunction(here.function, here.module) : "Variables"}</h3>
+          <Values values={stopped.values} onMemory={() => {}} empty="No variables here." />
+        </aside>
+      )}
       {picker && (
         <LocationPicker
           title={picker.title}

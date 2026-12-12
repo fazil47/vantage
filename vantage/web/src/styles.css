@@ -385,3 +385,11 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .debug-parts { display: grid; gap: 0.15rem; margin: 0.35rem 0 0.2rem 1.2rem; padding: 0; list-style: none; font-size: 0.78rem; }
 .debug-parts li { overflow-wrap: anywhere; }
 .debug-parts span { color: var(--text-muted, var(--text)); font-family: IBM Plex Mono, ui-monospace, monospace; }
+
+/* The code view while the debugger is stopped. */
+.code-debug-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; padding: 0.4rem max(16px, 0.75rem); border-top: 1px solid var(--border-strong); background: var(--surface); }
+.code-debug-where { flex: 1; min-width: 12rem; font-size: 0.85rem; }
+.code-debug-panel { position: fixed; top: 4.25rem; right: 0.75rem; bottom: 6rem; z-index: 5; width: min(360px, calc(100% - 1.5rem)); padding: 0.75rem 0.9rem; overflow: auto; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 12px 32px rgb(0 0 0 / 0.22); }
+.code-debug-panel h3 { margin: 0 0 0.5rem; font-size: 0.9rem; }
+.button-link { display: inline-flex; align-items: center; padding: 0.48rem 0.78rem; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--button); color: var(--text); text-decoration: none; }
+.button-link:hover { background: var(--button-hover); border-color: var(--border-hover); }

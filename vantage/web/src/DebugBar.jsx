@@ -2,7 +2,7 @@
 // and a pop-up with what the program wrote and why a run failed.
 import { useEffect, useState } from "react";
 
-import { apiUrl } from "./api.js";
+import { apiUrl, routes } from "./api.js";
 import { shortFunction } from "./useDebugger.js";
 
 // A stop's changes in a few words.
@@ -30,6 +30,8 @@ function Headline({ state, onSelectModule }) {
   const extra = changeSummary(stop);
   if (stop.crossing === "pause") return here ? <>Paused in {at}{extra}</> : <>Paused, outside the workspace's code{extra}</>;
   if (stop.crossing === "function") return <>Stopped in {at}, at its breakpoint{extra}</>;
+  if (stop.crossing === "line") return <>Stopped in {at}, at the breakpoint on line {here?.line}{extra}</>;
+  if (stop.crossing === "step") return <>Stepped to line {here?.line} of {at}</>;
   if (stop.crossing === "instance") return <>Stopped in {at}, running on an instance with a breakpoint{extra}</>;
   if (!stop.from) return <>Entered {at}</>;
   return <>Entered {at} from {place(caller?.module === stop.from ? caller.function : null, stop.from)}{extra}</>;
@@ -70,6 +72,10 @@ export default function DebugBar({ debug, view, onView, onSelectModule }) {
       <span className={`debug-status ${state.status}`}><Headline state={state} onSelectModule={onSelectModule} /></span>
       {state.message && state.status !== "failed" && <span className="form-error">{state.message}</span>}
       <span className="debug-controls">
+        {stopped && state.stop?.stack?.[0] && (
+          <a className="button-link" href={routes.code(state.stop.stack[0].module, { line: state.stop.stack[0].line - 1 })}
+            title="This line in the code view, to step from">Code</a>
+        )}
         {stopped && (
           <span className="debug-view-switch" role="group" aria-label="View">
             <button type="button" className={view === "instances" ? "toggle active" : "toggle"} aria-pressed={view === "instances"} onClick={() => onView("instances")}

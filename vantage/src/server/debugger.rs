@@ -44,6 +44,11 @@ pub(super) enum Request {
     Continue,
     /// Stop the running program wherever it is.
     Pause,
+    /// From a stop, run the stopped thread a line on: `over` calls, `into`
+    /// them, or `out` of its function.
+    Step {
+        kind: StepKind,
+    },
     Stop,
     Memory {
         address: u64,
@@ -65,6 +70,14 @@ pub(super) enum Request {
     },
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum StepKind {
+    Over,
+    Into,
+    Out,
+}
+
 pub(super) struct Debugger {
     root: PathBuf,
     session: Mutex<Option<Session>>,
@@ -73,7 +86,8 @@ pub(super) struct Debugger {
     latest: StdMutex<Value>,
     /// The breakpoints, by key: a module's id, to stop where control enters
     /// it; `module#name`, to stop in that function of it (`Type::method`
-    /// for a method); and `@address:type`, to stop when a method runs on
+    /// for a method); `module#L12`, to stop whenever line 12 (from 1) of
+    /// its file runs; and `@address:type`, to stop when a method runs on
     /// that instance, at that address, of that type. Instances' are this
     /// run's only; the others are kept between runs.
     breakpoints: StdMutex<BTreeSet<String>>,
@@ -196,13 +210,20 @@ impl Debugger {
             .iter()
             .filter(|key| !key.contains('#') && !key.starts_with('@'))
             .collect::<Vec<_>>();
-        let functions = keys
+        let regions = self.regions.lock().expect("debugger regions").clone();
+        let (lines, functions): (Vec<_>, Vec<_>) = keys
             .iter()
             .filter(|key| !key.starts_with('@'))
             .filter_map(|key| key.split_once('#'))
+            .partition(|(_, name)| line_number(name).is_some());
+        let functions = rust::function_places(&regions, &functions);
+        let lines = lines
+            .into_iter()
+            .filter_map(|(module, name)| {
+                let file = rust::module_file(&regions, module)?;
+                Some(json!({ "file": file, "line": line_number(name)? }))
+            })
             .collect::<Vec<_>>();
-        let functions =
-            rust::function_places(&self.regions.lock().expect("debugger regions"), &functions);
         let instances = keys
             .iter()
             .filter_map(|key| key.strip_prefix('@')?.split_once(':'))
@@ -215,6 +236,7 @@ impl Debugger {
             "modules": modules,
             "function_breakpoints": functions,
             "instance_breakpoints": instances,
+            "line_breakpoints": lines,
         })
     }
 
@@ -347,6 +369,15 @@ impl Debugger {
                 json!({ "cmd": "continue" })
             }
             Request::Pause => json!({ "cmd": "pause" }),
+            Request::Step { kind } => {
+                self.publish(json!({ "event": "running" }));
+                let kind = match kind {
+                    StepKind::Over => "over",
+                    StepKind::Into => "into",
+                    StepKind::Out => "out",
+                };
+                json!({ "cmd": "step", "kind": kind })
+            }
             Request::Memory { address, size } => {
                 json!({ "cmd": "memory", "address": address, "size": size })
             }
@@ -387,6 +418,12 @@ async fn send(session: &mut Session, message: Value) -> anyhow::Result<()> {
         .write_all(line.as_bytes())
         .await
         .context("the debugger has ended")
+}
+
+/// The line a breakpoint key's part after `#` names (`L12`, from 1), if it
+/// names one rather than a function.
+fn line_number(name: &str) -> Option<usize> {
+    name.strip_prefix('L')?.parse().ok()
 }
 
 /// The functions of module `module` in `regions`, to set breakpoints on.
@@ -430,6 +467,13 @@ fn tail(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tells_a_line_breakpoint_from_a_functions() {
+        assert_eq!(line_number("L12"), Some(12));
+        assert_eq!(line_number("Graph::render"), None);
+        assert_eq!(line_number("Load"), None);
+    }
 
     #[tokio::test]
     async fn keeps_each_workspaces_breakpoints_for_the_next_server() {

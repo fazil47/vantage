@@ -53,6 +53,14 @@ fn module_at<'a>(regions: &'a [CodeRegion], file: &Path, line: usize) -> Option<
         .map(|(_, region)| region.module.as_str())
 }
 
+/// The file module `module`'s code is in.
+pub(super) fn module_file(regions: &[CodeRegion], module: &str) -> Option<PathBuf> {
+    regions
+        .iter()
+        .find(|region| region.module == module)
+        .map(|region| region.file.clone())
+}
+
 /// The functions of module `module`, its public ones first.
 pub(super) fn functions(regions: &[CodeRegion], module: &str) -> Vec<FunctionDefinition> {
     let files = regions
