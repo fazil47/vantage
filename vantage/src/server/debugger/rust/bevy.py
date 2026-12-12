@@ -131,6 +131,12 @@ class Plugin:
         return None
 
     @staticmethod
+    def role(type_name):
+        """A system's `Commands` are what it outputs: what it queues is
+        done after it."""
+        return "output" if type_name.split("<", 1)[0] == "bevy_ecs::system::commands::Commands" else None
+
+    @staticmethod
     def container(type_name):
         """A `World` holds its entities' components, resources included."""
         return "bevy_ecs" if type_name == WORLD else None

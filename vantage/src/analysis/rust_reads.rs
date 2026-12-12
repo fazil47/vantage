@@ -1,8 +1,8 @@
 //! What each Rust function does with its parameters, read from its code
-//! alone, for the debugger's data-flow arrows: which of the parameters'
-//! fields (or which parameters, whole) its body uses, and which it only
-//! hands on to another call (`helper(self.device)`), which are left out,
-//! as the function they are handed to uses them, or does not.
+//! alone, for the debugger: which of the parameters' fields (or which
+//! parameters, whole) its body uses, whether it reads them, assigns them,
+//! or hands them on to another call (`helper(self.device)`), which counts
+//! as a use too.
 
 use std::path::{Path, PathBuf};
 
@@ -265,9 +265,18 @@ impl Uses<'_> {
 
     fn arguments<'ast>(&mut self, arguments: impl Iterator<Item = &'ast syn::Expr>) {
         for argument in arguments {
-            if !self.handed_on(argument) {
-                self.visit_expr(argument);
+            // Handed on whole (`&input.ui`): used as it is.
+            if self.handed_on(argument) {
+                let mut inner = argument;
+                while let syn::Expr::Reference(reference) = inner {
+                    inner = &reference.expr;
+                }
+                if let Some(path) = self.path(inner) {
+                    self.record(path, inner, false);
+                    continue;
+                }
             }
+            self.visit_expr(argument);
         }
     }
 
@@ -391,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_the_parameter_fields_a_body_uses_not_those_it_hands_on() {
+    fn finds_the_parameter_fields_a_body_uses_those_it_hands_on_too() {
         let found = uses(
             "fn render(input: Input, mut out: Out, parts: Parts) {
                 let device = &input.device;
@@ -408,6 +417,8 @@ mod tests {
                 ("parts.a".to_owned(), false),
                 ("parts.b".to_owned(), false),
                 ("input.queue".to_owned(), false),
+                ("input.target".to_owned(), false),
+                ("input.ui".to_owned(), false),
                 ("out.count".to_owned(), true),
                 ("input.label".to_owned(), false),
             ]

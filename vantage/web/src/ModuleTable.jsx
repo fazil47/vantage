@@ -3,7 +3,6 @@
 // unchanged, and deleted, a row each, name and value.
 
 import { debugNode } from "./debugView.js";
-import { instanceName } from "./instanceGraph.js";
 import { resourceName, resourceSize, TextureImage } from "./GpuView.jsx";
 
 // How large a texture's thumbnail is read, on its longer side, and how
@@ -30,9 +29,6 @@ export function tablesByNode(workspace, stop, owners) {
     if (!byNode.has(node)) byNode.set(node, []);
     byNode.get(node).push(row);
   };
-  // The instances of each module's types (a library container, such as a
-  // bevy World, is no module's).
-  for (const row of stop.instances ?? []) add(row.module, { ...row, kind: "value", ...instanceText(row) });
   const gpu = stop.gpu;
   if (gpu) {
     const step = { created: [], modified: [], pending: [], possibly: [], destroyed: [], ...gpu.step };
@@ -54,19 +50,6 @@ export function tablesByNode(workspace, stop, owners) {
   return byNode;
 }
 
-// An instance's row text: its own value if it has one (an enum's), else
-// what changed in it, or how many fields it has; a struct's own text is
-// not read (see `Values` in the adapter), its fields are.
-export function instanceText(row) {
-  if (row.value) return {};
-  const fields = Object.keys(row.parts ?? {}).length;
-  const changed = row.changes?.length ?? 0;
-  const value = changed
-    ? `${changed} field${changed === 1 ? "" : "s"} changed`
-    : fields ? `${fields} field${fields === 1 ? "" : "s"}` : "";
-  return { value, before: null };
-}
-
 // A GPU resource's row at a stop, marked by what the step did to it.
 export function gpuRow(gpu, id) {
   const step = { created: [], modified: [], pending: [], ...gpu.step };
@@ -79,21 +62,6 @@ export function gpuRow(gpu, id) {
   const image = pending ? null : resource.standIn?.texture ?? (resource.unreadable ? null : id);
   const value = pending ? `${resourceSize(resource)} · the GPU hasn't run it yet` : resourceSize(resource);
   return { key: id, kind: "gpu", id, image, status, pending, group: resource.group, name: resourceName(gpu.resources, id), type: resource.kind, value };
-}
-
-// The rows of some instances (a node of the instance graph's): each
-// instance, and each GPU resource one of them holds.
-export function instanceRows(stop, instances) {
-  const rows = instances.map((row) => {
-    // By where it was found, and in which function's variable.
-    const { name, function: owner } = instanceName(row);
-    return { ...row, kind: "value", ...instanceText(row), name: owner ? `${name} (in ${owner})` : name };
-  });
-  const resources = stop?.gpu?.resources ?? {};
-  for (const id of new Set(instances.flatMap((instance) => instance.gpu ?? []))) {
-    if (resources[id] && !resources[id].hidden) rows.push(gpuRow(stop.gpu, id));
-  }
-  return rows;
 }
 
 // A band's rows, with those a plugin grouped (wgpu's own resources, say)

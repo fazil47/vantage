@@ -78,8 +78,8 @@ export default function DebugBar({ debug, view, onView, onSelectModule }) {
         )}
         {stopped && (
           <span className="debug-view-switch" role="group" aria-label="View">
-            <button type="button" className={view === "instances" ? "toggle active" : "toggle"} aria-pressed={view === "instances"} onClick={() => onView("instances")}
-              title="The program's instances at this stop, by type and what holds them">Instances</button>
+            <button type="button" className={view === "debugger" ? "toggle active" : "toggle"} aria-pressed={view === "debugger"} onClick={() => onView("debugger")}
+              title="The function control is in, with what it was given">Debugger</button>
             <button type="button" className={view === "modules" ? "toggle active" : "toggle"} aria-pressed={view === "modules"} onClick={() => onView("modules")}
               title="The modules, with the call stack and what changed">Modules</button>
           </span>

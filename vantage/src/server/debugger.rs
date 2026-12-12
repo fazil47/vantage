@@ -54,6 +54,15 @@ pub(super) enum Request {
         address: u64,
         size: u64,
     },
+    /// The debugger view of frame `index` of the stopped thread's stack.
+    Frame {
+        index: u64,
+    },
+    /// Run frame `index` of the stopped thread's stack to its return,
+    /// telling what its data structures were and are.
+    StepFrame {
+        index: u64,
+    },
     /// Read an instance in full: the value of type `type` at `address`,
     /// answered as a `value` event with `key`.
     Value {
@@ -422,6 +431,11 @@ impl Debugger {
             }
             Request::Memory { address, size } => {
                 json!({ "cmd": "memory", "address": address, "size": size })
+            }
+            Request::Frame { index } => json!({ "cmd": "frame", "index": index }),
+            Request::StepFrame { index } => {
+                self.publish(json!({ "event": "running" }));
+                json!({ "cmd": "step_frame", "index": index })
             }
             Request::Value { address, kind, key } => {
                 json!({ "cmd": "value", "address": address, "type": kind, "key": key })

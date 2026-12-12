@@ -63,32 +63,50 @@ describe("a data-flow arrow's sidebar", () => {
   });
 });
 
-describe("instance rows in a module's table", () => {
-  it("say what changed, or how many fields there are, for a struct with no text of its own", async () => {
-    const { instanceText } = await import("./ModuleTable.jsx");
-    expect(instanceText({ value: "", parts: { a: "1", b: "2" }, changes: [{ path: "a" }] })).toEqual({ value: "1 field changed", before: null });
-    expect(instanceText({ value: "", parts: { a: "1", b: "2" } })).toEqual({ value: "2 fields", before: null });
-    expect(instanceText({ value: "Some(3)" })).toEqual({});
-  });
-});
+describe("the debugger view", () => {
+  const frame = {
+    index: 0, function: "renderer_wgpu::render_graph::color_pass::render_triangle", module: "renderer_wgpu::render_graph::color_pass",
+    file: "/w/color_pass.rs", line: 187,
+    nodes: [
+      { key: "a", type: "renderer_wgpu::resources::RenderDevice", path: "input.device", side: "input", uses: [{ path: "input.device.0", line: 188, assigned: false }], value: { name: "*value", type: "RenderDevice", value: "{}", children: [] } },
+      { key: "b", type: "bevy_ecs::system::commands::Commands", path: "commands", side: "output", uses: [], value: { name: "commands", type: "Commands", value: "{}", children: [] } },
+      { key: "c", type: "app::Graph", path: "self", side: "inout", uses: [], value: { name: "self", type: "Graph", value: "{}", children: [] } },
+    ],
+  };
 
-describe("InstanceSidebar", () => {
-  it("shows the frames running on a group's instances, with the variables where control is", async () => {
-    const { InstanceSidebar } = await import("./DebugSidebar.jsx");
-    const stop = {
-      crossing: "function",
-      instances: [{ key: "g", type: "app::Graph", module: "app", name: "update:self", address: 64, holders: [], status: "unchanged", parts: {} }],
-      frames: [{ key: "frame:0", index: 0, function: "<app::Graph>::update", module: "app", file: "/w/app/src/lib.rs", line: 7, receiver: 64 }],
-      values: [{ name: "self", type: "app::Graph *", value: "{}", children: [] }],
+  it("puts what is only lent on the left, what it can change below, and its output on the right", async () => {
+    const { functionNodes, functionPlaces } = await import("./FunctionView.jsx");
+    const nodes = functionNodes(frame, null);
+    const places = functionPlaces(nodes, 200);
+    expect(places.get("a").x).toBeLessThan(0);
+    expect(places.get("b").x).toBeGreaterThan(0);
+    expect(places.get("c").y).toBeGreaterThan(0);
+    expect(nodes.map((node) => node.label)).toEqual(["RenderDevice", "Commands", "Graph"]);
+  });
+
+  it("shows a step's result on the frame it stepped: what changed, what it returned, the GPU work", async () => {
+    const { functionNodes } = await import("./FunctionView.jsx");
+    const stepped = {
+      index: 0, nodes: [{ ...frame.nodes[1], changed: true, changes: [{ path: "commands.queue", before: "0", after: "1" }] }],
+      returned: { name: "", type: "core::result::Result<(), Box<dyn Error>>", value: "Ok(())" },
+      gpu: { resources: { t: { kind: "texture", label: "Surface texture" } }, step: { created: [], modified: ["t"], pending: [] } },
     };
-    const debug = { state: { ...initialDebugState, stop, status: "stopped" }, readValue() {}, readMemory() {}, readBuffer() {}, readTexture() {}, toggleBreakpoint() {} };
-    const html = renderToString(<InstanceSidebar pick="group:app::Graph ⟵ " stop={stop} debug={debug} workspace={{ modules: [] }} />);
-    expect(html).toContain("On the call stack");
-    expect(html).toContain("&lt;Graph&gt;::update");
-    expect(html).toContain("Given to it");
-    // Its instances' values and resources, as a table.
-    expect(html).toContain("Values and resources");
-    expect(html).toContain("self (in update)");
-    expect(html).not.toContain("frame:");
+    const nodes = functionNodes(frame, stepped);
+    expect(nodes.map((node) => [node.label, node.side, Boolean(node.changed)])).toEqual([
+      ["Commands", "output", true], ["Result", "output", true], ["Surface texture", "output", true],
+    ]);
+    // Another frame than the one stepped shows its own structures.
+    expect(functionNodes({ ...frame, index: 3 }, stepped)).toHaveLength(3);
+  });
+
+  it("says in the sidebar what a structure is, what its code uses of it, and its breakpoint", async () => {
+    const { FunctionSidebar } = await import("./DebugSidebar.jsx");
+    const debug = { state: { ...initialDebugState, status: "stopped", frame, stop: { frames: [frame], values: [] } }, readValue() {}, readMemory() {}, readBuffer() {}, readTexture() {}, toggleBreakpoint() {} };
+    const html = renderToString(<FunctionSidebar pick="a" debug={debug} />);
+    expect(html).toContain("Lent to it");
+    expect(html).toContain("input.device.0");
+    expect(html).toMatch(/line (<!-- -->)?188/);
+    // The value named by where it is, not lldb's `*value`.
+    expect(html).not.toContain("*value");
   });
 });

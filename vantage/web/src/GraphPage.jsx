@@ -8,8 +8,8 @@ import DebugBar from "./DebugBar.jsx";
 import { tablesByNode } from "./ModuleTable.jsx";
 import { debugNode } from "./debugView.js";
 import Properties from "./Properties.jsx";
-import DebugSidebar, { DataFlowSidebar, flowSummary, InstanceSidebar } from "./DebugSidebar.jsx";
-import InstanceGraph from "./InstanceGraph.jsx";
+import DebugSidebar, { DataFlowSidebar, flowSummary, FunctionSidebar } from "./DebugSidebar.jsx";
+import FunctionView from "./FunctionView.jsx";
 import { graphGestures } from "./graphGestures.js";
 import { shortFunction, useDebugger } from "./useDebugger.js";
 import { boxId, boxName, graphElements, shownModule } from "./graph.js";
@@ -374,12 +374,12 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   const { breakpoints, stop, owners } = debug.state;
   useEffect(() => setFlowPick(null), [stop]);
   const debugging = debug.state.status !== "idle";
-  // At a stop, the program's instances, or the modules (see InstanceGraph).
-  const [view, setView] = useState("instances");
+  // At a stop, the debugger view (see FunctionView), or the modules.
+  const [view, setView] = useState("debugger");
   const [instancePick, setInstancePick] = useState(null);
   // The instances stay shown while the program runs on, as the last stop
   // left them (dimmed), so the view never changes but when switched.
-  const showInstances = debugging && Boolean(stop) && view === "instances";
+  const showInstances = debugging && Boolean(stop) && view === "debugger";
 
 
   // Focus changes are browser history entries, so back steps out of them.
@@ -673,7 +673,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
           </form>
         )}
         <div className="graph-canvas" ref={containerRef} aria-label="Module dependency graph" />
-        {showInstances && <InstanceGraph stop={stop} picked={instancePick} onPick={setInstancePick} running={debug.state.status !== "stopped"} />}
+        {showInstances && <FunctionView debug={debug} picked={instancePick} onPick={setInstancePick} running={debug.state.status !== "stopped"} />}
         {boxes.map((box) => (
           <div
             key={box.id}
@@ -695,7 +695,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
               workspace.modules.some((module) => module.id === instancePick.slice("module:".length))
                 ? <DebugSidebar key={instancePick} module={workspace.modules.find((module) => module.id === instancePick.slice("module:".length))} workspace={workspace} debug={debug} />
                 : <p className="empty-copy">{instancePick.slice("module:".length)} is a library, not one of the workspace's modules.</p>
-            ) : <InstanceSidebar pick={instancePick} stop={stop} debug={debug} workspace={workspace} onPick={setInstancePick} />}
+            ) : <FunctionSidebar key={instancePick} pick={instancePick} debug={debug} />}
           </aside>
         ) : flowPick ? (
           <aside className="properties" aria-label="Data flow">

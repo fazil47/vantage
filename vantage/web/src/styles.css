@@ -432,3 +432,29 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .debug-held { margin: 0.35rem 0 0; font-size: 0.85rem; }
 .debug-held .debug-link, .debug-holds .debug-link { margin: 0 0.1rem; }
 .debug-holds { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }
+
+/* The debugger view (see FunctionView). */
+.function-canvas { overflow: hidden; touch-action: none; user-select: none; z-index: 2; }
+.function-canvas.running .function-world { opacity: 0.45; transition: opacity 0.2s; }
+.function-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.function-lines { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.function-line { fill: none; stroke-width: 2.2; }
+.function-line.read { stroke: var(--flow-read); }
+.function-line.write { stroke: var(--flow-write); stroke-width: 2.6; }
+.function-arrow.read { fill: var(--flow-read); }
+.function-arrow.write { fill: var(--flow-write); }
+.function-centre { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; border: 2px solid var(--accent); border-radius: 10px; background: var(--surface); color: var(--text-strong, var(--text)); font: 700 13px "IBM Plex Mono", ui-monospace, monospace; cursor: pointer; }
+.function-centre-place { color: var(--text-faint); font-size: 11px; font-weight: 400; }
+.function-node { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid var(--border-hover); border-radius: 7px; background: var(--button); color: var(--text); font: 600 12px "IBM Plex Mono", ui-monospace, monospace; white-space: nowrap; cursor: pointer; }
+.function-node-detail { color: var(--text-faint); font-size: 10.5px; font-weight: 400; }
+.function-node.changed { border: 2px solid var(--flow-write); }
+.function-node.picked { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 22%, transparent); }
+.function-stack { position: absolute; top: 0.75rem; left: 0.75rem; z-index: 3; max-width: min(320px, 40%); max-height: 45%; overflow: auto; padding: 0.6rem 0.7rem; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; }
+.function-stack h3 { margin: 0 0 0.4rem; font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
+.function-stack ol { display: grid; gap: 0.15rem; margin: 0; padding: 0; list-style: none; }
+.function-stack button { display: flex; align-items: baseline; gap: 0.45rem; width: 100%; padding: 0.2rem 0.35rem; border: 0; background: transparent; text-align: left; font-size: 0.8rem; }
+.function-stack li.current button { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.function-stack code { overflow-wrap: anywhere; }
+.function-controls { position: absolute; left: 50%; bottom: 0.75rem; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.5rem; max-width: calc(100% - 1.5rem); transform: translateX(-50%); }
+.function-note { padding: 0.35rem 0.6rem; border-radius: 7px; background: var(--surface); border: 1px solid var(--border-strong); font-size: 0.82rem; }
+.function-empty { position: absolute; top: 45%; width: 100%; text-align: center; color: var(--text-muted); }

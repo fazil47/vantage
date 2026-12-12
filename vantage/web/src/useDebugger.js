@@ -20,6 +20,13 @@ export const initialDebugState = {
   memory: null,
   // Instances read in full at this stop, by their key.
   values: {},
+  // The debugger view: the frame of the stack it shows (see `FrameView` in
+  // the adapter), and the last step of a frame to its return, shown until
+  // something else happens; `keepStep` lets the stop a step ends with
+  // leave it shown.
+  frame: null,
+  stepped: null,
+  keepStep: false,
   // Textures read back at this stop, by the recorder's id.
   textures: {},
   // Buffers' bytes read at this stop, before the step and now, by id.
@@ -47,9 +54,22 @@ export function debugReducer(state, event) {
       // A step reads only where it ended and the variables there: the
       // program's instances, GPU and data flows stay as the last stop's.
       if (event.crossing === "step" && state.stop) {
-        return { ...state, status: "stopped", stop: { ...state.stop, ...event, flows: [] }, memory: null };
+        return {
+          ...state, status: "stopped", stop: { ...state.stop, ...event, flows: [] }, memory: null,
+          // After a step of a frame to its return, the view stays on that
+          // function, with what the step did, though control has moved on.
+          frame: state.keepStep ? state.frame : event.view ?? state.frame,
+          stepped: state.keepStep ? state.stepped : null, keepStep: false,
+        };
       }
-      return { ...state, status: "stopped", stop: event, memory: null, values: {}, textures: {}, buffers: {}, owners: withGpuOwners(state.owners, event) };
+      return {
+        ...state, status: "stopped", stop: event, memory: null, values: {}, textures: {}, buffers: {},
+        owners: withGpuOwners(state.owners, event), frame: event.view ?? null, stepped: null, keepStep: false,
+      };
+    case "frame":
+      return { ...state, frame: event, stepped: null };
+    case "stepped":
+      return { ...state, stepped: event, keepStep: true, textures: {}, buffers: {} };
     case "texture":
       // What a texture held before the step, beside what it holds now.
       return { ...state, textures: { ...state.textures, [event.thumbnail ? `${event.id} thumbnail` : event.before ? `${event.id} before` : event.id]: event } };
@@ -96,6 +116,10 @@ export function useDebugger() {
     pause: useCallback(() => post("/api/debug/command", { cmd: "pause" }), [post]),
     // A line on from a stop: "over" calls, "into" them, or "out" of the function.
     step: useCallback((kind) => post("/api/debug/command", { cmd: "step", kind }), [post]),
+    // The debugger view of frame `index` of the stack, and running that
+    // frame to its return.
+    showFrame: useCallback((index) => post("/api/debug/command", { cmd: "frame", index }), [post]),
+    stepFrame: useCallback((index) => post("/api/debug/command", { cmd: "stepframe", index }), [post]),
     stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),
     readValue: useCallback((instance) => post("/api/debug/command", { cmd: "value", address: instance.address, type: instance.type, key: instance.key }), [post]),
     readMemory: useCallback((address, size) => post("/api/debug/command", { cmd: "memory", address, size }), [post]),

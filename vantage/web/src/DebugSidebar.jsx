@@ -4,13 +4,13 @@
 // and its breakpoint.
 import { useEffect, useMemo, useState } from "react";
 
-import { BufferChange, GpuTexture, resourceName, resourceSize } from "./GpuView.jsx";
-import ModuleTable, { instanceRows, MAX_THUMBNAILS, shortType, THUMBNAIL } from "./ModuleTable.jsx";
+import { BufferChange, GpuTexture } from "./GpuView.jsx";
+import { shortType } from "./ModuleTable.jsx";
 import { api, routes } from "./api.js";
 import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
 import { shortFunction } from "./useDebugger.js";
-import { instanceGraph, instanceName, memberStatus, methodOf, typeLabel } from "./instanceGraph.js";
+import { functionNodes } from "./FunctionView.jsx";
 
 function Section({ title, children }) {
   return (
@@ -194,101 +194,6 @@ export default function DebugSidebar({ module, workspace, debug }) {
   );
 }
 
-// A table of values and GPU resources (see ModuleTable), in bands of what
-// is new since the last stop, modified, and unchanged; a row picked shows
-// in full below it: an instance with what changed in it, all of it, and its
-// breakpoint; a texture's images or a buffer's changed bytes, before and
-// after. Textures are read afresh at each stop, as thumbnails (changed ones
-// first), and the picked one in full.
-function ValuesTable({ rows, debug, onMemory, open = null }) {
-  const { state } = debug;
-  const { stop } = state;
-  // The row picked, from the start the one `open` names.
-  const [picked, setPicked] = useState(open ? { key: open } : null);
-  const gpu = stop?.gpu;
-  const resources = gpu?.resources ?? {};
-  const kind = (id) => resources[id]?.kind;
-  // A row picked at an earlier stop shows as it is at this one.
-  const current = picked && rows.find((row) => row.key === picked.key);
-  const reads = useMemo(() => {
-    const order = { modified: 0, new: 1, unchanged: 2 };
-    const thumbnails = rows
-      .filter((row) => row.kind === "gpu" && row.type === "texture" && row.status !== "deleted" && !row.group && row.image)
-      .sort((a, b) => order[a.status] - order[b.status]).slice(0, MAX_THUMBNAILS).map((row) => `thumbnail ${row.image}`);
-    const full = [];
-    if (current?.kind === "gpu" && kind(current.id) === "texture" && !current.pending) {
-      // Its images, or those of what stands in for it.
-      const image = resources[current.id]?.standIn?.texture ?? current.id;
-      if (image !== current.id || !resources[current.id]?.unreadable) full.push(`texture ${image}`);
-      if (current.status === "modified") full.push(`before ${image}`);
-    }
-    if (current?.kind === "gpu" && kind(current.id) === "buffer" && current.status === "modified") full.push(`buffer ${current.id}`);
-    return [...thumbnails, ...full].join(",");
-  }, [rows, current, resources]);
-  useEffect(() => {
-    if (!reads) return;
-    for (const read of reads.split(",")) {
-      const [what, id] = read.split(" ");
-      if (what === "buffer") debug.readBuffer(id);
-      else if (what === "thumbnail") debug.readTexture(id, false, THUMBNAIL);
-      else debug.readTexture(id, what === "before");
-    }
-  }, [reads, stop, debug.readBuffer, debug.readTexture]);
-  // An instance picked is read in full.
-  useEffect(() => {
-    if (current?.kind === "value" && current.address != null && !state.values[current.key]) debug.readValue(current);
-  }, [current?.key, stop]);
-  const full = current && state.values[current.key];
-  const set = current?.kind === "value" && current.address != null && state.breakpoints.has(instanceKey(current));
-
-  return (
-    <>
-      <ModuleTable rows={rows} selected={current} onSelect={(row) => setPicked(current?.key === row.key ? null : row)} thumbnails={state.textures} />
-      {current && (
-        <div className="debug-picked">
-          <div className="debug-change-head">
-            <code className="debug-value-name">{current.name}</code>
-            <span className="debug-value-type">{[current.type, current.kind === "gpu" && resourceSize(resources[current.id]), current.status].filter(Boolean).join(" · ")}</span>
-          </div>
-          {current.kind === "value" && current.address != null && (
-            <div className="debug-actions">
-              <button type="button" className={set ? "toggle active" : "toggle"} aria-pressed={set} onClick={() => debug.toggleBreakpoint(instanceKey(current))}
-                title="Stop whenever one of its type's methods runs on it, this run">
-                {set ? "● Breaks when code runs on it" : "Break when code runs on it"}
-              </button>
-            </div>
-          )}
-          {current.pending ? (
-            <p className="empty-copy">Drawn into by commands the program hasn't submitted to the GPU yet, so there is nothing to show; it shows as modified, before and after, at the stop where they are submitted.</p>
-          ) : current.kind === "gpu" && kind(current.id) === "texture" ? (
-            <ul className="gpu-textures"><GpuTexture id={current.id} gpu={gpu} textures={state.textures} changed={current.status === "modified"} /></ul>
-          ) : current.kind === "gpu" && kind(current.id) === "buffer" && current.status === "modified" ? (
-            <ul className="gpu-textures"><BufferChange id={current.id} gpu={gpu} bytes={state.buffers[current.id]} /></ul>
-          ) : (
-            <>
-              {/* What changed in it, by where. */}
-              {current.changes?.length > 0 && (
-                <ul className="debug-flows">
-                  {current.changes.map((change) => (
-                    <li key={change.path}>
-                      <code>{change.path}</code>
-                      <pre className="debug-before">{change.before ?? "(none)"}</pre>
-                      <pre className="debug-after">{change.after ?? "(none)"}</pre>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {full?.error && <p className="empty-copy">{full.error}</p>}
-              {full?.value && <Values values={[full.value]} onMemory={onMemory} empty="" />}
-              {!full && current.value && <pre className="debug-picked-value">{current.value}</pre>}
-            </>
-          )}
-        </div>
-      )}
-    </>
-  );
-}
-
 // The data-flow arrows (see `Flows` in `server/debugger/lldb/adapter.py`)
 // through one arrow of the graph, in words: who read whose data, at a glance.
 export function flowSummary(flows) {
@@ -359,131 +264,108 @@ export function DataFlowSidebar({ flows }) {
 // The breakpoint key of an instance (see `useDebugger`'s breakpoints).
 export const instanceKey = (instance) => `@${instance.address.toString(16)}:${instance.type}`;
 
-// What a node of the instance graph is (a group's instances, or a function
-// that runs on no instance), or what went along one of its arrows.
-export function InstanceSidebar({ pick, stop, debug, workspace, onPick }) {
-  const { groups, elements } = useMemo(() => instanceGraph(stop), [stop]);
+// What a node of the debugger view is (see FunctionView): a data structure
+// the function was given (what its code uses of it, at which lines; all of
+// it; what a step changed in it, before and after), what a step returned,
+// or a GPU resource a step made or wrote; or, for the function itself,
+// where it is and what it was given.
+export function FunctionSidebar({ pick, debug }) {
+  const { frame, stepped, stop } = debug.state;
   const [memoryOf, setMemoryOf] = useState(null);
   const onMemory = (value) => {
     setMemoryOf(value);
     debug.readMemory(value.address, Math.min(value.size, 512));
   };
-  if (pick?.startsWith("flow-")) {
-    const arrow = elements.find((element) => element.data.id === pick);
-    return arrow ? <DataFlowSidebar flows={arrow.data.flows} /> : <p className="empty-copy">Nothing went that way since the last stop.</p>;
-  }
-  const group = groups.get(pick?.slice("group:".length));
-  if (!group) return <p className="empty-copy">None of these at this stop.</p>;
-  return (
-    <>
-      <GroupSidebar key={group.key} group={group} groups={groups} stop={stop} debug={debug} onMemory={onMemory} workspace={workspace} onPick={onPick} />
-      {memoryOf && debug.state.memory && <Section title="Bytes"><Memory memory={debug.state.memory} value={memoryOf} /></Section>}
-    </>
-  );
-}
-
-// Frames of the call stack, numbered from where control is (1), each with
-// its place in the code; the one control is in with its variables.
-function Frames({ frames, stop, onMemory }) {
-  return (
-    <Section title="On the call stack">
-      <ol className="debug-frames">
-        {frames.map((frame) => (
-          <li key={frame.key} className={frame.index === 0 ? "current" : ""}>
-            <span className="debug-frame-number">{(stop.frames ?? []).indexOf(frame) + 1}</span>
-            <LineLink module={frame.module} line={frame.line}><code>{shortFunction(frame.function, frame.module)}</code></LineLink>
-            <span className="debug-value-type">{frame.file?.split("/").pop()}:{frame.line}</span>
-          </li>
-        ))}
-      </ol>
-      {frames.some((frame) => frame.index === (stop.frames ?? [])[0]?.index) && (
-        <>
-          <h4 className="debug-subheading">{stop.crossing === "pause" || stop.crossing === "step" ? "Variables here" : "Given to it"}</h4>
-          <Values values={stop.values} onMemory={onMemory} empty="No variables." />
-        </>
-      )}
-    </Section>
-  );
-}
-
-// A group's instances, with the GPU resources they hold read afresh at
-// each stop: textures as they are (and were, if written), buffers' bytes
-// before and after, if written.
-// Whether another group has `group`'s type, so its name alone is ambiguous.
-const sameType = (groups, group) => [...groups.values()].some((other) => other !== group && other.type === group.type);
-
-// Where an instance was found, as a row of the table names it.
-function readableName(instance) {
-  const { name, function: owner } = instanceName(instance);
-  return owner ? `${name} (in ${owner})` : name;
-}
-
-// A group of the instance graph, or a frame holding one (a function's
-// local), as a link to its node, or as words.
-function Holder({ holder, groups, stop, onPick }) {
-  const group = groups.get(holder);
-  if (group) {
+  const node = useMemo(() => functionNodes(frame, stepped).find((candidate) => candidate.key === pick), [frame, stepped, pick]);
+  const gpu = stepped?.gpu;
+  // A GPU resource's images or bytes, read when picked.
+  useEffect(() => {
+    if (node?.kind !== "gpu" || !gpu) return;
+    const resource = gpu.resources?.[node.id];
+    if (resource?.kind === "texture") {
+      const image = resource.standIn?.texture ?? node.id;
+      debug.readTexture(image);
+      debug.readTexture(image, true);
+    } else debug.readBuffer(node.id);
+  }, [node?.key, stepped]);
+  if (!frame) return null;
+  if (pick === "function") {
+    const top = stop?.frames?.[0]?.index === frame.index;
     return (
-      <button type="button" className="debug-link" onClick={() => onPick?.(`group:${holder}`)}>
-        {typeLabel(group.type)}
-        {/* One of several of its type: which, by where it was found. */}
-        {group.members.length > 1 ? ` ×${group.members.length}` : sameType(groups, group) ? ` · ${readableName(group.members[0])}` : ""}
-      </button>
+      <>
+        <header className="properties-heading">
+          <div className="eyebrow">Function</div>
+          <h2>{shortFunction(frame.function, frame.module)}</h2>
+          <p className="debug-value-type">
+            In {frame.module}, <LineLink module={frame.module} line={frame.line}>{frame.file?.split("/").pop()}:{frame.line}</LineLink>
+          </p>
+        </header>
+        {top && (
+          <Section title={stop.crossing === "pause" || stop.crossing === "step" ? "Variables here" : "Given to it"}>
+            <Values values={stop.values} onMemory={onMemory} empty="No variables." />
+          </Section>
+        )}
+        {memoryOf && debug.state.memory && <Section title="Bytes"><Memory memory={debug.state.memory} value={memoryOf} /></Section>}
+      </>
     );
   }
-  const frame = (stop.frames ?? []).find((candidate) => candidate.key === holder);
-  return <span className="debug-value-type">{frame ? `a local of ${shortFunction(frame.function, frame.module)}` : "the program's code"}</span>;
-}
-
-function GroupSidebar({ group, groups, stop, debug, onMemory, workspace, onPick }) {
-  // The frames running on its instances: their methods on the stack.
-  const running = (stop.frames ?? []).filter((frame) => frame.receiver != null
-    && group.members.some((member) => member.address === frame.receiver && methodOf(frame.function, member.type)));
-  const module = workspace?.modules.find((candidate) => candidate.id === group.module);
-  const order = { modified: 0, new: 1, unchanged: 2 };
-  const members = [...group.members].sort((a, b) => (order[memberStatus(stop, a)] ?? 3) - (order[memberStatus(stop, b)] ?? 3));
+  if (!node) return <p className="empty-copy">Not in this view any more.</p>;
+  const sides = { input: "Lent to it", inout: "It can change it", output: "Its output" };
   return (
     <>
       <header className="properties-heading">
-        <div className="eyebrow">{group.members.length === 1 ? "Instance" : `${group.members.length} instances`}</div>
-        <h2>{typeLabel(group.type)}</h2>
-        <p className="debug-value-type">{group.type}</p>
-        <p className="debug-held">
-          {group.holders.length ? <>Held by {group.holders.map((holder, index) => (
-            <span key={holder}>{index > 0 && ", "}<Holder holder={holder} groups={groups} stop={stop} onPick={onPick} /></span>
-          ))}</> : "Held by nothing the debugger saw"}
-        </p>
+        <div className="eyebrow">{node.kind === "gpu" ? "GPU resource" : node.kind === "returned" ? "Returned" : sides[node.side]}</div>
+        <h2>{node.label}</h2>
+        {node.type && <p className="debug-value-type">{node.type}</p>}
+        {node.kind === "structure" && <p className="debug-held">As <code>{node.path}</code> in {shortFunction(frame.function, frame.module)}</p>}
+        {node.kind === "structure" && node.address != null && (
+          <div className="debug-actions">
+            <button type="button" className={debug.state.breakpoints.has(instanceKey(node)) ? "toggle active" : "toggle"}
+              aria-pressed={debug.state.breakpoints.has(instanceKey(node))} onClick={() => debug.toggleBreakpoint(instanceKey(node))}
+              title="Stop whenever one of its type's methods runs on it, this run">
+              {debug.state.breakpoints.has(instanceKey(node)) ? "● Breaks when code runs on it" : "Break when code runs on it"}
+            </button>
+          </div>
+        )}
       </header>
-      {running.length > 0 && <Frames frames={running} stop={stop} onMemory={onMemory} />}
-      {(stop.usedBy?.[group.type] ?? []).length > 0 && (
-        <Section title="Used by">
-          {/* The systems that say they read or write it (a bevy plugin's
-              reading of their declared access), whether they ran or not. */}
+      {node.uses?.length > 0 && (
+        <Section title="Used by its code">
           <ul className="debug-functions">
-            {stop.usedBy[group.type].map((use) => {
-              const at = use.system.lastIndexOf("::");
-              const module = at < 0 ? use.system : use.system.slice(0, at);
-              return (
-                <li key={`${use.system} ${use.writes}`}>
-                  <a className="code-link" href={routes.code(module)}><code>{use.system.slice(at + 2)}</code></a>
-                  <span className="debug-value-type">{use.writes ? "writes" : "reads"} · in {module}</span>
-                </li>
-              );
-            })}
+            {node.uses.map((use) => (
+              <li key={`${use.path} ${use.line}`}>
+                <LineLink module={frame.module} line={use.line}><code>{use.path}</code></LineLink>
+                <span className="debug-value-type">{use.assigned ? "assigned" : "used"} · line {use.line}</span>
+              </li>
+            ))}
           </ul>
         </Section>
       )}
-      <Section title="Values and resources">
-        <ValuesTable rows={instanceRows(stop, members)} debug={debug} onMemory={onMemory} open={members.length === 1 ? members[0].key : null} />
-      </Section>
-      {group.holds.length > 0 && (
-        <Section title="Holds">
-          <ul className="debug-holds">
-            {group.holds.map((held) => <li key={held}><Holder holder={held} groups={groups} stop={stop} onPick={onPick} /></li>)}
+      {node.changes?.length > 0 && (
+        <Section title="Changed by the step">
+          <ul className="debug-flows">
+            {node.changes.map((change) => (
+              <li key={change.path}>
+                <code>{change.path}</code>
+                <pre className="debug-before">{change.before ?? "(none)"}</pre>
+                <pre className="debug-after">{change.after ?? "(none)"}</pre>
+              </li>
+            ))}
           </ul>
         </Section>
       )}
-      {module && <FunctionBreakpoints module={module} debug={debug} prefix={`${typeLabel(group.type)}::`} title="Methods" />}
+      {node.kind === "gpu" && gpu && (
+        <Section title={node.detail === "drawn when submitted" ? "Drawn when submitted" : "Before and after the step"}>
+          {gpu.resources?.[node.id]?.kind === "texture"
+            ? <ul className="gpu-textures"><GpuTexture id={node.id} gpu={gpu} textures={debug.state.textures} changed={node.detail !== "made"} /></ul>
+            : <ul className="gpu-textures"><BufferChange id={node.id} gpu={gpu} bytes={debug.state.buffers[node.id]} /></ul>}
+        </Section>
+      )}
+      {node.value && (
+        <Section title={stepped && stepped.index === frame.index ? "Now" : "All of it"}>
+          <Values values={[{ ...node.value, name: node.path ?? node.label }]} onMemory={onMemory} empty="" />
+        </Section>
+      )}
+      {memoryOf && debug.state.memory && <Section title="Bytes"><Memory memory={debug.state.memory} value={memoryOf} /></Section>}
     </>
   );
 }
