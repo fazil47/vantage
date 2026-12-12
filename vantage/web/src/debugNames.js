@@ -17,3 +17,9 @@ export function functionName(name) {
   const path = (name ?? "").split("<")[0].split("::").filter(Boolean);
   return path.slice(-2).join("::");
 }
+
+// A type's own name, without its path, generics or pointer marks.
+export function shortType(type) {
+  const outer = (type ?? "").split("<")[0].replace(/[*&\s]+$/, "");
+  return outer.split("::").pop();
+}

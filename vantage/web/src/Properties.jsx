@@ -1,7 +1,6 @@
 import { useState } from "react";
 
 import { api, routes, WORKSPACE } from "./api.js";
-import DebugSidebar from "./DebugSidebar.jsx";
 import Interface, { CodeLink } from "./Interface.jsx";
 import Markdown from "./Markdown.jsx";
 import { suggestedFilename } from "./names.js";
@@ -287,8 +286,7 @@ function ModuleProperties({ module, workspace, notes, debug }) {
 
 // The sidebar showing what is focused: the workspace as a whole (`whole`, named
 // by its `folder`), a module of the workspace (`moduleId`), or a crate or
-// package (`group`, by name). While the debugger runs, a module shows only
-// what debugging needs.
+// package (`group`, by name).
 export default function Properties({ whole, folder, moduleId, group, workspace, notes, debug, onClose }) {
   const module = workspace.modules.find((candidate) => candidate.id === moduleId);
   if (!whole && !module && !group) return null;
@@ -299,9 +297,7 @@ export default function Properties({ whole, folder, moduleId, group, workspace, 
         ? <WorkspaceProperties folder={folder} notes={notes} />
         : group
           ? <GroupProperties key={group} name={group} workspace={workspace} notes={notes} debug={debug} />
-          : debug.state.status !== "idle"
-            ? <DebugSidebar key={module.id} module={module} workspace={workspace} debug={debug} />
-            : <ModuleProperties key={module.id} module={module} workspace={workspace} notes={notes} debug={debug} />}
+          : <ModuleProperties key={module.id} module={module} workspace={workspace} notes={notes} debug={debug} />}
     </aside>
   );
 }

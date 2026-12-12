@@ -48,7 +48,7 @@ describe("the debugger's view of the graph", () => {
 
 describe("a table row's type", () => {
   it("is named by the type's own name", async () => {
-    const { shortType } = await import("./ModuleTable.jsx");
+    const { shortType } = await import("./debugNames.js");
     expect(shortType("renderer_wgpu::render_graph::color_pass::ColorPipeline")).toBe("ColorPipeline");
     expect(shortType("alloc::vec::Vec<app::Point, alloc::alloc::Global>")).toBe("Vec");
     expect(shortType("app::World *")).toBe("World");

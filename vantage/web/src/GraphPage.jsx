@@ -5,10 +5,9 @@ import elk from "cytoscape-elk";
 import { routes, WORKSPACE } from "./api.js";
 import LanguageIcon from "./LanguageIcon.jsx";
 import DebugBar from "./DebugBar.jsx";
-import { tablesByNode } from "./ModuleTable.jsx";
 import { debugNode } from "./debugView.js";
 import Properties from "./Properties.jsx";
-import DebugSidebar, { DataFlowSidebar, flowSummary, FunctionSidebar } from "./DebugSidebar.jsx";
+import DebugSidebar, { FunctionSidebar } from "./DebugSidebar.jsx";
 import FunctionView from "./FunctionView.jsx";
 import ViewSwitch from "./ViewSwitch.jsx";
 import { graphGestures } from "./graphGestures.js";
@@ -208,30 +207,7 @@ function graphStyle() {
         "border-style": "solid",
       },
     },
-    // The debugger. While it runs, change colours give way to its own: the
-    // modules on the call stack, numbered from where control is, with the
-    // calls between them; the call control just crossed; the modules owning
-    // what changed; and the modules it stops on entering.
-    {
-      selector: "node.debug-plain",
-      style: { "border-color": color("--border-hover"), "border-width": 1, "background-color": color("--button"), "background-opacity": 1, "border-opacity": 1 },
-    },
-    {
-      selector: ".debug-hidden",
-      style: { display: "none" },
-    },
-    {
-      selector: "node.debug-new",
-      style: { "border-color": color("--git-added"), "border-width": 2, "background-color": color("--git-added-bg") },
-    },
-    {
-      selector: "node.debug-changed",
-      style: { "border-color": color("--git-modified"), "border-width": 2, "background-color": color("--git-modified-bg") },
-    },
-    {
-      selector: "node.debug-deleted",
-      style: { "border-color": color("--git-removed"), "border-width": 2, "background-color": color("--git-removed-bg") },
-    },
+    // A module with a breakpoint in it (one of its functions' or lines').
     {
       // A red band across the top of the node, over whatever colours it has.
       // An image, not a gradient, so it leaves the node's own background be;
@@ -248,68 +224,14 @@ function graphStyle() {
       },
     },
     {
-      // While the debugger is stopped, what is neither on the module call
-      // stack nor changed.
-      selector: ".debug-off",
-      style: { opacity: 0.22 },
-    },
-    {
-      // A call on the stack: dashed, apart from the module's dependency lines,
-      // with its place on the stack.
-      selector: "edge.debug-call",
-      style: {
-        label: "data(number)",
-        "font-family": "IBM Plex Mono, ui-monospace, monospace",
-        "font-size": 14,
-        "font-weight": 700,
-        color: color("--surface"),
-        "text-background-color": color("--accent"),
-        "text-background-opacity": 1,
-        "text-background-padding": "4px",
-        "text-background-shape": "round-rectangle",
-      },
-    },
-    {
-      selector: "edge.debug-call",
-      style: {
-        "line-color": color("--accent"),
-        "target-arrow-color": color("--accent"),
-        width: 2.5,
-        "line-style": "dashed",
-        "line-dash-pattern": [6, 5],
-        opacity: 0.85,
-        "z-index": 997,
-      },
-    },
-    {
-      // Where data went since the last stop: dotted, read from a module
-      // (blue) or changed in one (purple).
-      selector: "edge.debug-read, edge.debug-write",
-      style: {
-        width: 2.5,
-        "line-style": "dotted",
-        opacity: 0.9,
-        "z-index": 996,
-      },
-    },
-    {
-      selector: "edge.debug-read",
-      style: { "line-color": color("--flow-read"), "target-arrow-color": color("--flow-read") },
-    },
-    {
-      selector: "edge.debug-write",
-      style: { "line-color": color("--flow-write"), "target-arrow-color": color("--flow-write") },
-    },
-    {
-      // Where control is: a ring over the module's node that glides to the
-      // next one on each stop (see the debugger's effect in GraphPage).
+      // Where control is, while debugging: a ring over the module's node
+      // that glides to the next one on each stop, the function above it.
       selector: "node#debug-cursor",
       style: {
         shape: "round-rectangle",
         "background-opacity": 0,
         "border-color": color("--accent"),
         "border-width": 4,
-        // The function control is in, above the module's node.
         label: "data(label)",
         "text-valign": "top",
         "text-halign": "center",
@@ -360,7 +282,6 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   const [focus, setFocus] = useState(focusFromUrl);
   // A data-flow arrow clicked: what went along it, shown instead of a
   // module's sidebar until something else is clicked or the program runs.
-  const [flowPick, setFlowPick] = useState(null);
   // Kept by content: the workspace reloads on every change (a note saved, a
   // file edited), and a new graph is laid out afresh, losing what was moved.
   const elementsJson = useMemo(() => JSON.stringify(graphElements(workspace, changes)), [workspace, changes]);
@@ -372,8 +293,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   // highlighted; the sidebar still shows the folded module.
   const focused = focus && (group ? boxId(group) : shownModule(workspace, focus));
   const debug = useDebugger();
-  const { breakpoints, stop, owners } = debug.state;
-  useEffect(() => setFlowPick(null), [stop]);
+  const { breakpoints, stop } = debug.state;
   const debugging = debug.state.status !== "idle";
   // The modules, or while debugging the debugger view (see FunctionView),
   // as the top bar's switch picks; kept in the address.
@@ -397,7 +317,6 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     else url.searchParams.delete("focus");
     if (url.href !== window.location.href) window.history.pushState(null, "", url);
     setFocus(id);
-    setFlowPick(null);
   }, []);
 
   useEffect(() => {
@@ -438,34 +357,20 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     graph.on("tap", (event) => {
       if (event.target === graph) focusOn(null);
     });
-    // A data-flow arrow shows what went along it; hovered, it says briefly.
-    graph.on("tap", "edge.debug-read, edge.debug-write", (event) => {
-      event.stopPropagation();
-      setFlowPick(event.target.data("flows"));
-    });
-    graph.on("mouseover", "edge.debug-read, edge.debug-write", (event) => {
-      containerRef.current.title = flowSummary(event.target.data("flows"));
-    });
-    graph.on("mouseout", "edge.debug-read, edge.debug-write", () => {
-      containerRef.current.title = "";
-    });
     // Shift-drag pans and shift-scroll zooms, as scrolling does (see `graphGestures`).
     const stopGestures = graphGestures(graph, containerRef.current);
     // Cytoscape keeps its container's size until told: the debug bar below
     // comes and goes, and grows with what it says.
     const resized = new ResizeObserver(() => graph.resize());
     resized.observe(containerRef.current);
-    // The debugger's ring and badges stay on their module's node when it
-    // moves: dragged, or with the box it is in.
+    // The ring stays on its module's node when it moves: dragged, or with
+    // the box it is in.
     graph.on("position", "node[item]", (event) => {
-      const moved = event.target;
-      const box = moved.boundingBox({ includeLabels: false, includeOverlays: false });
-      for (const mark of graph.nodes("[follows]")) {
-        if (mark.data("follows") !== moved.id()) continue;
-        mark.stop(true, true);
-        if (mark.id() === "debug-cursor") mark.position({ x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 });
-        else mark.position({ x: box.x1 + 4, y: box.y1 + 2 });
-      }
+      const cursor = graph.getElementById("debug-cursor");
+      if (cursor.empty() || cursor.data("follows") !== event.target.id()) return;
+      const box = event.target.boundingBox({ includeLabels: false, includeOverlays: false });
+      cursor.stop(true, true);
+      cursor.position({ x: (box.x1 + box.x2) / 2, y: (box.y1 + box.y2) / 2 });
     });
     // Keeps the box labels above their boxes while panning, zooming, and animating.
     graph.on("render", () => {
@@ -504,83 +409,21 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     };
   }, [elements, focusOn]);
 
-  // The debugger's marks on the graph.
+  // The breakpoints' marks on the graph: a band on each module with one.
   useEffect(() => {
     const graph = graphRef.current;
     if (!graph || readyGraph !== graph) return;
-    const node = (id) => (id ? graph.getElementById(debugNode(workspace, id) ?? "") : graph.collection());
-    // Not in a batch: Cytoscape leaves elements added in one unstyled (grey).
-    (() => {
-      graph.elements().removeClass("breakpoint debug-plain debug-hidden debug-new debug-changed debug-deleted debug-off debug-call debug-read debug-write");
-      graph.remove("[?debugOnly]");
-      // A module's breakpoint, or one of its functions'.
-      for (const key of breakpoints) node(key.split("#")[0]).addClass("breakpoint");
-      if (!debugging) return;
-      graph.nodes("[change]").addClass("debug-plain");
-      graph.elements("[change = 'removed']").addClass("debug-hidden");
-      if (!stop) return;
-      // The call from `caller` to `callee`, drawn as a line of its own beside
-      // any dependency between them, so calls read apart from the graph.
-      const call = (caller, callee) => {
-        if (caller.empty() || callee.empty() || caller.same(callee)) return graph.collection();
-        const id = `debug-${caller.id()}-${callee.id()}`;
-        const drawn = graph.getElementById(id);
-        if (!drawn.empty()) return drawn;
-        return graph.add({ group: "edges", data: { id, source: caller.id(), target: callee.id(), debugOnly: true } });
-      };
-      // The call stack: each call's arrow numbered with the place on the
-      // stack of the module it called, 1 where control is.
-      let path = graph.collection();
-      const numbers = new Map();
-      (stop.stack ?? []).forEach((frame, index) => {
-        const at = node(frame.module);
-        if (at.empty()) return;
-        path = path.union(at);
-        const caller = stop.stack[index + 1];
-        if (!caller) return;
-        const arrow = call(node(caller.module), at);
-        if (arrow.empty()) return;
-        arrow.addClass("debug-call");
-        numbers.set(arrow.id(), [...(numbers.get(arrow.id()) ?? []), index + 1]);
-      });
-      for (const [id, list] of numbers) graph.getElementById(id).data("number", list.join(", "));
-      // Where data went since the last stop (see `Flows` in the lldb
-      // adapter): one arrow per pair of nodes and kind, from the module
-      // whose data was read, or to the one whose data was changed.
-      for (const flow of stop.flows ?? []) {
-        const source = node(flow.from);
-        const target = node(flow.to);
-        if (source.empty() || target.empty() || source.same(target)) continue;
-        const id = `flow-${flow.kind}-${source.id()}-${target.id()}`;
-        let arrow = graph.getElementById(id);
-        if (arrow.empty()) {
-          arrow = graph.add({ group: "edges", data: { id, source: source.id(), target: target.id(), debugOnly: true, flows: [] } });
-        }
-        arrow.data("flows", [...arrow.data("flows"), flow]);
-        arrow.addClass(flow.kind === "write" ? "debug-write" : "debug-read");
-        path = path.union(source).union(target);
-      }
-      // The modules that own what changed, coloured as git colours a file,
-      // by everything in it: all of it new (the module just appeared),
-      // green; all of it deleted (gone), red; any other change, orange.
-      const changed = graph.collection();
-      for (const [id, rows] of tablesByNode(workspace, stop, owners)) {
-        const kinds = new Set(rows.filter((row) => !row.stale).map((row) => row.status));
-        if (![...kinds].some((kind) => kind !== "unchanged")) continue;
-        const node = graph.getElementById(id);
-        changed.merge(node);
-        if (kinds.size === 1 && kinds.has("new")) node.addClass("debug-new");
-        else if (kinds.size === 1 && kinds.has("deleted")) node.addClass("debug-deleted");
-        else node.addClass("debug-changed");
-      }
-      const off = graph.nodes("[item]").not(path.union(changed));
-      off.addClass("debug-off");
-      off.connectedEdges().not(".debug-call, .debug-read, .debug-write").addClass("debug-off");
-    })();
-    // The ring around where control is: it glides from the module it was on
-    // to the next, then pulses, so a stop in the same module shows too.
+    graph.nodes().removeClass("breakpoint");
+    for (const key of breakpoints) graph.getElementById(debugNode(workspace, key.split("#")[0]) ?? "").addClass("breakpoint");
+  }, [workspace, breakpoints, readyGraph]);
+
+  // Where control is, while debugging: the ring glides from the module it
+  // was on to the next, then pulses, so a stop in the same module shows too.
+  useEffect(() => {
+    const graph = graphRef.current;
+    if (!graph || readyGraph !== graph) return;
     let cursor = graph.getElementById("debug-cursor");
-    const target = stop ? node(stop.module) : graph.collection();
+    const target = stop?.module ? graph.getElementById(debugNode(workspace, stop.module) ?? "") : graph.collection();
     if (target.empty()) {
       cursor.remove();
       return;
@@ -602,7 +445,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     cursor.stop(true, true);
     cursor.data({ label, follows: target.id() });
     cursor.animate({ position, style: size }, { duration: CURSOR_MOVE, easing: "ease-in-out-cubic", complete: pulse });
-  }, [workspace, breakpoints, debugging, stop, owners, readyGraph]);
+  }, [workspace, stop, readyGraph]);
 
   // Before paint, so a page opened already focused never shows the full graph.
   useLayoutEffect(() => {
@@ -623,12 +466,9 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       clearFocus(graph);
       if (node.empty()) return;
       node.addClass("focus");
-      // While the debugger runs, its dimming (what is off the call stack) is
-      // the one that counts; the focused module keeps its outline only.
-      if (debugging) return;
       graph.elements().not(kept.union(kept.nodes().ancestors())).not("#debug-cursor").addClass("faded");
     });
-  }, [focused, readyGraph, debugging]);
+  }, [focused, readyGraph]);
 
   function search(event) {
     event.preventDefault();
@@ -702,11 +542,6 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
                 ? <DebugSidebar key={instancePick} module={workspace.modules.find((module) => module.id === instancePick.slice("module:".length))} workspace={workspace} debug={debug} />
                 : <p className="empty-copy">{instancePick.slice("module:".length)} is a library, not one of the workspace's modules.</p>
             ) : <FunctionSidebar key={instancePick ?? "function"} pick={instancePick ?? "function"} debug={debug} />}
-          </aside>
-        ) : flowPick ? (
-          <aside className="properties" aria-label="Data flow">
-            <button className="properties-close" type="button" aria-label="Close" onClick={() => setFlowPick(null)}>×</button>
-            <DataFlowSidebar flows={flowPick} />
           </aside>
         ) : focus && (
           <Properties
