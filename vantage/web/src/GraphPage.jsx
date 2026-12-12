@@ -691,14 +691,17 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             {box.label}
           </div>
         ))}
-        {showInstances ? instancePick && (
+        {showInstances ? (
+          // The function, until something else of the view is picked.
           <aside className="properties" aria-label="Instance">
-            <button className="properties-close" type="button" aria-label="Close" onClick={() => setInstancePick(null)}>×</button>
-            {instancePick.startsWith("module:") ? (
+            {instancePick && instancePick !== "function" && (
+              <button className="properties-close" type="button" aria-label="Back to the function" onClick={() => setInstancePick(null)}>×</button>
+            )}
+            {instancePick?.startsWith("module:") ? (
               workspace.modules.some((module) => module.id === instancePick.slice("module:".length))
                 ? <DebugSidebar key={instancePick} module={workspace.modules.find((module) => module.id === instancePick.slice("module:".length))} workspace={workspace} debug={debug} />
                 : <p className="empty-copy">{instancePick.slice("module:".length)} is a library, not one of the workspace's modules.</p>
-            ) : <FunctionSidebar key={instancePick} pick={instancePick} debug={debug} />}
+            ) : <FunctionSidebar key={instancePick ?? "function"} pick={instancePick ?? "function"} debug={debug} />}
           </aside>
         ) : flowPick ? (
           <aside className="properties" aria-label="Data flow">

@@ -9,7 +9,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { resourceName } from "./GpuView.jsx";
-import { routes } from "./api.js";
 import { functionName, typeLabel } from "./debugNames.js";
 
 const NODE_HEIGHT = 42;
@@ -235,11 +234,9 @@ export default function FunctionView({ debug, picked, onPick, running }) {
               Step to its return
             </button>
           )}
-          <a className="button-link" href={routes.code(frame.module, { line: frame.line - 1 })}>Open in code</a>
           {after && (stepped.interrupted ? (
             <span className="function-note">
-              Stopped at a breakpoint before it returned, in <code>{functionName(stepped.at.function)}</code>{" "}
-              <a href={routes.code(stepped.at.module, { line: stepped.at.line - 1 })}>open in code</a>
+              Stopped at a breakpoint before it returned, in <code>{functionName(stepped.at.function)}</code>
             </span>
           ) : (
             <span className="function-note">

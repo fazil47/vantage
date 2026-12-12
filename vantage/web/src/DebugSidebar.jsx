@@ -113,11 +113,19 @@ export default function DebugSidebar({ module, workspace, debug }) {
 
   const frames = (stop.stack ?? []).map((frame, index) => ({ ...frame, index })).filter((frame) => here(frame.module));
   const isCurrent = here(stop.module);
+  const top = stop.stack?.[0];
 
-  // Its values and GPU resources are in the instance view, by instance.
   return (
     <>
-      {heading}
+      <header className="properties-heading">
+        <div className="eyebrow">Debugging</div>
+        <h2>{module.id}</h2>
+        {isCurrent && top && (
+          <div className="debug-actions">
+            <a className="button-link" href={routes.code(top.module, { line: top.line - 1 })} title="This line in the editor, to step from">Open in code</a>
+          </div>
+        )}
+      </header>
       <Section title="Call stack">
         {frames.length ? (
           <ol className="debug-frames">
@@ -243,6 +251,7 @@ export function FunctionSidebar({ pick, debug }) {
   if (!frame) return null;
   if (pick === "function") {
     const top = stop?.frames?.[0]?.index === frame.index;
+    const interrupted = stepped?.index === frame.index && stepped.interrupted;
     return (
       <>
         <header className="properties-heading">
@@ -251,6 +260,13 @@ export function FunctionSidebar({ pick, debug }) {
           <p className="debug-value-type">
             In {frame.module}, <LineLink module={frame.module} line={frame.line}>{frame.file?.split("/").pop()}:{frame.line}</LineLink>
           </p>
+          <div className="debug-actions">
+            <a className="button-link" href={routes.code(frame.module, { line: frame.line - 1 })} title="This line in the editor, to step from">Open in code</a>
+            {interrupted && (
+              <a className="button-link" href={routes.code(stepped.at.module, { line: stepped.at.line - 1 })}
+                title={`Where the step stopped, at a breakpoint in ${shortFunction(stepped.at.function, stepped.at.module)}`}>Open where it stopped</a>
+            )}
+          </div>
         </header>
         {top && (
           <Section title={stop.crossing === "pause" || stop.crossing === "step" ? "Variables here" : "Given to it"}>

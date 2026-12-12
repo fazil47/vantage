@@ -2,7 +2,7 @@
 // and a pop-up with what the program wrote and why a run failed.
 import { useEffect, useState } from "react";
 
-import { apiUrl, routes } from "./api.js";
+import { apiUrl } from "./api.js";
 import { shortFunction } from "./useDebugger.js";
 
 // A stop's changes in a few words.
@@ -69,10 +69,6 @@ export default function DebugBar({ debug, onSelectModule }) {
       <span className={`debug-status ${state.status}`}><Headline state={state} onSelectModule={onSelectModule} /></span>
       {state.message && state.status !== "failed" && <span className="form-error">{state.message}</span>}
       <span className="debug-controls">
-        {stopped && state.stop?.stack?.[0] && (
-          <a className="button-link" href={routes.code(state.stop.stack[0].module, { line: state.stop.stack[0].line - 1 })}
-            title="This line in the code view, to step from">Code</a>
-        )}
         <button type="button" className={showOutput ? "toggle active" : "toggle"} aria-pressed={showOutput} onClick={() => setShowOutput(!showOutput)}>Output</button>
         {state.status === "running"
           ? <button type="button" onClick={debug.pause} title="Stop the program wherever it is">Pause</button>
