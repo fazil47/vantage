@@ -1,7 +1,7 @@
 // How the graphs (modules, instances) take the mouse and trackpad, beyond
-// Cytoscape's own: dragging with shift held pans, wherever it starts;
-// without it, the left button only moves nodes and boxes, so a box that
-// fills the view can still be dragged. The wheel zooms with shift held as it
+// Cytoscape's own: dragging with shift held, or with the middle button,
+// pans, wherever it starts; otherwise the left button only moves nodes and
+// boxes, so a box that fills the view can still be dragged. The wheel zooms with shift held as it
 // does without, so zooming between pans needs no letting go.
 
 // A mouse wheel's notch turned sideways by shift reads in whole lines of
@@ -32,23 +32,31 @@ export function graphGestures(graph, container) {
   // Cytoscape's own panning is off only while the left button is down,
   // since its wheel and trackpad zoom need it on.
   let panFrom = null;
+  // The button panning, as `MouseEvent.button` numbers it (0 left, 1
+  // middle), and as `buttons` holds it while down.
+  let panButton = null;
+  const held = { 0: 1, 1: 4 };
   const pressed = (event) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 && event.button !== 1) return;
     graph.userPanningEnabled(false);
-    if (!event.shiftKey) return;
+    if (event.button === 0 && !event.shiftKey) return;
+    // No autoscroll from the middle button.
+    if (event.button === 1) event.preventDefault();
     // Nothing under the pointer moves with the view.
     graph.autoungrabify(true);
     panFrom = { x: event.clientX, y: event.clientY };
+    panButton = event.button;
   };
   const ended = () => {
     panFrom = null;
+    panButton = null;
     graph.userPanningEnabled(true);
     graph.autoungrabify(false);
   };
   const moved = (event) => {
     if (!panFrom) return;
     // The button was let go where no release reached the page.
-    if ((event.buttons & 1) === 0) {
+    if ((event.buttons & held[panButton]) === 0) {
       ended();
       return;
     }
@@ -56,7 +64,7 @@ export function graphGestures(graph, container) {
     panFrom = { x: event.clientX, y: event.clientY };
   };
   const released = (event) => {
-    if (event.button === 0) ended();
+    if (event.button === 0 || event.button === 1) ended();
   };
   // Changed on the way down, at the container's parent, since Cytoscape's
   // own listener captures on the container itself and was added first.
