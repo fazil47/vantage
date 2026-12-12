@@ -5,22 +5,26 @@
 // does without, so zooming between pans needs no letting go.
 
 // A mouse wheel's notch turned sideways by shift reads in whole lines of
-// this many pixels, ten times what the same notch reads without shift
-// (measured on macOS: 40 sideways, 4 down). Cytoscape sizes its zoom steps
-// from the first wheel events it sees, so a shifted notch read as it is
-// would set them by the larger reading.
+// this many pixels, ten times what the same notch first reads without
+// shift (measured on macOS: 40 sideways, 4 down, more as the wheel spins
+// faster, which shift does not do).
 const SHIFTED_NOTCH = 40;
 const SHIFTED_NOTCH_SCALE = 10;
+// Cytoscape sizes its zoom steps from the first this many wheel events it
+// sees (in its wheel handler): read at 40, a mouse's shifted notches would
+// set them for good as though from another device.
+const SAMPLED_WHEELS = 4;
 
 // A shifted wheel event as it would be without shift: browsers turn a
 // shifted wheel sideways, wholly (a mouse) or mostly (a trackpad, whose
 // fingers drift), and Cytoscape zooms only on vertical movement. The larger
-// of the two is the scroll, a mouse's notch scaled to what it reads unshifted;
-// null if the event needs no change.
-export function unshifted(event) {
+// of the two is the scroll; while Cytoscape is still `sampling` the wheel, a
+// mouse's notch reads as it would unshifted. Null if the event needs no
+// change.
+export function unshifted(event, sampling = false) {
   if (!event.shiftKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return null;
   const notch = event.deltaY === 0 && event.deltaX % SHIFTED_NOTCH === 0;
-  return { deltaY: notch ? event.deltaX / SHIFTED_NOTCH_SCALE : event.deltaX, deltaX: 0 };
+  return { deltaY: notch && sampling ? event.deltaX / SHIFTED_NOTCH_SCALE : event.deltaX, deltaX: 0 };
 }
 
 // Sets up `graph`, drawn in `container`; returns what undoes it.
@@ -57,10 +61,14 @@ export function graphGestures(graph, container) {
   // Changed on the way down, at the container's parent, since Cytoscape's
   // own listener captures on the container itself and was added first.
   const stage = container.parentElement;
+  // How many wheel events Cytoscape has sized its steps by (it skips those
+  // with no vertical movement).
+  let sampled = 0;
   const wheeled = (event) => {
-    const change = container.contains(event.target) && unshifted(event);
-    if (!change) return;
-    for (const [name, value] of Object.entries(change)) Object.defineProperty(event, name, { value });
+    if (!container.contains(event.target)) return;
+    const change = unshifted(event, sampled < SAMPLED_WHEELS);
+    if (change) for (const [name, value] of Object.entries(change)) Object.defineProperty(event, name, { value });
+    if (event.deltaY !== 0) sampled += 1;
   };
   // Before Cytoscape's own handlers, so a shift press never grabs a node.
   container.addEventListener("mousedown", pressed, true);
