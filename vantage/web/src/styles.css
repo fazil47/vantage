@@ -461,8 +461,6 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .function-stack button { display: flex; align-items: baseline; gap: 0.45rem; width: 100%; padding: 0.2rem 0.35rem; border: 0; background: transparent; text-align: left; font-size: 0.8rem; }
 .function-stack li.current button { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .function-stack code { overflow-wrap: anywhere; }
-.function-controls { position: absolute; left: 50%; bottom: 0.75rem; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.5rem; max-width: calc(100% - 1.5rem); transform: translateX(-50%); }
-.function-note { padding: 0.35rem 0.6rem; border-radius: 7px; background: var(--surface); border: 1px solid var(--border-strong); font-size: 0.82rem; }
 .function-empty { position: absolute; top: 45%; width: 100%; text-align: center; color: var(--text-muted); }
 
 /* The views' switch, in the top bar. */

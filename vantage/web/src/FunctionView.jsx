@@ -102,7 +102,6 @@ export default function FunctionView({ debug, picked, onPick, running }) {
   const name = frame ? functionName(frame.function) : "";
   const functionWidth = Math.max(160, width(name));
   const places = useMemo(() => functionPlaces(nodes, functionWidth), [nodes, functionWidth]);
-  const after = stepped && stepped.index === shownIndex;
 
   // The view: the function at the middle of the canvas at first, then
   // wherever the viewer pans and zooms it.
@@ -242,20 +241,6 @@ export default function FunctionView({ debug, picked, onPick, running }) {
           ))}
         </ol>
       </nav>
-      {/* Stepping is the debug bar's (see `steppable`). */}
-      {frame && after && (
-        <div className="function-controls" onPointerDown={(event) => event.stopPropagation()}>
-          {after && (stepped.interrupted ? (
-            <span className="function-note">
-              Stopped at a breakpoint before it returned, in <code>{functionName(stepped.at.function)}</code>
-            </span>
-          ) : (
-            <span className="function-note">
-              Returned{frames[0] ? <>; control is back in <code>{functionName(frames[0].function)}</code>. Pick a frame of the stack to step it</> : ""}.
-            </span>
-          ))}
-        </div>
-      )}
       {!frame && <p className="function-empty">Stopped outside the workspace's code: no function of yours to show.</p>}
     </div>
   );
