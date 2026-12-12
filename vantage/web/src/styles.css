@@ -476,6 +476,8 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .files-column li.selected .files-name, .files-column li.selected .files-module { color: var(--surface); }
 .files-column.parent li.selected button { background: var(--button-hover); color: var(--text); }
 .files-column.parent li.selected .files-name { color: var(--link); }
+.files-column.outside { opacity: 0.45; }
+.files-column.outside button { cursor: default; }
 .files-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files-module { flex: none; color: var(--text-faint); font-size: 11px; }
 .files-empty { padding: 0.15rem 0.7rem; color: var(--text-faint); }

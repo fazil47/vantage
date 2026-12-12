@@ -46,7 +46,7 @@ function place() {
   return { folder: params.get("dir") ?? "", selected: params.get("sel") };
 }
 
-function Column({ entries, selected, className, onPick, quiet = false }) {
+function Column({ entries, selected, className, onPick }) {
   const list = useRef(null);
   useEffect(() => {
     list.current?.querySelector(".selected")?.scrollIntoView({ block: "nearest" });
@@ -61,7 +61,7 @@ function Column({ entries, selected, className, onPick, quiet = false }) {
           </button>
         </li>
       ))}
-      {entries.length === 0 && !quiet && <li className="files-empty">empty</li>}
+      {entries.length === 0 && <li className="files-empty">empty</li>}
     </ul>
   );
 }
@@ -74,7 +74,7 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
   useEffect(() => {
     api("/api/files").then(setFiles, (reason) => setError(reason.message));
   }, [workspaceRevision]);
-  const tree = useMemo(() => folderTree(files ?? []), [files]);
+  const tree = useMemo(() => folderTree(files?.files ?? []), [files]);
   const entries = tree.get(folder) ?? [];
   const selected = entries.some((entry) => entry.path === chosen) ? chosen : entries[0]?.path ?? null;
   const current = entries.find((entry) => entry.path === selected);
@@ -158,7 +158,11 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
     return () => window.removeEventListener("keydown", pressed);
   });
 
-  const parent = folder ? tree.get(parentOf(folder)) ?? [] : [];
+  // At the root, what is next to the workspace on disk, out of reach.
+  const outside = (files?.beside ?? []).map((entry) => ({
+    name: entry.name, path: `../${entry.name}`, kind: entry.folder ? "folder" : "file",
+  }));
+  const parent = folder ? tree.get(parentOf(folder)) ?? [] : outside;
   return (
     <main className="files-page">
       <header className="topbar graph-toolbar">
@@ -170,7 +174,11 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
       {!files && !error && <p className="empty-copy files-loading">Listing files…</p>}
       {files && (
         <div className="files-columns">
-          <Column entries={parent} selected={folder} className="parent" quiet={!folder} onPick={(entry) => (entry.kind === "folder" ? setPlace({ folder: entry.path, selected: null }) : null)} />
+          {folder ? (
+            <Column entries={parent} selected={folder} className="parent" onPick={(entry) => (entry.kind === "folder" ? setPlace({ folder: entry.path, selected: null }) : null)} />
+          ) : (
+            <Column entries={parent} selected={`../${files.name}`} className="parent outside" />
+          )}
           <Column entries={entries} selected={selected} className="current" onPick={(entry) => (entry.path === selected ? open(entry) : select(entry.path))} />
           <div className="files-preview">
             {current?.kind === "folder" && <Column entries={tree.get(current.path) ?? []} selected={null} className="preview" />}

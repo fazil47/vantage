@@ -590,6 +590,23 @@ async fn debug_functions(
     Ok(Json(functions))
 }
 
+/// The workspace's files, and beside them what is next to the workspace on
+/// disk, which the Files view shows (greyed out) as the root's parent.
+#[derive(Serialize)]
+struct WorkspaceFiles {
+    files: Vec<WorkspaceFile>,
+    /// The workspace's folder's name, among `beside`.
+    name: String,
+    /// The entries of the folder holding the workspace's, folders first.
+    beside: Vec<BesideEntry>,
+}
+
+#[derive(Serialize)]
+struct BesideEntry {
+    name: String,
+    folder: bool,
+}
+
 #[derive(Serialize)]
 struct WorkspaceFile {
     /// From the workspace's root, with `/` separators.
@@ -604,12 +621,13 @@ struct WorkspaceFile {
 async fn list_files(
     State(state): State<Arc<AppState>>,
     Query(query): Query<AuthQuery>,
-) -> ApiResult<Json<Vec<WorkspaceFile>>> {
+) -> ApiResult<Json<WorkspaceFiles>> {
     state.authorize(&query.token)?;
     let root = state.root.clone();
-    let paths = tokio::task::spawn_blocking(move || workspace_files(&root))
-        .await
-        .map_err(|error| ApiError::internal("listing files", error))?;
+    let (paths, beside) =
+        tokio::task::spawn_blocking(move || (workspace_files(&root), beside(&root)))
+            .await
+            .map_err(|error| ApiError::internal("listing files", error))?;
     let model = state.model.read().await;
     let files = paths
         .into_iter()
@@ -622,7 +640,33 @@ async fn list_files(
             WorkspaceFile { path, module }
         })
         .collect();
-    Ok(Json(files))
+    let name = state
+        .root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(Json(WorkspaceFiles {
+        files,
+        name,
+        beside,
+    }))
+}
+
+/// The entries of the folder holding `root`, folders first, each by name;
+/// none if it has no parent or can't be read.
+fn beside(root: &Path) -> Vec<BesideEntry> {
+    let Some(Ok(entries)) = root.parent().map(std::fs::read_dir) else {
+        return Vec::new();
+    };
+    let mut entries = entries
+        .flatten()
+        .map(|entry| BesideEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            folder: entry.file_type().is_ok_and(|kind| kind.is_dir()),
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.cmp(&b.name)));
+    entries
 }
 
 /// The paths of the files under `root` (see `list_files`), at most 50000.
@@ -1933,16 +1977,24 @@ mod tests {
         )
         .await;
         assert_eq!(files.0, StatusCode::OK);
-        let paths = files
-            .1
+        let name = files.1["name"].as_str().unwrap();
+        assert!(
+            files.1["beside"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == name && entry["folder"] == true),
+            "{}",
+            files.1["beside"]
+        );
+        let paths = files.1["files"]
             .as_array()
             .unwrap()
             .iter()
             .map(|file| file["path"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         assert!(paths.iter().any(|path| path == "Cargo.toml"), "{paths:?}");
-        let source = files
-            .1
+        let source = files.1["files"]
             .as_array()
             .unwrap()
             .iter()
