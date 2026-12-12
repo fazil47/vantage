@@ -221,9 +221,6 @@ export function DataFlowSidebar({ flows }) {
   ));
 }
 
-// The breakpoint key of an instance (see `useDebugger`'s breakpoints).
-export const instanceKey = (instance) => `@${instance.address.toString(16)}:${instance.type}`;
-
 // What a node of the debugger view is (see FunctionView): a data structure
 // the function was given (what its code uses of it, at which lines; all of
 // it; what a step changed in it, before and after), what a step returned,
@@ -286,15 +283,6 @@ export function FunctionSidebar({ pick, debug }) {
         <h2>{node.label}</h2>
         {node.type && <p className="debug-value-type">{node.type}</p>}
         {node.kind === "structure" && <p className="debug-held">As <code>{node.path}</code> in {shortFunction(frame.function, frame.module)}</p>}
-        {node.kind === "structure" && node.address != null && (
-          <div className="debug-actions">
-            <button type="button" className={debug.state.breakpoints.has(instanceKey(node)) ? "toggle active" : "toggle"}
-              aria-pressed={debug.state.breakpoints.has(instanceKey(node))} onClick={() => debug.toggleBreakpoint(instanceKey(node))}
-              title="Stop whenever one of its type's methods runs on it, this run">
-              {debug.state.breakpoints.has(instanceKey(node)) ? "● Breaks when code runs on it" : "Break when code runs on it"}
-            </button>
-          </div>
-        )}
       </header>
       {node.uses?.length > 0 && (
         <Section title="Used by its code">

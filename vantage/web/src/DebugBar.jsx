@@ -30,8 +30,7 @@ function Headline({ state, onSelectModule }) {
   if (stop.crossing === "pause") return here ? <>Paused in {at}{extra}</> : <>Paused, outside the workspace's code{extra}</>;
   if (stop.crossing === "function") return <>Stopped in {at}, at its breakpoint{extra}</>;
   if (stop.crossing === "line") return <>Stopped in {at}, at the breakpoint on line {here?.line}{extra}</>;
-  if (stop.crossing === "step") return <>Stepped to line {here?.line} of {at}</>;
-  return <>Stopped in {at}, running on an instance with a breakpoint{extra}</>;
+  return <>Stepped to line {here?.line} of {at}</>;
 }
 
 // What the latest run's program wrote, read again whenever the run moves on.
