@@ -48,6 +48,12 @@ export function functionNodes(frame, stepped) {
   return nodes;
 }
 
+// Whether the shown function can be stepped to its return: not once it
+// has returned, when a frame of the stack is picked to step next.
+export function steppable({ frame, stepped }) {
+  return Boolean(frame) && !(stepped?.index === frame.index && !stepped.interrupted);
+}
+
 // Where each node goes, around the function at (0, 0).
 export function functionPlaces(nodes, functionWidth) {
   const places = new Map();
@@ -224,16 +230,9 @@ export default function FunctionView({ debug, picked, onPick, running }) {
           ))}
         </ol>
       </nav>
-      {frame && (
+      {/* Stepping is the debug bar's (see `steppable`). */}
+      {frame && after && (
         <div className="function-controls" onPointerDown={(event) => event.stopPropagation()}>
-          {/* Once it has returned, there is nothing of it to step: a frame
-              of the stack is picked to step next. */}
-          {!(after && !stepped.interrupted) && (
-            <button type="button" className="primary" disabled={running} onClick={() => debug.stepFrame(frame.index)}
-              title="Run this function to its return; what it changed turns purple">
-              Step to its return
-            </button>
-          )}
           {after && (stepped.interrupted ? (
             <span className="function-note">
               Stopped at a breakpoint before it returned, in <code>{functionName(stepped.at.function)}</code>

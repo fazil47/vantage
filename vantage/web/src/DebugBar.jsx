@@ -2,6 +2,7 @@
 // and a pop-up with what the program wrote and why a run failed.
 import { useEffect, useState } from "react";
 
+import { steppable } from "./FunctionView.jsx";
 import { apiUrl } from "./api.js";
 import { shortFunction } from "./useDebugger.js";
 
@@ -15,7 +16,7 @@ function changeSummary(stop) {
 function Headline({ state, onSelectModule }) {
   const { status, stop, target, exit, message } = state;
   if (status === "building") return <>Building {target}…</>;
-  if (status === "running") return <>Running {target ?? ""}… Pause stops it wherever it is. A program's window may open behind others; its icon is in the Dock.</>;
+  if (status === "running") return <>Running {target ?? ""}… Pause stops it wherever it is.</>;
   if (status === "failed") return <>Could not debug {target ?? ""}: {message?.split("\n")[0]}</>;
   if (status === "exited") return <>{target ?? "The program"} exited{exit?.code != null ? ` with code ${exit.code}` : ""}</>;
   if (status !== "stopped" || !stop) return null;
@@ -52,7 +53,8 @@ function Output({ state }) {
   );
 }
 
-export default function DebugBar({ debug, onSelectModule }) {
+// `stepping`: the debugger view is showing, whose function the bar steps.
+export default function DebugBar({ debug, onSelectModule, stepping = false }) {
   const { state } = debug;
   const [showOutput, setShowOutput] = useState(false);
   // A failure is explained in the output.
@@ -69,6 +71,10 @@ export default function DebugBar({ debug, onSelectModule }) {
       {state.message && state.status !== "failed" && <span className="form-error">{state.message}</span>}
       <span className="debug-controls">
         <button type="button" className={showOutput ? "toggle active" : "toggle"} aria-pressed={showOutput} onClick={() => setShowOutput(!showOutput)}>Output</button>
+        {stepping && stopped && steppable(state) && (
+          <button type="button" onClick={() => debug.stepFrame(state.frame.index)}
+            title="Run the function shown to its return; what it changed turns purple">Step</button>
+        )}
         {state.status === "running"
           ? <button type="button" onClick={debug.pause} title="Stop the program wherever it is">Pause</button>
           : <button type="button" disabled={!stopped} onClick={debug.resume} title="Run to the next breakpoint">Continue</button>}

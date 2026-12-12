@@ -721,7 +721,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
           />
         )}
       </div>
-      <DebugBar debug={debug} onSelectModule={(id) => {
+      <DebugBar debug={debug} stepping={showInstances} onSelectModule={(id) => {
         // In the view shown: the module's sidebar over the instances, or
         // the module focused in the graph.
         if (showInstances) setInstancePick(`module:${id}`);
