@@ -116,9 +116,14 @@ export default function InstanceGraph({ stop, picked, onPick, running }) {
     });
     // Shift-drag pans and shift-scroll zooms, as on the module graph.
     const stopGestures = graphGestures(graph, containerRef.current);
+    // Cytoscape keeps its container's size until told: the debug bar below
+    // grows and shrinks with what it says (running, stopped).
+    const resized = new ResizeObserver(() => graph.resize());
+    resized.observe(containerRef.current);
     graphRef.current = graph;
     return () => {
       stopGestures();
+      resized.disconnect();
       graphRef.current = null;
       graph.destroy();
     };
@@ -126,33 +131,64 @@ export default function InstanceGraph({ stop, picked, onPick, running }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Each stop's graph: what stayed keeps its place; the layout runs again
-  // only when something came or went, and the view fits it the first time.
+  // Each stop's graph, without moving what is drawn: what stayed keeps
+  // its place, and what went leaves its gap. What came is laid out on its
+  // own and put to the right of the rest, as the stack grows from the entry
+  // point on the left; one in a module whose box is drawn goes in another
+  // box of that module beside it, so the drawn one keeps its size. The view
+  // fits the graph the first time only.
   useEffect(() => {
     const graph = graphRef.current;
     if (!graph) return;
     const ids = new Set(elements.map((element) => element.data.id));
-    const removed = graph.elements().filter((element) => !ids.has(element.id()));
-    const added = elements.filter((element) => graph.getElementById(element.data.id).empty());
-    graph.remove(removed);
+    const leaves = (collection) => collection.nodes().filter((node) => !node.data("box"));
+    const drawn = leaves(graph).length;
+    // A module's other boxes are the page's own: kept while they hold any.
+    graph.remove(graph.elements().filter((element) => !ids.has(element.id()) && !element.data("continues")));
+    // Most of it gone (as values move to where they live, early in a run),
+    // there is nothing to keep one's bearings by: drawn afresh instead.
+    if (leaves(graph).length < drawn / 2) graph.elements().remove();
     for (const element of elements) {
       const existing = graph.getElementById(element.data.id);
-      if (!existing.empty()) existing.data(element.data);
+      // Its box is where it was put, whatever box its module's is.
+      if (existing.empty()) continue;
+      const { parent: _box, ...data } = element.data;
+      existing.data(data);
     }
-    // Nodes before the edges between them.
-    graph.add(added.filter((element) => !element.data.source));
-    graph.add(added.filter((element) => element.data.source));
+    const first = graph.nodes().empty();
+    const added = elements.filter((element) => graph.getElementById(element.data.id).empty());
+    const counter = (graph.scratch("boxes") ?? 0) + 1;
+    graph.scratch("boxes", counter);
+    const others = new Map();
+    const nodes = added.filter((element) => !element.data.source).map((element) => {
+      const parent = element.data.parent;
+      if (first || !parent || graph.getElementById(parent).empty()) return element;
+      if (!others.has(parent)) {
+        others.set(parent, { data: { id: `${parent}~${counter}`, label: graph.getElementById(parent).data("label"), box: true, continues: parent } });
+      }
+      return { ...element, data: { ...element.data, parent: others.get(parent).data.id } };
+    });
+    const before = graph.nodes().boundingBox();
+    const fresh = graph.add([...others.values(), ...nodes]).union(graph.add(added.filter((element) => element.data.source)));
+    graph.nodes("[?box]").filter((box) => box.children().empty()).remove();
     graph.nodes().removeClass("here");
     if (here) graph.getElementById(here).addClass("here");
-    if (added.length || removed.length) {
-      const first = graph.scratch("laidOut") !== true;
-      const run = graph.layout(layout);
-      run.one("layoutstop", () => {
-        if (first) graph.fit(undefined, 48);
-        graph.scratch("laidOut", true);
-      });
-      run.run();
-    }
+    const placed = fresh.nodes().filter((node) => node.inside());
+    if (placed.empty()) return;
+    // Laid out among themselves, with the edges between them only.
+    const among = placed.union(placed.edgesWith(placed));
+    const run = (first ? graph.elements() : among).layout(layout);
+    run.one("layoutstop", () => {
+      if (first) {
+        // Once the boxes have taken their children's new places.
+        requestAnimationFrame(() => graph.fit(undefined, 48));
+        return;
+      }
+      const box = placed.boundingBox();
+      const shift = { x: before.x2 + 140 - box.x1, y: before.y1 - box.y1 };
+      placed.filter((node) => !node.isParent()).shift(shift);
+    });
+    run.run();
   }, [elements, here]);
 
   useEffect(() => {

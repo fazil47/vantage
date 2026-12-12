@@ -449,6 +449,10 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     });
     // Shift-drag pans and shift-scroll zooms, as scrolling does (see `graphGestures`).
     const stopGestures = graphGestures(graph, containerRef.current);
+    // Cytoscape keeps its container's size until told: the debug bar below
+    // comes and goes, and grows with what it says.
+    const resized = new ResizeObserver(() => graph.resize());
+    resized.observe(containerRef.current);
     // The debugger's ring and badges stay on their module's node when it
     // moves: dragged, or with the box it is in.
     graph.on("position", "node[item]", (event) => {
@@ -491,6 +495,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     scheme.addEventListener("change", restyle);
     return () => {
       stopGestures();
+      resized.disconnect();
       scheme.removeEventListener("change", restyle);
       graphRef.current = null;
       graph.destroy();
