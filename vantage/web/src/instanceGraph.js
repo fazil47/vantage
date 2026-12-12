@@ -232,5 +232,7 @@ export function instanceGraph(stop) {
     elements.push({ data: { id, source: call.source, target: call.target, call: true, number: call.numbers.join(", ") } });
   }
   const here = frames[0] ? frameNode.get(frames[0].key) : null;
-  return { elements, groups, here };
+  // The nodes of the call stack, outermost first.
+  const stack = [...new Set([...frames].reverse().map((frame) => frameNode.get(frame.key)))];
+  return { elements, groups, here, stack };
 }

@@ -6,28 +6,10 @@
 // what went along it.
 import { useEffect, useMemo, useRef } from "react";
 import cytoscape from "cytoscape";
-import elk from "cytoscape-elk";
 
 import { graphGestures } from "./graphGestures.js";
+import { COLUMN_GAP, columnPlaces } from "./instanceColumns.js";
 import { instanceGraph } from "./instanceGraph.js";
-
-cytoscape.use(elk);
-
-const layout = {
-  name: "elk",
-  nodeDimensionsIncludeLabels: true,
-  fit: false,
-  padding: 48,
-  animate: false,
-  elk: {
-    algorithm: "layered",
-    "elk.direction": "RIGHT",
-    "elk.hierarchyHandling": "INCLUDE_CHILDREN",
-    "elk.layered.spacing.nodeNodeBetweenLayers": "64",
-    "elk.spacing.nodeNode": "40",
-  },
-  nodeLayoutOptions: (node) => (node.isParent() ? { "elk.padding": "[top=44,left=24,bottom=24,right=24]" } : {}),
-};
 
 const labelWidth = (node) => 7.3 * Math.max(...node.data("label").split("\n").map((line) => line.length));
 
@@ -96,7 +78,7 @@ function style() {
 export default function InstanceGraph({ stop, picked, onPick, running }) {
   const containerRef = useRef(null);
   const graphRef = useRef(null);
-  const { elements, here } = useMemo(() => instanceGraph(stop), [stop]);
+  const { elements, here, stack } = useMemo(() => instanceGraph(stop), [stop]);
 
   useEffect(() => {
     const graph = cytoscape({
@@ -131,65 +113,54 @@ export default function InstanceGraph({ stop, picked, onPick, running }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Each stop's graph, without moving what is drawn: what stayed keeps
-  // its place, and what went leaves its gap. What came is laid out on its
-  // own and put to the right of the rest, as the stack grows from the entry
-  // point on the left; one in a module whose box is drawn goes in another
-  // box of that module beside it, so the drawn one keeps its size. The view
-  // fits the graph the first time only.
+  // Each stop's graph, without moving what is drawn: what stayed keeps its
+  // place, and what went leaves its gap. What came goes in a new column to
+  // the right (see `columnPlaces`), the call stack's first, so the graph
+  // reads left to right as the run went; edges move nothing. The view fits
+  // the graph only when nothing drawn stayed (the first stop).
   useEffect(() => {
     const graph = graphRef.current;
     if (!graph) return;
     const ids = new Set(elements.map((element) => element.data.id));
     const leaves = (collection) => collection.nodes().filter((node) => !node.data("box"));
-    const drawn = leaves(graph).length;
-    // A module's other boxes are the page's own: kept while they hold any.
-    graph.remove(graph.elements().filter((element) => !ids.has(element.id()) && !element.data("continues")));
-    // Most of it gone (as values move to where they live, early in a run),
-    // there is nothing to keep one's bearings by: drawn afresh instead.
-    if (leaves(graph).length < drawn / 2) graph.elements().remove();
+    // Boxes are the page's own, a column's each: kept while they hold any.
+    graph.remove(graph.elements().filter((element) => !ids.has(element.id()) && !element.data("box")));
     for (const element of elements) {
       const existing = graph.getElementById(element.data.id);
-      // Its box is where it was put, whatever box its module's is.
       if (existing.empty()) continue;
+      // Its box is where it was put, whatever box its module's is.
       const { parent: _box, ...data } = element.data;
       existing.data(data);
     }
-    const first = graph.nodes().empty();
-    const added = elements.filter((element) => graph.getElementById(element.data.id).empty());
-    const counter = (graph.scratch("boxes") ?? 0) + 1;
-    graph.scratch("boxes", counter);
-    const others = new Map();
-    const nodes = added.filter((element) => !element.data.source).map((element) => {
-      const parent = element.data.parent;
-      if (first || !parent || graph.getElementById(parent).empty()) return element;
-      if (!others.has(parent)) {
-        others.set(parent, { data: { id: `${parent}~${counter}`, label: graph.getElementById(parent).data("label"), box: true, continues: parent } });
-      }
-      return { ...element, data: { ...element.data, parent: others.get(parent).data.id } };
-    });
-    const before = graph.nodes().boundingBox();
-    const fresh = graph.add([...others.values(), ...nodes]).union(graph.add(added.filter((element) => element.data.source)));
+    const kept = leaves(graph);
+    const added = elements.filter((element) => !element.data.box && graph.getElementById(element.data.id).empty());
+    const nodes = added.filter((element) => !element.data.source);
+    if (nodes.length) {
+      const column = (graph.scratch("column") ?? 0) + 1;
+      graph.scratch("column", column);
+      const labels = new Map(elements.filter((element) => element.data.box).map((element) => [element.data.id, element.data.label]));
+      const boxes = [...new Set(nodes.map((element) => element.data.parent))].map((parent) => ({
+        data: { id: `${parent}@${column}`, label: labels.get(parent), box: true },
+      }));
+      graph.add(boxes);
+      const fresh = graph.add(nodes.map((element) => ({ ...element, data: { ...element.data, parent: `${element.data.parent}@${column}` } })));
+      // The call stack's nodes first, outermost first; then as found.
+      const rank = (id) => {
+        const place = stack.indexOf(id);
+        return place < 0 ? stack.length + nodes.findIndex((element) => element.data.id === id) : place;
+      };
+      const ordered = fresh.toArray().sort((a, b) => rank(a.id()) - rank(b.id()));
+      const x = kept.empty() ? 0 : kept.boundingBox().x2 + COLUMN_GAP;
+      const top = kept.empty() ? 0 : kept.boundingBox().y1;
+      const places = columnPlaces(ordered.map((node) => ({ id: node.id(), box: node.data("parent"), width: node.outerWidth(), height: node.outerHeight() })), x, top);
+      fresh.positions((node) => places.get(node.id()));
+    }
+    graph.add(added.filter((element) => element.data.source));
     graph.nodes("[?box]").filter((box) => box.children().empty()).remove();
     graph.nodes().removeClass("here");
     if (here) graph.getElementById(here).addClass("here");
-    const placed = fresh.nodes().filter((node) => node.inside());
-    if (placed.empty()) return;
-    // Laid out among themselves, with the edges between them only.
-    const among = placed.union(placed.edgesWith(placed));
-    const run = (first ? graph.elements() : among).layout(layout);
-    run.one("layoutstop", () => {
-      if (first) {
-        // Once the boxes have taken their children's new places.
-        requestAnimationFrame(() => graph.fit(undefined, 48));
-        return;
-      }
-      const box = placed.boundingBox();
-      const shift = { x: before.x2 + 140 - box.x1, y: before.y1 - box.y1 };
-      placed.filter((node) => !node.isParent()).shift(shift);
-    });
-    run.run();
-  }, [elements, here]);
+    if (kept.empty() && nodes.length) requestAnimationFrame(() => graph.fit(undefined, 48));
+  }, [elements, here, stack]);
 
   useEffect(() => {
     const graph = graphRef.current;
