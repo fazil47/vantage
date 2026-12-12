@@ -4,13 +4,23 @@
 // fills the view can still be dragged. The wheel zooms with shift held as it
 // does without, so zooming between pans needs no letting go.
 
+// A mouse wheel's notch turned sideways by shift reads in whole lines of
+// this many pixels, ten times what the same notch reads without shift
+// (measured on macOS: 40 sideways, 4 down). Cytoscape sizes its zoom steps
+// from the first wheel events it sees, so a shifted notch read as it is
+// would set them by the larger reading.
+const SHIFTED_NOTCH = 40;
+const SHIFTED_NOTCH_SCALE = 10;
+
 // A shifted wheel event as it would be without shift: browsers turn a
 // shifted wheel sideways, wholly (a mouse) or mostly (a trackpad, whose
 // fingers drift), and Cytoscape zooms only on vertical movement. The larger
-// of the two is the scroll; null if the event needs no change.
+// of the two is the scroll, a mouse's notch scaled to what it reads unshifted;
+// null if the event needs no change.
 export function unshifted(event) {
   if (!event.shiftKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return null;
-  return { deltaY: event.deltaX, deltaX: 0 };
+  const notch = event.deltaY === 0 && event.deltaX % SHIFTED_NOTCH === 0;
+  return { deltaY: notch ? event.deltaX / SHIFTED_NOTCH_SCALE : event.deltaX, deltaX: 0 };
 }
 
 // Sets up `graph`, drawn in `container`; returns what undoes it.
