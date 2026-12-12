@@ -7,7 +7,7 @@ import LanguageIcon from "./LanguageIcon.jsx";
 import DebugBar from "./DebugBar.jsx";
 import { debugNode } from "./debugView.js";
 import Properties from "./Properties.jsx";
-import DebugSidebar, { FunctionSidebar } from "./DebugSidebar.jsx";
+import { FunctionSidebar } from "./DebugSidebar.jsx";
 import FunctionView from "./FunctionView.jsx";
 import ViewSwitch from "./ViewSwitch.jsx";
 import { graphGestures } from "./graphGestures.js";
@@ -547,11 +547,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             {instancePick && instancePick !== "function" && (
               <button className="properties-close" type="button" aria-label="Back to the function" onClick={() => setInstancePick(null)}>×</button>
             )}
-            {instancePick?.startsWith("module:") ? (
-              workspace.modules.some((module) => module.id === instancePick.slice("module:".length))
-                ? <DebugSidebar key={instancePick} module={workspace.modules.find((module) => module.id === instancePick.slice("module:".length))} workspace={workspace} debug={debug} />
-                : <p className="empty-copy">{instancePick.slice("module:".length)} is a library, not one of the workspace's modules.</p>
-            ) : <FunctionSidebar key={instancePick ?? "function"} pick={instancePick ?? "function"} debug={debug} />}
+            <FunctionSidebar key={instancePick ?? "function"} pick={instancePick ?? "function"} debug={debug} />
           </aside>
         ) : focus && (
           <Properties
@@ -567,10 +563,13 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
         )}
       </div>
       <DebugBar debug={debug} stepping={showInstances} onSelectModule={(id) => {
-        // In the view shown: the module's sidebar over the instances, or
-        // the module focused in the graph.
-        if (showInstances) setInstancePick(`module:${id}`);
-        else focusOn(debugNode(workspace, id) ?? id);
+        // In the debugger view, the function control is in; in the
+        // modules, its module, focused.
+        if (showInstances) {
+          const top = stop?.frames?.[0];
+          if (top) debug.showFrame(top.index);
+          setInstancePick(null);
+        } else focusOn(debugNode(workspace, id) ?? id);
       }} />
     </main>
   );

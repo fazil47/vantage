@@ -1,17 +1,11 @@
-// A module's sidebar while the debugger runs: only what debugging needs.
-// Where control is in it, its table of values and GPU resources (new,
-// modified, unchanged, deleted since the last stop), what control was given,
-// and its breakpoint.
+// The debugger view's sidebar (see FunctionView): the function shown, or
+// what of it is picked, with its values, bytes, and GPU resources.
 import { useEffect, useMemo, useState } from "react";
 
 import { BufferChange, GpuTexture } from "./GpuView.jsx";
-import { shortType } from "./debugNames.js";
 import { routes } from "./api.js";
-import { debugNode } from "./debugView.js";
-import { shownModule } from "./graph.js";
 import { shortFunction } from "./useDebugger.js";
 import { functionNodes } from "./FunctionView.jsx";
-import Interface from "./Interface.jsx";
 
 function Section({ title, children }) {
   return (
@@ -77,79 +71,6 @@ function Memory({ memory, value }) {
         <code>0x{memory.address.toString(16)}</code>. Bytes run left to right from that address; numbers are stored least significant byte first.
       </p>
       <pre className="debug-memory">{rows.join("\n") || "No bytes."}</pre>
-    </>
-  );
-}
-
-function statusNote(status) {
-  if (status === "building") return "Building. This fills in when the program first stops.";
-  if (status === "running") return "Running. This fills in at the next stop.";
-  if (status === "exited") return "The program has exited.";
-  if (status === "failed") return "The run failed; the bar below has why.";
-  return null;
-}
-
-export default function DebugSidebar({ module, workspace, debug }) {
-  const { state } = debug;
-  const { stop } = state;
-  const [memoryOf, setMemoryOf] = useState(null);
-  const node = shownModule(workspace, module.id);
-  const here = (id) => Boolean(id) && debugNode(workspace, id) === node;
-  const onMemory = (value) => {
-    setMemoryOf(value);
-    debug.readMemory(value.address, Math.min(value.size, 512));
-  };
-  const stopped = state.status === "stopped" && stop;
-
-  const heading = (
-    <header className="properties-heading">
-      <div className="eyebrow">Debugging</div>
-      <h2>{module.id}</h2>
-    </header>
-  );
-  if (!stopped) {
-    return <>{heading}<p className="empty-copy">{statusNote(state.status)}</p><Section title="Interface"><Interface module={module} debug={debug} /></Section></>;
-  }
-
-  const frames = (stop.stack ?? []).map((frame, index) => ({ ...frame, index })).filter((frame) => here(frame.module));
-  const isCurrent = here(stop.module);
-  const top = stop.stack?.[0];
-
-  return (
-    <>
-      <header className="properties-heading">
-        <div className="eyebrow">Debugging</div>
-        <h2>{module.id}</h2>
-        {isCurrent && top && (
-          <div className="debug-actions">
-            <a className="button-link" href={routes.code(top.module, { line: top.line - 1 })} title="This line in the editor, to step from">Open in code</a>
-          </div>
-        )}
-      </header>
-      <Section title="Call stack">
-        {frames.length ? (
-          <ol className="debug-frames">
-            {frames.map((frame) => (
-              <li key={frame.index} className={frame.index === 0 ? "current" : ""}>
-                <span className="debug-frame-number">{frame.index + 1}</span>
-                <code>{shortFunction(frame.function, frame.module)}</code>
-                <span className="debug-value-type">{frame.file?.split("/").pop()}:{frame.line}</span>
-              </li>
-            ))}
-          </ol>
-        ) : <p className="empty-copy">Not on the call stack.</p>}
-      </Section>
-      {isCurrent && (
-        <Section title={stop.crossing === "pause" || stop.crossing === "step" ? "Variables here" : "Given to it"}>
-          <Values values={stop.values} onMemory={onMemory} empty="No variables." />
-        </Section>
-      )}
-      {memoryOf && state.memory && (
-        <Section title="Bytes">
-          <Memory memory={state.memory} value={memoryOf} />
-        </Section>
-      )}
-      <Section title="Interface"><Interface module={module} debug={debug} /></Section>
     </>
   );
 }

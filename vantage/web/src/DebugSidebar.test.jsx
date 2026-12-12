@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
 
 vi.stubGlobal("window", { location: { search: "", origin: "http://localhost" }, localStorage: undefined });
-const { default: DebugSidebar } = await import("./DebugSidebar.jsx");
 const { initialDebugState } = await import("./useDebugger.js");
 
 const workspace = {
@@ -14,37 +13,13 @@ const workspace = {
     ] },
   ],
 };
-const value = { name: "schedule", type: "Schedule *", value: "{}", address: 4096, size: 8, children: [] };
-const gpu = {
-  calls: [{ op: "copy pass", encoder: "e" }, { op: "copy", encoder: "e", from: "0xa", to: "0xb" }],
-  resources: {
-    "0xa": { kind: "buffer", label: "(wgpu internal) Staging", length: 208 },
-    "0xb": { kind: "buffer", label: "uniforms", length: 64 },
-    "0xc": { kind: "texture", label: "target", width: 4, height: 4, format: 80 },
-  },
-  textures: [],
-  step: { created: ["0xa"], modified: ["0xb", "0xc"], possibly: [], destroyed: [{ id: "0xd", kind: "buffer", length: 8 }] },
-};
-const debug = (stop) => ({
-  state: { ...initialDebugState, status: "stopped", stop, owners: {} },
-  toggleBreakpoint() {},
-  readMemory() {},
-  readTexture() {},
-  readBuffer() {},
-});
-const render = (module, stop) => renderToString(<DebugSidebar module={workspace.modules.find((m) => m.id === module)} workspace={workspace} debug={debug(stop)} />);
-
-describe("a module's sidebar while debugging", () => {
-  it("shows what its function was given, and its interface with a breakpoint dot per function", () => {
-    const down = { crossing: "function", module: "app::render", from: "app", stack: [{ module: "app::render", function: "app::render::draw", file: "render.rs", line: 3 }, { module: "app", function: "app::main" }], values: [value], gpu };
-    const sidebar = render("app::render", down);
-    expect(sidebar).toContain("Given to it");
-    expect(sidebar).toContain("Draws a frame");
-    expect(sidebar.match(/breakpoint-dot/g)).toHaveLength(1);
-    const html = render("app", down);
-    expect(html).not.toContain("Values and resources");
-    const paused = { ...down, crossing: "pause", from: null };
-    expect(render("app::render", paused)).toContain("Variables here");
+describe("a module's interface", () => {
+  it("gives each function a breakpoint dot", async () => {
+    const { default: Interface } = await import("./Interface.jsx");
+    const debug = { state: { ...initialDebugState }, toggleBreakpoint() {} };
+    const html = renderToString(<Interface module={workspace.modules[1]} debug={debug} />);
+    expect(html).toContain("Draws a frame");
+    expect(html.match(/breakpoint-dot/g)).toHaveLength(1);
   });
 });
 
