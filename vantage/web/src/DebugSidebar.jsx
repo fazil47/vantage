@@ -379,10 +379,14 @@ function Member({ instance, debug }) {
   );
 }
 
-// What a node of the instance graph is: a group's instances, or a frame
-// that runs on no instance.
+// What a node of the instance graph is (a group's instances, or a function
+// that runs on no instance), or what went along one of its arrows.
 export function InstanceSidebar({ pick, stop, debug }) {
-  const { groups } = useMemo(() => instanceGraph(stop), [stop]);
+  const { groups, elements } = useMemo(() => instanceGraph(stop), [stop]);
+  if (pick?.startsWith("flow-")) {
+    const arrow = elements.find((element) => element.data.id === pick);
+    return arrow ? <DataFlowSidebar flows={arrow.data.flows} /> : <p className="empty-copy">Nothing went that way since the last stop.</p>;
+  }
   if (pick?.startsWith("frame:")) {
     const frame = (stop.frames ?? []).find((candidate) => `frame:${candidate.function}` === pick);
     if (!frame) return <p className="empty-copy">Not on the call stack at this stop.</p>;

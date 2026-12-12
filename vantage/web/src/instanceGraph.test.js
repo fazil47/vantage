@@ -57,6 +57,30 @@ describe("instanceGraph", () => {
   });
 });
 
+describe("instanceGraph's data flows", () => {
+  it("draws a read from the instance holding the value to the function, and a write back", () => {
+    const { elements } = instanceGraph({
+      instances: [
+        instance("w", "bevy_ecs::world::World", [], { address: 0, size: 4096 }),
+        instance("p", "app::pass::Pipeline", ["w"], { address: 512, size: 16 }),
+        instance("b", "app::pass::Buffer", ["w"], { address: 528, size: 8 }),
+      ],
+      frames: [],
+      flows: [
+        { kind: "read", from: "app::pass", to: "app::pass", functions: [{ function: "app::pass::render", module: "app::pass", file: "pass.rs", line: 3, receiver: null, uses: [{ path: "pipeline", type: "app::pass::Pipeline", line: 4, address: 512 }] }] },
+        { kind: "write", from: "app::pass", to: "app::pass", functions: [{ function: "app::pass::update", module: "app::pass", file: "pass.rs", line: 9, receiver: null, uses: [{ path: "buffer.0", type: "u64", line: 10, address: 530 }] }] },
+      ],
+    });
+    const flows = elements.filter((element) => element.data.flow).map((element) => [element.data.flow, element.data.source, element.data.target]);
+    expect(flows).toEqual([
+      ["read", "group:app::pass::Pipeline ⟵ bevy_ecs::world::World ⟵ ", "frame:app::pass::render"],
+      ["write", "frame:app::pass::update", "group:app::pass::Buffer ⟵ bevy_ecs::world::World ⟵ "],
+    ]);
+    // A function that ran but is not on the stack still has its node.
+    expect(elements.find((element) => element.data.id === "frame:app::pass::render").data.label).toBe("render()");
+  });
+});
+
 describe("typeLabel", () => {
   it("drops paths and generic arguments", () => {
     expect(typeLabel("alloc::vec::Vec<app::Pass>")).toBe("Vec");

@@ -12,6 +12,30 @@ export function typeLabel(type) {
   return outer.split("::").pop() || type;
 }
 
+// A function's own name, without its path or trailing generic arguments:
+// `<engine::Engine>::render::<app::build_ui>` reads `render`.
+function functionLabel(name) {
+  let short = name ?? "";
+  while (short.endsWith(">")) {
+    let depth = 0;
+    let index = short.length - 1;
+    for (; index >= 0; index -= 1) {
+      if (short[index] === ">") depth += 1;
+      else if (short[index] === "<") depth -= 1;
+      if (depth === 0) break;
+    }
+    if (index > 1 && short.slice(index - 2, index) === "::") short = short.slice(0, index - 2);
+    else break;
+  }
+  let depth = 0;
+  for (let index = short.length - 1; index > 0; index -= 1) {
+    if (short[index] === ">") depth += 1;
+    else if (short[index] === "<") depth -= 1;
+    if (depth === 0 && short.slice(index - 1, index + 1) === "::") return short.slice(index + 1);
+  }
+  return short;
+}
+
 // Whether `functionName` is a method of `type`, by its path, as the language
 // plugin's `method_of` tells: `<app::Graph>::render`, `app::Graph::render`,
 // `<app::Graph as Draw>::draw`.
@@ -42,6 +66,18 @@ function groupKeys(instances) {
   };
   for (const instance of instances) groupOf(instance.key);
   return keys;
+}
+
+// The instance a value at `address` is in: the smallest whose memory holds
+// it, the value itself if it is one.
+function instanceAt(instances, address) {
+  if (address == null) return null;
+  let best = null;
+  for (const instance of instances) {
+    if (instance.address == null || !(instance.address <= address && address < instance.address + Math.max(instance.size ?? 0, 1))) continue;
+    if (!best || (instance.size ?? 0) < (best.size ?? 0)) best = instance;
+  }
+  return best;
 }
 
 // A group's status, from its members': all new is new; any change, or some
@@ -81,6 +117,44 @@ export function instanceGraph(stop) {
     }
   }
   const nodeOf = (holder) => frameNode.get(holder) ?? (groupOf.has(holder) ? `group:${groupOf.get(holder)}` : null);
+  // A function that ran since the last stop: the instance it ran on, if it
+  // is a method of one, else a node of its own, as a frame's.
+  const functionNode = (used) => {
+    const receiver = used.receiver != null
+      && instances.find((instance) => instance.address === used.receiver && methodOf(used.function, instance.type));
+    if (receiver) return `group:${groupOf.get(receiver.key)}`;
+    const id = `frame:${used.function}`;
+    if (!frameNodes.some((node) => node.id === id)) frameNodes.push({ id, frame: { key: id, function: used.function, module: used.module } });
+    return id;
+  };
+  // Where data went since the last stop (see `Flows` in the adapter): from
+  // the instance read to the function reading it, or from the function to
+  // the instance it changed; one arrow per kind and pair of nodes, with
+  // what went along it, as the data-flow sidebar shows it.
+  const flows = new Map();
+  for (const flow of stop?.flows ?? []) {
+    for (const used of flow.functions) {
+      for (const use of used.uses) {
+        const instance = instanceAt(instances, use.address);
+        if (!instance) continue;
+        const value = `group:${groupOf.get(instance.key)}`;
+        const code = functionNode(used);
+        const [source, target] = flow.kind === "write" ? [code, value] : [value, code];
+        if (source === target) continue;
+        const id = `flow-${flow.kind}:${source}->${target}`;
+        if (!flows.has(id)) {
+          flows.set(id, {
+            id, source, target, kind: flow.kind, functions: new Map(),
+            from: flow.kind === "write" ? used.function : typeLabel(instance.type),
+            to: flow.kind === "write" ? typeLabel(instance.type) : used.function,
+          });
+        }
+        const functions = flows.get(id).functions;
+        if (!functions.has(used.function)) functions.set(used.function, { ...used, uses: [] });
+        functions.get(used.function).uses.push(use);
+      }
+    }
+  }
 
   const boxes = new Set();
   const elements = [];
@@ -106,7 +180,12 @@ export function instanceGraph(stop) {
     });
   }
   for (const { id, frame } of frameNodes) {
-    elements.push({ data: { id, parent: box(frame.module), frame: frame.key, label: `${frame.function.split("::").pop()}()` } });
+    elements.push({ data: { id, parent: box(frame.module), frame: frame.key, label: `${functionLabel(frame.function)}()` } });
+  }
+  for (const flow of flows.values()) {
+    const { id, source, target, kind, from, to } = flow;
+    const functions = [...flow.functions.values()];
+    elements.push({ data: { id, source, target, flow: kind, flows: [{ kind, from, to, functions }] } });
   }
   // What holds what, once per pair of nodes.
   const held = new Set();

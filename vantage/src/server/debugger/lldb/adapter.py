@@ -274,6 +274,7 @@ class Values:
                     "type": type_name,
                     "value": text[:MAX_ROW_TEXT] + ("…" if len(text) > MAX_ROW_TEXT else ""),
                     "address": address if address != lldb.LLDB_INVALID_ADDRESS else None,
+                    "size": value.GetByteSize(),
                     "holders": [holder] if holder is not None else [],
                     "parts": {},
                     "container": self.owner(type_name) is None,
@@ -403,8 +404,9 @@ class Flows:
     parameters, whole) its body uses, from its code (see `functions` in the
     start command). The first call of such a function after each resume
     stops at a breakpoint of its own, which reads where each of those leads:
-    a value of another module is a read of that module's data, drawn from it
-    to the function's module. A value the function could change (reached
+    a value of a module is a read of that value, drawn from it to the
+    function (on the instance graph) or from its module to the function's
+    (on the module graph, where one module's own reads are no arrow). A value the function could change (reached
     through a mutable reference, as the language plugin tells) and that
     did change by the stop is a write as well, drawn the other way. A
     function on the stack at a stop counts too, and so does a value two
@@ -476,13 +478,11 @@ class Flows:
             if found is None:
                 continue
             value, owner, mutable = found
-            if owner == module:
-                continue
             record = {
                 "owner": owner, "module": module, "function": function, "file": uses["file"], "line": line,
                 "path": ".".join(use["path"]), "used": use["line"], "assigned": use["assigned"],
                 "type": value.GetTypeName(), "kind": value.GetType(), "address": value.GetLoadAddress(),
-                "mutable": mutable,
+                "mutable": mutable, "receiver": language.receiver(frame),
             }
             if mutable:
                 record["before"] = render(value)
@@ -573,7 +573,7 @@ class Flows:
                     changes[key] = (after, fields)
                     written[(record["address"], record["type"])] += 1
         for key, record in self.records.items():
-            use = {"path": record["path"], "type": record["type"], "line": record["used"], "mutable": record["mutable"]}
+            use = {"path": record["path"], "type": record["type"], "line": record["used"], "mutable": record["mutable"], "address": record["address"]}
             if not record["assigned"]:
                 self.arrow(arrows, "read", record["owner"], record["module"], record, use)
             if key in changes:
@@ -599,7 +599,8 @@ class Flows:
     def arrow(arrows, kind, source, target, record, use):
         arrow = arrows.setdefault((kind, source, target), {"kind": kind, "from": source, "to": target, "functions": {}})
         function = arrow["functions"].setdefault(record["function"], {
-            "function": record["function"], "module": record["module"], "file": record["file"], "line": record["line"], "uses": [],
+            "function": record["function"], "module": record["module"], "file": record["file"], "line": record["line"],
+            "receiver": record.get("receiver"), "uses": [],
         })
         function["uses"].append(use)
 

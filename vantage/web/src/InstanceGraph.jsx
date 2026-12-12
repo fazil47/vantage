@@ -1,8 +1,9 @@
 // The instance graph, shown while the debugger is stopped (see
 // `instanceGraph`): a node per type and holders, stacked with its count, in
 // the box of the module or library defining the type; what holds what; and
-// the call stack through the instances its methods run on. Clicking a node
-// shows its instances.
+// the call stack through the instances its methods run on; and where data
+// went since the last stop. Clicking a node shows its instances; an arrow,
+// what went along it.
 import { useEffect, useMemo, useRef } from "react";
 import cytoscape from "cytoscape";
 import elk from "cytoscape-elk";
@@ -68,6 +69,17 @@ function style() {
       },
     },
     {
+      // Where data went since the last stop: dotted, read (blue) or
+      // changed (purple).
+      selector: "edge[flow]",
+      style: {
+        width: 2.5, "line-style": "dotted", "curve-style": "bezier", "target-arrow-shape": "triangle", opacity: 0.9, "z-index": 9,
+      },
+    },
+    { selector: "edge[flow = 'read']", style: { "line-color": color("--flow-read"), "target-arrow-color": color("--flow-read") } },
+    { selector: "edge[flow = 'write']", style: { "line-color": color("--flow-write"), "target-arrow-color": color("--flow-write") } },
+    { selector: "edge.picked", style: { width: 4 } },
+    {
       selector: "edge[?call]",
       style: {
         width: 2.5, "line-color": color("--accent"), "target-arrow-color": color("--accent"), "target-arrow-shape": "triangle",
@@ -90,7 +102,7 @@ export default function InstanceGraph({ stop, picked, onPick }) {
       container: containerRef.current, elements: [], style: style(), minZoom: 0.1, maxZoom: 3,
       wheelSensitivity: 0.18, boxSelectionEnabled: false,
     });
-    graph.on("tap", "node[group], node[frame]", (event) => onPick(event.target.id()));
+    graph.on("tap", "node[group], node[frame], edge[flow]", (event) => onPick(event.target.id()));
     graph.on("tap", (event) => {
       if (event.target === graph) onPick(null);
     });
@@ -135,7 +147,7 @@ export default function InstanceGraph({ stop, picked, onPick }) {
   useEffect(() => {
     const graph = graphRef.current;
     if (!graph) return;
-    graph.nodes().removeClass("picked");
+    graph.elements().removeClass("picked");
     if (picked) graph.getElementById(picked).addClass("picked");
   }, [picked, elements]);
 
