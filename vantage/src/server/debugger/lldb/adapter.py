@@ -294,6 +294,12 @@ class Values:
             for plugin in session.plugins:
                 for inner_path, inner in plugin_call(plugin, "expand", value, path) or []:
                     waiting.append((inner, inner_path, depth + 1, False, inside, True))
+                # A GPU resource it is, shown in the instance holding it.
+                if inside in instances:
+                    for resource in plugin_call(plugin, "resources", value) or []:
+                        held = instances[inside].setdefault("gpu", [])
+                        if resource not in held:
+                            held.append(resource)
             if depth >= MAX_WALK_DEPTH:
                 continue
             owns = owning or language.owning(type_name)
@@ -645,6 +651,11 @@ class Plugin:
         """Values to look at at every stop, as (path, SBValue) pairs, though
         no stopped frame holds them (a store that lives all run)."""
         return []
+
+    def resources(self, value):
+        """The GPU resources a value is (a wgpu `Texture`), by the ids the
+        page knows them by; None if it is none."""
+        return None
 
     def container(self, type_name):
         """The library a value of the type named is a container of, whose

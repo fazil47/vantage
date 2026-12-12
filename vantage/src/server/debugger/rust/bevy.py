@@ -24,6 +24,7 @@ MAX_ENTITIES = 64
 CONSTRUCTORS = ("19ComponentDescriptor3new", "19ComponentDescriptor12new_non_send")
 CONSTRUCTOR_NAME = "<bevy_ecs::component::info::ComponentDescriptor>::new"
 WORLD = "bevy_ecs::world::World"
+REGISTRATOR = "bevy_ecs::component::register::ComponentsRegistrator"
 
 
 def child(value, *names):
@@ -135,12 +136,29 @@ class Plugin:
                 if ident.IsValid():
                     number = tuple_field(ident).GetValueAsUnsigned()
             this = frame.FindVariable("self")
-            if this.IsValid() and (this.GetType().GetPointeeType().GetName() or "") == WORLD:
+            pointee = (this.GetType().GetPointeeType().GetName() or "") if this.IsValid() else ""
+            if pointee == WORLD:
                 world = tuple_field(child(this.Dereference(), "id")).GetValueAsUnsigned()
                 break
+            if pointee == REGISTRATOR and world is None:
+                # Registered as a system is readied, with no world on the
+                # stack: the registrator's components are its world's.
+                world = self.world_of_components(child(this.Dereference(), "components").GetValueAsUnsigned())
+                if world is not None:
+                    break
         if type_name and number is not None and world is not None:
             self.names.setdefault(world, {})[number] = type_name
         return True
+
+    def world_of_components(self, address):
+        """The id of the world whose `components` are at `address`."""
+        kind = self.target.FindFirstType(WORLD)
+        offset = next((kind.GetFieldAtIndex(index).GetOffsetInBytes() for index in range(kind.GetNumberOfFields())
+                       if kind.GetFieldAtIndex(index).GetName() == "components"), None)
+        if not address or offset is None:
+            return None
+        world = self.target.CreateValueFromAddress("world", lldb.SBAddress(address - offset, self.target), kind)
+        return tuple_field(child(world, "id")).GetValueAsUnsigned()
 
     def roots(self):
         kind = self.target.FindFirstType(WORLD)

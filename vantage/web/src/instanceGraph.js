@@ -80,10 +80,27 @@ function instanceAt(instances, address) {
   return best;
 }
 
+// What the step since the last stop did to an instance's GPU resources:
+// made one (new), or wrote one (modified); null if neither.
+export function gpuStatus(stop, instance) {
+  const step = stop?.gpu?.step;
+  if (!step || !instance.gpu?.length) return null;
+  if (instance.gpu.some((id) => step.created?.includes(id))) return "new";
+  if (instance.gpu.some((id) => [...(step.modified ?? []), ...(step.pending ?? [])].includes(id))) return "modified";
+  return null;
+}
+
+// An instance's status with its GPU resources': written since the last
+// stop, an instance otherwise the same is modified.
+export function memberStatus(stop, instance) {
+  const gpu = gpuStatus(stop, instance);
+  return instance.status === "unchanged" && gpu ? "modified" : instance.status;
+}
+
 // A group's status, from its members': all new is new; any change, or some
 // new among others, is changed; else unchanged.
-function groupStatus(members) {
-  const kinds = new Set(members.filter((member) => !member.stale).map((member) => member.status));
+function groupStatus(stop, members) {
+  const kinds = new Set(members.filter((member) => !member.stale).map((member) => memberStatus(stop, member)));
   if (kinds.size === 1 && kinds.has("new")) return "new";
   if ([...kinds].some((kind) => kind !== "unchanged")) return "changed";
   return "unchanged";
@@ -174,7 +191,7 @@ export function instanceGraph(stop) {
         parent: box(group.module),
         group: group.key,
         label: count > 1 ? `${typeLabel(group.type)}  ×${count}` : typeLabel(group.type),
-        status: groupStatus(group.members),
+        status: groupStatus(stop, group.members),
         container: Boolean(group.container),
       },
     });

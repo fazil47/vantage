@@ -4,13 +4,13 @@
 // and its breakpoint.
 import { useEffect, useMemo, useState } from "react";
 
-import { BufferChange, GpuTexture, resourceSize } from "./GpuView.jsx";
+import { BufferChange, GpuTexture, resourceName, resourceSize } from "./GpuView.jsx";
 import ModuleTable, { MAX_THUMBNAILS, shortType, tablesByNode, THUMBNAIL } from "./ModuleTable.jsx";
 import { api, routes } from "./api.js";
 import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
 import { shortFunction } from "./useDebugger.js";
-import { instanceGraph, typeLabel } from "./instanceGraph.js";
+import { instanceGraph, memberStatus, typeLabel } from "./instanceGraph.js";
 
 function Section({ title, children }) {
   return (
@@ -342,11 +342,15 @@ export const instanceKey = (instance) => `@${instance.address.toString(16)}:${in
 // the last stop, its fields, and its breakpoint, which stops whenever one
 // of its type's methods runs on it.
 function Member({ instance, debug }) {
+  const { stop } = debug.state;
   const set = instance.address != null && debug.state.breakpoints.has(instanceKey(instance));
   const parts = Object.entries(instance.parts ?? {});
+  const status = memberStatus(stop, instance);
+  const step = stop?.gpu?.step ?? {};
+  const resources = stop?.gpu?.resources ?? {};
   return (
-    <li className={`debug-member ${instance.status}`}>
-      <details open={instance.status === "modified"}>
+    <li className={`debug-member ${status}`}>
+      <details open={status === "modified"}>
         <summary>
           {instance.address != null && (
             <button type="button" className={set ? "breakpoint-dot set" : "breakpoint-dot"} aria-pressed={set}
@@ -355,8 +359,25 @@ function Member({ instance, debug }) {
               onClick={(event) => { event.preventDefault(); debug.toggleBreakpoint(instanceKey(instance)); }} />
           )}
           <code>{instance.name}</code>
-          <span className="debug-value-type">{instance.status}{instance.stale ? " · not read this stop" : ""}</span>
+          <span className="debug-value-type">{status}{instance.stale ? " · not read this stop" : ""}</span>
         </summary>
+        {/* The GPU resources it holds, as the GPU has them now. */}
+        {(instance.gpu ?? []).map((id) => {
+          const resource = resources[id];
+          if (!resource) return null;
+          const written = [...(step.modified ?? []), ...(step.pending ?? [])].includes(id);
+          return (
+            <div key={id} className="debug-picked">
+              <div className="debug-change-head">
+                <code className="debug-value-name">{resourceName(resources, id)}</code>
+                <span className="debug-value-type">{[resource.kind, resourceSize(resource), step.created?.includes(id) ? "new" : written ? "modified" : "unchanged"].join(" · ")}</span>
+              </div>
+              {resource.kind === "texture"
+                ? <ul className="gpu-textures"><GpuTexture id={id} gpu={stop.gpu} textures={debug.state.textures} changed={written} /></ul>
+                : written && <ul className="gpu-textures"><BufferChange id={id} gpu={stop.gpu} bytes={debug.state.buffers[id]} /></ul>}
+            </div>
+          );
+        })}
         {instance.changes?.length > 0 && (
           <ul className="debug-flows">
             {instance.changes.map((change) => (
@@ -402,9 +423,39 @@ export function InstanceSidebar({ pick, stop, debug }) {
     );
   }
   const group = groups.get(pick?.slice("group:".length));
-  if (!group) return <p className="empty-copy">None of these at this stop.</p>;
+  return group ? <GroupSidebar group={group} stop={stop} debug={debug} /> : <p className="empty-copy">None of these at this stop.</p>;
+}
+
+// A group's instances, with the GPU resources they hold read afresh at
+// each stop: textures as they are (and were, if written), buffers' bytes
+// before and after, if written.
+function GroupSidebar({ group, stop, debug }) {
+  const reads = useMemo(() => {
+    const step = stop.gpu?.step ?? {};
+    const resources = stop.gpu?.resources ?? {};
+    const found = [];
+    for (const id of new Set(group.members.slice(0, MAX_MEMBERS).flatMap((member) => member.gpu ?? []))) {
+      const resource = resources[id];
+      if (!resource || (step.pending ?? []).includes(id)) continue;
+      const written = (step.modified ?? []).includes(id);
+      if (resource.kind === "texture") {
+        const image = resource.standIn?.texture ?? id;
+        if (image !== id || !resource.unreadable) found.push(`texture ${image}`);
+        if (written) found.push(`before ${image}`);
+      } else if (written) found.push(`buffer ${id}`);
+    }
+    return found.join(",");
+  }, [group, stop]);
+  useEffect(() => {
+    if (!reads) return;
+    for (const read of reads.split(",")) {
+      const [what, id] = read.split(" ");
+      if (what === "buffer") debug.readBuffer(id);
+      else debug.readTexture(id, what === "before");
+    }
+  }, [reads, debug.readBuffer, debug.readTexture]);
   const order = { modified: 0, new: 1, unchanged: 2 };
-  const members = [...group.members].sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3));
+  const members = [...group.members].sort((a, b) => (order[memberStatus(stop, a)] ?? 3) - (order[memberStatus(stop, b)] ?? 3));
   const held = group.key.split(" ⟵ ")[1];
   return (
     <>

@@ -211,7 +211,7 @@ export function BufferChange({ id, gpu, bytes }) {
     } else body = (
       <>
         <span className="debug-value-type">
-          {bytes.before == null ? "No bytes from before the step; as it is now:" : `${plural(changed, "byte", "bytes")} changed`}
+          {bytes.before == null ? "No bytes from before the step; as it is now:" : `${changed} ${changed === 1 ? "byte" : "bytes"} changed`}
         </span>
         <pre className="gpu-bytes">
           {rows.slice(0, MAX_ROWS).map((row) => (
