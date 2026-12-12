@@ -559,6 +559,9 @@ class FrameView:
         described = self.session.described(thread, index)
         function = described.get("function", frame.GetFunctionName())
         module = described.get("module", self.session.module_of(frame))
+        # The function stepped, as the view showed it: what the page shows
+        # after the step, though it has left the stack.
+        shown_frame = self.event(thread, index)
         nodes = self.structures(frame)
         before = {key: render(node["value"]) for key, node in nodes.items()}
         kinds = {key: node["value"].GetType() for key, node in nodes.items()}
@@ -589,7 +592,7 @@ class FrameView:
         session.pinned = thread
         shown = self.compared(nodes, before, kinds)
         # A system's, whose deferred work can be applied next (see `apply`).
-        self.last = {"index": index, "function": function, "module": module, "nodes": nodes, "kinds": kinds,
+        self.last = {"index": index, "function": function, "module": module, "nodes": nodes, "kinds": kinds, "frame": shown_frame,
                      "after": {node["key"]: node["value"] for node in shown}, "system": described.get("system", False)} if interrupted is None else None
         returned = None
         if interrupted is None:
@@ -600,6 +603,7 @@ class FrameView:
         event = {
             "event": "stepped", "index": index, "function": function, "module": module, "nodes": shown,
             "returned": returned, "interrupted": interrupted, "system": described.get("system", False),
+            "frame": shown_frame,
             "at": {"function": here.GetFunctionName(), "module": session.module_of(here),
                    "file": here.GetLineEntry().GetFileSpec().fullpath, "line": here.GetLineEntry().GetLine()},
         }
@@ -678,7 +682,7 @@ class FrameView:
         here = thread.GetFrameAtIndex(0)
         event = {
             "event": "stepped", "index": last["index"], "function": last["function"], "module": last["module"],
-            "nodes": shown, "returned": None, "interrupted": interrupted, "applied": True,
+            "nodes": shown, "returned": None, "interrupted": interrupted, "applied": True, "frame": last["frame"],
             "at": {"function": here.GetFunctionName(), "module": session.module_of(here),
                    "file": here.GetLineEntry().GetFileSpec().fullpath, "line": here.GetLineEntry().GetLine()},
         }

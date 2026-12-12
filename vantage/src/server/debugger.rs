@@ -113,11 +113,9 @@ pub(super) struct Debugger {
     /// The run's last stop at a breakpoint or pause, which a step's place
     /// goes over for a page opening later (see `latest_stop`).
     last_stop: StdMutex<Option<Value>>,
-    /// The function the debugger view shows (its last `frame`, or a stop's
-    /// `view`), and the last step of one to its return, with that function
-    /// as `frame`: shown, though the function has left the stack, until
+    /// The last step of a function to its return (which says the function,
+    /// as `frame`): shown, though the function has left the stack, until
     /// the program runs on, so a page opening later shows it too.
-    shown_frame: StdMutex<Option<Value>>,
     last_step: StdMutex<Option<Value>>,
     /// The latest `schedule` event of each schedule seen this run (a
     /// plugin's: its systems), by label, for pages opening later.
@@ -165,7 +163,6 @@ impl Debugger {
             breakpoints: StdMutex::new(breakpoints),
             regions: StdMutex::new(Vec::new()),
             last_stop: StdMutex::new(None),
-            shown_frame: StdMutex::new(None),
             last_step: StdMutex::new(None),
             schedules: StdMutex::new(std::collections::BTreeMap::new()),
             runs: std::sync::atomic::AtomicU64::new(0),
@@ -241,23 +238,16 @@ impl Debugger {
         let _ = self.events.send(event);
     }
 
-    /// Keeps the function the debugger view shows, and a step of it to its
-    /// return until the program runs on (see `last_step`).
+    /// Keeps a step of a function to its return until the program runs on
+    /// (see `last_step`).
     fn remember_step(&self, event: &Value) {
-        let mut shown = self.shown_frame.lock().expect("debugger shown frame");
         let mut step = self.last_step.lock().expect("debugger last step");
         match (event["event"].as_str(), event["crossing"].as_str()) {
-            (Some("frame"), _) => *shown = Some(event.clone()),
             (Some("stepped"), _) => {
-                let mut kept = event.clone();
-                kept["frame"] = shown.clone().unwrap_or(Value::Null);
-                *step = (!event["interrupted"].as_bool().unwrap_or(false)).then_some(kept);
+                *step = (!event["interrupted"].as_bool().unwrap_or(false)).then(|| event.clone());
             }
             (Some("stopped"), Some("step")) => {}
-            (Some("stopped"), _) => {
-                *shown = event.get("view").cloned();
-                *step = None;
-            }
+            (Some("stopped"), _) => *step = None,
             (Some("running" | "started" | "building" | "idle" | "exited" | "failed"), _) => {
                 *step = None
             }
@@ -595,7 +585,7 @@ mod tests {
         let debugger = Debugger::new(PathBuf::from("/a"), None);
         let view = json!({ "index": 0, "function": "app::draw" });
         debugger.publish(json!({ "event": "stopped", "crossing": "function", "view": view }));
-        debugger.publish(json!({ "event": "stepped", "index": 0, "nodes": [] }));
+        debugger.publish(json!({ "event": "stepped", "index": 0, "nodes": [], "frame": view }));
         debugger.publish(json!({ "event": "stopped", "crossing": "step" }));
         let (state, _) = debugger.subscribe();
         assert_eq!(state.len(), 2);
