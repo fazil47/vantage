@@ -207,6 +207,16 @@ function graphStyle() {
         "border-style": "solid",
       },
     },
+    {
+      // The module the sidebar shows: filled, as Files fills its selected
+      // row, so it stands apart from outlines (where control is, changes).
+      selector: "node[item].focus",
+      style: {
+        "background-color": color("--accent"),
+        "background-opacity": 1,
+        color: color("--surface"),
+      },
+    },
     // A module with a breakpoint in it (one of its functions' or lines').
     {
       // A red band across the top of the node, over whatever colours it has.
