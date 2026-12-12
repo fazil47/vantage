@@ -1,6 +1,6 @@
 // The debugger as the page sees it: the server's debugger events (see
 // `server/debugger.rs`) folded into one state, and the requests that drive it.
-import { useCallback, useEffect, useReducer } from "react";
+import { useCallback, useEffect, useReducer, useRef } from "react";
 
 import { api, listen } from "./api.js";
 import { withGpuOwners } from "./debugView.js";
@@ -88,6 +88,20 @@ export function debugReducer(state, event) {
     default:
       return state;
   }
+}
+
+// Calls `onHit` when the program, seen running, stops at a breakpoint (a
+// function's or a line's): not at a stop the page opened on, a pause, or a
+// step.
+export function useBreakpointHit(state, onHit) {
+  const was = useRef(state.status);
+  const hit = useRef(onHit);
+  hit.current = onHit;
+  useEffect(() => {
+    const ran = was.current === "running";
+    was.current = state.status;
+    if (ran && state.status === "stopped" && ["function", "line"].includes(state.stop?.crossing)) hit.current();
+  }, [state.status, state.stop]);
 }
 
 export function useDebugger() {

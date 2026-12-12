@@ -5,8 +5,6 @@ import { lineChanges, markStaged } from "./gitChanges.js";
 import LocationPicker from "./LocationPicker.jsx";
 import PierreEditor from "./PierreEditor.jsx";
 import { languageOf } from "./shikiLanguages.js";
-import { shortFunction } from "./useDebugger.js";
-import { Values } from "./DebugSidebar.jsx";
 
 const NAVIGATION_LABELS = {
   definition: "definition",
@@ -120,10 +118,9 @@ function LanguageServer({ moduleId, testFile, lookups }) {
 // files). It opens at `arrival` (see `arrivalTarget`), else the start; `:q`
 // calls `onQuit`. `onDirty` hears whether it has unsaved edits, and
 // `actionsRef` gets its Helix actions (`notify`, `jumpTo`). While the
-// debugger is stopped in its code, it follows the stopped line, and
-// `showVariables` shows the variables there over its right edge.
+// debugger is stopped in its code, it follows the stopped line.
 // `debug` is the page's debugger (see `useDebugger`), whose events it shares.
-export default function Editor({ debug, moduleId, testFile, path, workspaceRevision, arrival: arriveAt, onQuit, onDirty, actionsRef, showVariables }) {  // Breakpoints from the gutter: a click on a line number sets or clears
+export default function Editor({ debug, moduleId, testFile, path, workspaceRevision, arrival: arriveAt, onQuit, onDirty, actionsRef }) {  // Breakpoints from the gutter: a click on a line number sets or clears
   // one there; on a function's first line, the function's, as its module's
   // sidebar lists it.
   const [functions, setFunctions] = useState([]);
@@ -495,12 +492,6 @@ export default function Editor({ debug, moduleId, testFile, path, workspaceRevis
         currentLine={currentLine}
         onLineNumberClick={testFile ? undefined : (line) => debug.toggleBreakpoint(lineKey(line))}
       />
-      {stopped && showVariables && currentLine != null && (
-        <aside className="code-debug-panel" aria-label="Variables">
-          <h3>{shortFunction(here.function, here.module)}</h3>
-          <Values values={stopped.values} onMemory={() => {}} empty="No variables here." />
-        </aside>
-      )}
       {picker && (
         <LocationPicker
           title={picker.title}

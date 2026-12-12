@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, routes } from "./api.js";
 import DebugBar from "./DebugBar.jsx";
 import Editor, { arrivalTarget } from "./Editor.jsx";
-import { useDebugger } from "./useDebugger.js";
+import { useBreakpointHit, useDebugger } from "./useDebugger.js";
 import ViewSwitch from "./ViewSwitch.jsx";
 
 // The most lines of a file the preview shows.
@@ -115,7 +115,6 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
   const [arrival, setArrival] = useState(() => (linked || params.current.get("edit") === "1" ? arrivalTarget() : undefined));
   const [dirty, setDirty] = useState(false);
   const editorActions = useRef(undefined);
-  const [showVariables, setShowVariables] = useState(true);
   const edit = (entry, at = undefined) => {
     setPlace({ folder: parentOf(entry.path), selected: entry.path });
     setArrival(at);
@@ -128,6 +127,13 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
     editorActions.current?.notify("unsaved changes; save with :w before leaving this file", true);
     return true;
   };
+
+  // A breakpoint hit shows it in the debugger view, unless that would lose
+  // unsaved edits.
+  useBreakpointHit(debug.state, () => {
+    if (editing && dirty) return;
+    window.location.assign(routes.graph({ view: "debugger" }));
+  });
 
   // A link's file, once the files are known.
   useEffect(() => {
@@ -283,7 +289,6 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
               onQuit={quit}
               onDirty={setDirty}
               actionsRef={editorActions}
-              showVariables={showVariables}
             />
           ) : (
             <div className="files-preview" ref={previewRef}>
@@ -306,12 +311,13 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
       <DebugBar
         debug={debug}
         lines={Boolean(editingFile)}
-        showVariables={showVariables}
-        onShowVariables={setShowVariables}
-        onSelectModule={(id) => {
-          const path = linkedPath(files?.files ?? [], id, null);
-          const entry = path && { path, kind: "file" };
-          if (entry && !busy()) edit(entry);
+        onSelectModule={(id, frame) => {
+          // Where control is: its file, at its line.
+          const path = (frame?.file && workspacePath(files?.files ?? [], frame.file)) || linkedPath(files?.files ?? [], id, null);
+          if (!path || busy()) return;
+          const at = frame?.line ? { line: frame.line - 1, character: 0 } : null;
+          if (editingFile?.path === path && at) editorActions.current?.jumpTo({ start: at, end: at }, { reveal: "center" });
+          else edit({ path, kind: "file" }, at ? { target: { start: at, end: at }, reveal: "center" } : undefined);
         }}
       />
     </main>

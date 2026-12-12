@@ -11,7 +11,7 @@ import DebugSidebar, { FunctionSidebar } from "./DebugSidebar.jsx";
 import FunctionView from "./FunctionView.jsx";
 import ViewSwitch from "./ViewSwitch.jsx";
 import { graphGestures } from "./graphGestures.js";
-import { shortFunction, useDebugger } from "./useDebugger.js";
+import { shortFunction, useBreakpointHit, useDebugger } from "./useDebugger.js";
 import { boxId, boxName, graphElements, shownModule } from "./graph.js";
 
 cytoscape.use(elk);
@@ -308,6 +308,8 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   // The instances stay shown while the program runs on, as the last stop
   // left them (dimmed), so the view never changes but when switched.
   const showInstances = debugging && Boolean(stop) && view === "debugger";
+  // A breakpoint hit shows it in the debugger view.
+  useBreakpointHit(debug.state, () => setView("debugger"));
 
 
   // Focus changes are browser history entries, so back steps out of them.
