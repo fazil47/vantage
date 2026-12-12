@@ -157,6 +157,8 @@ export default function FunctionView({ debug, picked, onPick, running }) {
   };
 
   const centre = { x: 0, y: 0, w: functionWidth, h: FUNCTION_HEIGHT };
+  const { returned } = debug.state;
+  const showingReturned = Boolean(returned) && stepped === returned.stepped;
   const frames = stop?.frames ?? [];
   return (
     <div
@@ -220,8 +222,18 @@ export default function FunctionView({ debug, picked, onPick, running }) {
       <nav className="function-stack" aria-label="Call stack" onPointerDown={(event) => event.stopPropagation()}>
         <h3>Call stack</h3>
         <ol>
+          {/* Stepped to its return: listed above the stack, marked, until
+              the program runs on. */}
+          {returned && (
+            <li className={showingReturned ? "returned current" : "returned"}>
+              <button type="button" onClick={debug.showReturned} title="Returned: no longer on the stack">
+                <span className="debug-frame-number">↩</span>
+                <code>{functionName(returned.frame.function)}</code>
+              </button>
+            </li>
+          )}
           {frames.map((entry, position) => (
-            <li key={entry.index} className={entry.index === shownIndex ? "current" : ""}>
+            <li key={entry.index} className={!showingReturned && entry.index === shownIndex ? "current" : ""}>
               <button type="button" onClick={() => debug.showFrame(entry.index)} title={`${entry.module} · ${entry.file?.split("/").pop()}:${entry.line}`}>
                 <span className="debug-frame-number">{position + 1}</span>
                 <code>{functionName(entry.function)}</code>

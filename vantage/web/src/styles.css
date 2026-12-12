@@ -386,6 +386,7 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 /* While the program runs on: the last stop's instances, faded. */
 .instance-canvas.running .instance-world { opacity: 0.45; transition: opacity 0.2s; }
 .instance-box { position: absolute; cursor: grab; background: color-mix(in srgb, var(--surface) 60%, transparent); border: 1px solid var(--border-strong); border-radius: 8px; }
+.box-program { padding: 0 0.35rem; border-radius: 4px; background: var(--accent); color: var(--surface); font-size: 11px; font-weight: 700; }
 .instance-box-label { position: absolute; color: var(--text-faint); font: 11px "IBM Plex Mono", ui-monospace, monospace; text-align: center; white-space: nowrap; pointer-events: none; }
 .instance-box-label span { padding: 0 4px; border-radius: 3px; background: var(--bg); }
 .instance-node { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid var(--border-hover); border-radius: 7px; background: var(--button); color: var(--text); font: 600 12px "IBM Plex Mono", ui-monospace, monospace; white-space: nowrap; cursor: grab; }
@@ -507,3 +508,7 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .files-editor-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-soft); font: 0.8rem "IBM Plex Mono", ui-monospace, monospace; }
 .files-editor .code-debug-panel { position: absolute; top: 2.9rem; right: 0.75rem; bottom: 2.6rem; }
 .files-page .debug-bar { flex: none; }
+
+/* A function stepped to its return, above the stack it has left. */
+.function-stack li.returned code { color: var(--flow-write); }
+.function-stack li.returned .debug-frame-number { background: var(--flow-write); color: var(--surface); }

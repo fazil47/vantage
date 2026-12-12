@@ -185,7 +185,9 @@ export function FunctionSidebar({ pick, debug }) {
   }, [node?.key, stepped]);
   if (!frame) return null;
   if (pick === "function") {
-    const top = stop?.frames?.[0]?.index === frame.index;
+    // Not one stepped to its return, whose place on the stack the caller now has.
+    const returnedShown = Boolean(debug.state.returned) && stepped === debug.state.returned.stepped;
+    const top = !returnedShown && stop?.frames?.[0]?.index === frame.index;
     const interrupted = stepped?.index === frame.index && stepped.interrupted;
     return (
       <>

@@ -308,8 +308,14 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   // The instances stay shown while the program runs on, as the last stop
   // left them (dimmed), so the view never changes but when switched.
   const showInstances = debugging && Boolean(stop) && view === "debugger";
-  // A breakpoint hit shows it in the debugger view.
+  // A breakpoint hit shows it in the debugger view; the session's end, the
+  // modules.
   useBreakpointHit(debug.state, () => setView("debugger"));
+  const wasDebugging = useRef(debugging);
+  useEffect(() => {
+    if (wasDebugging.current && !debugging) setView("modules");
+    wasDebugging.current = debugging;
+  }, [debugging]);
 
 
   // Focus changes are browser history entries, so back steps out of them.
@@ -491,7 +497,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     <main className="graph-page">
       <header className="topbar graph-toolbar">
         <a className="brand" href={routes.graph()}>{folder}</a>
-        <ViewSwitch current={debugging && view === "debugger" ? "debugger" : "modules"} debugging={debugging} onSelect={setView} />
+        <ViewSwitch current={showInstances ? "debugger" : "modules"} debugging={debugging} onSelect={setView} />
         {comparison && <span className="comparison" title="What the change colours compare">changes: <code>{comparison}</code></span>}
         <button className={focus === WORKSPACE ? "toggle toolbar-end active" : "toggle toolbar-end"} type="button" aria-pressed={focus === WORKSPACE} onClick={() => focusOn(focus === WORKSPACE ? null : WORKSPACE)}>Notes</button>
       </header>
@@ -531,6 +537,8 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
           >
             <LanguageIcon language={box.language} />
             {box.label}
+            {/* A program, which its sidebar can debug. */}
+            {workspace.programs?.includes(box.label) && <span className="box-program" title="A program">▶ program</span>}
           </div>
         ))}
         {showInstances ? (

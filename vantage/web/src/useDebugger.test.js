@@ -49,3 +49,19 @@ describe("shortFunction", () => {
     expect(shortFunction(undefined, "app")).toBe("");
   });
 });
+
+describe("a function stepped to its return", () => {
+  it("stays listed until the program runs on, and can be shown again", () => {
+    const frame = { index: 0, function: "app::draw", nodes: [] };
+    let state = debugReducer({ ...initialDebugState, status: "stopped", stop: { crossing: "function", frames: [frame] }, frame }, { event: "stepped", index: 0, function: "app::draw", nodes: [] });
+    state = debugReducer(state, { event: "stopped", crossing: "step", frames: [{ index: 0, function: "app::main" }] });
+    expect(state.returned.frame).toBe(frame);
+    state = debugReducer(state, { event: "frame", index: 0, function: "app::main", nodes: [] });
+    expect(state.returned).not.toBe(null);
+    state = debugReducer(state, { event: "show-returned" });
+    expect(state.frame).toBe(frame);
+    expect(debugReducer(state, { event: "running" }).returned).toBe(null);
+    const interrupted = debugReducer({ ...initialDebugState, frame }, { event: "stepped", interrupted: true });
+    expect(interrupted.returned).toBe(null);
+  });
+});

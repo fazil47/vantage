@@ -27,6 +27,9 @@ export const initialDebugState = {
   frame: null,
   stepped: null,
   keepStep: false,
+  // A function stepped to its return, with what the step did: listed above
+  // the stack, though it is no longer on it, until the program runs on.
+  returned: null,
   // Textures read back at this stop, by the recorder's id.
   textures: {},
   // Buffers' bytes read at this stop, before the step and now, by id.
@@ -46,10 +49,10 @@ export function debugReducer(state, event) {
     case "idle":
       return { ...state, status: "idle" };
     case "building":
-      return { ...state, status: "building", target: event.target, stop: null, memory: null, owners: {}, exit: null, message: null };
+      return { ...state, status: "building", target: event.target, stop: null, memory: null, owners: {}, exit: null, message: null, returned: null };
     case "started":
     case "running":
-      return { ...state, status: "running", target: event.target ?? state.target, message: null };
+      return { ...state, status: "running", target: event.target ?? state.target, message: null, returned: null };
     case "stopped":
       // A step reads only where it ended and the variables there: the
       // program's instances, GPU and data flows stay as the last stop's.
@@ -64,12 +67,17 @@ export function debugReducer(state, event) {
       }
       return {
         ...state, status: "stopped", stop: event, memory: null, values: {}, textures: {}, buffers: {},
-        owners: withGpuOwners(state.owners, event), frame: event.view ?? null, stepped: null, keepStep: false,
+        owners: withGpuOwners(state.owners, event), frame: event.view ?? null, stepped: null, keepStep: false, returned: null,
       };
     case "frame":
       return { ...state, frame: event, stepped: null };
     case "stepped":
-      return { ...state, stepped: event, keepStep: true, textures: {}, buffers: {} };
+      return {
+        ...state, stepped: event, keepStep: true, textures: {}, buffers: {},
+        returned: event.interrupted ? null : { frame: state.frame, stepped: event },
+      };
+    case "show-returned":
+      return state.returned ? { ...state, frame: state.returned.frame, stepped: state.returned.stepped } : state;
     case "texture":
       // What a texture held before the step, beside what it holds now.
       return { ...state, textures: { ...state.textures, [event.thumbnail ? `${event.id} thumbnail` : event.before ? `${event.id} before` : event.id]: event } };
@@ -80,7 +88,7 @@ export function debugReducer(state, event) {
     case "value":
       return { ...state, values: { ...state.values, [event.key]: event } };
     case "exited":
-      return { ...state, status: "exited", stop: null, exit: { code: event.code, output: event.output ?? "" } };
+      return { ...state, status: "exited", stop: null, exit: { code: event.code, output: event.output ?? "" }, returned: null };
     case "failed":
       return { ...state, status: "failed", stop: null, message: event.message || "the debugger stopped" };
     case "error":
@@ -117,6 +125,12 @@ export function useDebugger() {
     });
   }, []);
 
+  // A program that has exited has nothing more to show: its session closes
+  // by itself.
+  useEffect(() => {
+    if (state.status === "exited") api("/api/debug/command", { method: "POST", body: JSON.stringify({ cmd: "stop" }) }).catch(() => {});
+  }, [state.status]);
+
   const post = useCallback((path, body) => api(path, { method: "POST", body: JSON.stringify(body) })
     .catch((error) => dispatch({ event: "error", message: error.message })), []);
 
@@ -133,6 +147,8 @@ export function useDebugger() {
     showFrame: useCallback((index) => post("/api/debug/command", { cmd: "frame", index }), [post]),
     stepFrame: useCallback((index) => post("/api/debug/command", { cmd: "stepframe", index }), [post]),
     stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),
+    // The function last stepped to its return, shown again (see `returned`).
+    showReturned: useCallback(() => dispatch({ event: "show-returned" }), []),
     readValue: useCallback((instance) => post("/api/debug/command", { cmd: "value", address: instance.address, type: instance.type, key: instance.key }), [post]),
     readMemory: useCallback((address, size) => post("/api/debug/command", { cmd: "memory", address, size }), [post]),
     readBuffer: useCallback((id) => post("/api/debug/command", { cmd: "buffer", id }), [post]),
