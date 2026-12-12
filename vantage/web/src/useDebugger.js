@@ -30,6 +30,9 @@ export const initialDebugState = {
   // A function stepped to its return, with what the step did: listed above
   // the stack, though it is no longer on it, until the program runs on.
   returned: null,
+  // Each schedule seen running this run (a plugin's: bevy's), by its
+  // label's type: its systems in order, with what each reads and writes.
+  schedules: {},
   // Textures read back at this stop, by the recorder's id.
   textures: {},
   // Buffers' bytes read at this stop, before the step and now, by id.
@@ -49,7 +52,7 @@ export function debugReducer(state, event) {
     case "idle":
       return { ...state, status: "idle" };
     case "building":
-      return { ...state, status: "building", target: event.target, stop: null, memory: null, owners: {}, exit: null, message: null, returned: null };
+      return { ...state, status: "building", target: event.target, stop: null, memory: null, owners: {}, exit: null, message: null, returned: null, schedules: {} };
     case "started":
     case "running":
       return { ...state, status: "running", target: event.target ?? state.target, message: null, returned: null };
@@ -69,6 +72,8 @@ export function debugReducer(state, event) {
         ...state, status: "stopped", stop: event, memory: null, values: {}, textures: {}, buffers: {},
         owners: withGpuOwners(state.owners, event), frame: event.view ?? null, stepped: null, keepStep: false, returned: null,
       };
+    case "schedule":
+      return { ...state, schedules: { ...state.schedules, [event.label]: event.systems } };
     case "frame":
       return { ...state, frame: event, stepped: null };
     case "stepped": {
@@ -150,6 +155,8 @@ export function useDebugger() {
     // frame to its return.
     showFrame: useCallback((index) => post("/api/debug/command", { cmd: "frame", index }), [post]),
     stepFrame: useCallback((index) => post("/api/debug/command", { cmd: "stepframe", index }), [post]),
+    // After a step of a system to its return, on until its commands are applied.
+    applyDeferred: useCallback(() => post("/api/debug/command", { cmd: "applydeferred" }), [post]),
     stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),
     // The function last stepped to its return, shown again (see `returned`).
     showReturned: useCallback(() => dispatch({ event: "show-returned" }), []),

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { steppable } from "./FunctionView.jsx";
+import { frameName } from "./debugNames.js";
 import { apiUrl } from "./api.js";
 import { shortFunction } from "./useDebugger.js";
 
@@ -32,6 +33,7 @@ function Headline({ state, onSelectModule }) {
   if (stop.crossing === "pause") return here ? <>Paused in {at}{extra}</> : <>Paused, outside the workspace's code{extra}</>;
   if (stop.crossing === "function") return <>Stopped in {at}, at its breakpoint{extra}</>;
   if (stop.crossing === "line") return <>Stopped in {at}, at the breakpoint on line {here?.line}{extra}</>;
+  if (stop.crossing === "schedule") return <>Stopped as <b>{frameName(stop.frames?.[0])}</b> runs, at its breakpoint{extra}</>;
   return <>Stepped to line {here?.line} of {at}</>;
 }
 
@@ -119,6 +121,11 @@ export default function DebugBar({ debug, onSelectModule, stepping = false, line
         {stepping && stopped && steppable(state) && (
           <button type="button" onClick={() => debug.stepFrame(state.frame.index)}
             title="Run the function shown to its return; what it changed turns purple">Step</button>
+        )}
+        {/* After a step of a system: on until its commands are applied. */}
+        {stepping && stopped && state.stepped?.system && !state.stepped.applied && !state.stepped.interrupted && (
+          <button type="button" onClick={debug.applyDeferred}
+            title="Run on until its schedule applies what this system's Commands queued; what that changed turns purple">Apply its commands</button>
         )}
         {lines && stopped && (
           <>

@@ -25,11 +25,15 @@ Commands:
    "functions", "function_breakpoints"}
   {"cmd": "breakpoints", "function_breakpoints":
    [{"file", "lines"}],
-   "line_breakpoints": [{"file", "line"}]}
+   "line_breakpoints": [{"file", "line"}],
+   "schedule_breakpoints": [...]}  (for a plugin: bevy's schedules' labels)
   {"cmd": "step", "kind": "over" | "into" | "out"}  a line, from a stop
   {"cmd": "frame", "index"}  the debugger view of a frame of the stack
   {"cmd": "step_frame", "index"}  runs that frame to its return, and tells
                        what its data structures were and are
+  {"cmd": "apply_deferred"}  after a step of a system, runs on until its
+                       deferred work is applied (a plugin's), and tells what
+                       that changed
   {"cmd": "continue"}  to the next breakpoint
   {"cmd": "pause"}     stops the program wherever it is
   {"cmd": "memory", "address", "size"}
@@ -39,7 +43,8 @@ Commands:
                        before it was first written since the last stop
   {"cmd": "stop"}
 
-Events: started, stopped, memory, exited, error.
+Events: started, stopped, frame, stepped, memory, exited, error, and the
+plugins' own (bevy's `schedule`).
 """
 
 import collections
@@ -540,19 +545,20 @@ class FrameView:
         frame = thread.GetFrameAtIndex(index)
         entry = frame.GetLineEntry()
         nodes = self.structures(frame)
-        return {
+        return dict({
             "event": "frame", "index": index, "function": frame.GetFunctionName(),
             "module": self.session.module_of(frame), "file": entry.GetFileSpec().fullpath, "line": entry.GetLine(),
             "nodes": [self.shown(node, value=render(node["value"])) for node in nodes.values()],
-        }
+        }, **self.session.described(thread, index), event="frame")
 
     def step(self, thread, index):
         """Runs the frame at `index` to its return, and tells what its
         structures were when stepping began and are now; stopped short by
         a breakpoint on the way, as a debugger is, it says where."""
         frame = thread.GetFrameAtIndex(index)
-        function = frame.GetFunctionName()
-        module = self.session.module_of(frame)
+        described = self.session.described(thread, index)
+        function = described.get("function", frame.GetFunctionName())
+        module = described.get("module", self.session.module_of(frame))
         nodes = self.structures(frame)
         before = {key: render(node["value"]) for key, node in nodes.items()}
         kinds = {key: node["value"].GetType() for key, node in nodes.items()}
@@ -581,12 +587,10 @@ class FrameView:
                 continue
             break
         session.pinned = thread
-        shown = []
-        for key, node in nodes.items():
-            address = node["address"]
-            after = render(session.target.CreateValueFromAddress(node["path"], lldb.SBAddress(address, session.target), kinds[key])) if address else before[key]
-            changes = differences(before[key], after, node["path"])
-            shown.append(self.shown(node, value=after, before=before[key], changes=changes, changed=bool(changes)))
+        shown = self.compared(nodes, before, kinds)
+        # A system's, whose deferred work can be applied next (see `apply`).
+        self.last = {"index": index, "function": function, "module": module, "nodes": nodes, "kinds": kinds,
+                     "after": {node["key"]: node["value"] for node in shown}, "system": described.get("system", False)} if interrupted is None else None
         returned = None
         if interrupted is None:
             value = thread.GetStopReturnValue()
@@ -595,7 +599,86 @@ class FrameView:
         here = thread.GetFrameAtIndex(0)
         event = {
             "event": "stepped", "index": index, "function": function, "module": module, "nodes": shown,
-            "returned": returned, "interrupted": interrupted,
+            "returned": returned, "interrupted": interrupted, "system": described.get("system", False),
+            "at": {"function": here.GetFunctionName(), "module": session.module_of(here),
+                   "file": here.GetLineEntry().GetFileSpec().fullpath, "line": here.GetLineEntry().GetLine()},
+        }
+        for plugin in session.plugins:
+            plugin_call(plugin, "stop", event)
+        send(event)
+        session.report_step(thread)
+
+
+    def compared(self, nodes, before, kinds):
+        """The structures `nodes` now, read again where they are, each with
+        what changed since `before`."""
+        session = self.session
+        shown = []
+        for key, node in nodes.items():
+            address = node["address"]
+            after = render(session.target.CreateValueFromAddress(node["path"], lldb.SBAddress(address, session.target), kinds[key])) if address else before[key]
+            changes = differences(before[key], after, node["path"])
+            shown.append(self.shown(node, value=after, before=before[key], changes=changes, changed=bool(changes)))
+        return shown
+
+    def apply(self, thread):
+        """After a step of a system to its return: runs on until its deferred
+        work (its commands) is applied, as its schedule does it, and tells
+        what that changed in its structures, as a step does."""
+        last = getattr(self, "last", None)
+        breakpoints = []
+        if last and last["system"]:
+            for plugin in self.session.plugins:
+                breakpoints += plugin_call(plugin, "deferred", last["function"]) or []
+        if not breakpoints:
+            send({"event": "error", "message": "nothing deferred to apply"})
+            self.session.report_step(thread)
+            return
+        session = self.session
+        # What applying it changes, read before and after.
+        target = next((found for found in (plugin_call(plugin, "deferred_target", thread) for plugin in session.plugins) if found), None)
+        world = None
+        if target is not None and target.GetLoadAddress() != lldb.LLDB_INVALID_ADDRESS:
+            kind = target.GetType()
+            address = target.GetLoadAddress()
+            world = {"key": f"{address:x}:{target.GetTypeName()}", "type": target.GetTypeName(), "module": None,
+                     "path": "world", "address": address, "side": "inout", "uses": [], "value": target}
+            before = {world["key"]: render(target)}
+            kinds = {world["key"]: kind}
+        numbers = {breakpoint.GetID() for breakpoint in breakpoints}
+        session.resumed()
+        session.flows.disarm()
+        session.enable()
+        interrupted = None
+        try:
+            while True:
+                session.process.Continue()
+                if session.exited():
+                    return
+                thread = session.thread()
+                reason = thread.GetStopReason()
+                if reason == lldb.eStopReasonBreakpoint and thread.GetStopReasonDataAtIndex(0) in numbers:
+                    error = lldb.SBError()
+                    thread.StepOutOfFrame(thread.GetFrameAtIndex(0), error)
+                    break
+                if reason == lldb.eStopReasonBreakpoint and session.plugin_stop(thread):
+                    continue
+                why = session.why_stop(thread)
+                if why is not None:
+                    interrupted = why
+                    break
+        finally:
+            for breakpoint in breakpoints:
+                session.target.BreakpointDelete(breakpoint.GetID())
+        session.pinned = thread
+        # The system's own structures were its frame's, gone with it: what
+        # applying changed is in the world.
+        shown = self.compared({world["key"]: world}, before, kinds) if world else []
+        self.last = None
+        here = thread.GetFrameAtIndex(0)
+        event = {
+            "event": "stepped", "index": last["index"], "function": last["function"], "module": last["module"],
+            "nodes": shown, "returned": None, "interrupted": interrupted, "applied": True,
             "at": {"function": here.GetFunctionName(), "module": session.module_of(here),
                    "file": here.GetLineEntry().GetFileSpec().fullpath, "line": here.GetLineEntry().GetLine()},
         }
@@ -633,13 +716,29 @@ class Plugin:
 
     def owns(self, thread):
         """Whether a stop is at one of the plugin's own breakpoints; it reads
-        what it needs there and the program runs on."""
+        what it needs there and the program runs on, or, for a stop the page
+        asked for (a bevy schedule's), the crossing to report it as."""
         return False
 
+    def want(self, command):
+        """The page's breakpoints (see the commands), for those that are the
+        plugin's to place (bevy's schedules')."""
+
+    def frame(self, frame):
+        """A frame outside the workspace's code that the stack shows all the
+        same, as what it runs (bevy's `Schedule::run`, as the schedule): its
+        `function`, `module`, and anything else the page shows of it; None
+        for others."""
         return None
 
+    def deferred(self, function):
+        """Breakpoints where the work `function` deferred (a bevy system's
+        commands) is applied; none if it defers none."""
         return []
 
+    def deferred_target(self, thread):
+        """What deferred work changes (the world a bevy system's schedule
+        runs on), as a value; None if the plugin knows none."""
         return None
 
     def container(self, type_name):
@@ -753,14 +852,23 @@ class Session:
         self.debugger.GetCommandInterpreter().HandleCommand("process handle SIGSTOP -p false -s true -n false", result)
         for plugin in self.plugins:
             plugin_call(plugin, "launched")
+            plugin_call(plugin, "want", self.wants)
 
     def plugin_stop(self, thread):
-        """Whether a stop is a plugin's own, which it has read; the program
-        is to run on."""
-        return any(plugin_call(plugin, "owns", thread) for plugin in self.plugins)
+        """Whether a stop is a plugin's own, which it has read: True if the
+        program is to run on, or the crossing to report it as (see
+        `Plugin.owns`)."""
+        for plugin in self.plugins:
+            owned = plugin_call(plugin, "owns", thread)
+            if owned:
+                return owned
+        return False
 
     def resumed(self):
-        """Tells the plugins the program is about to run on."""
+        """Tells the plugins the program is about to run on; a step's result
+        is no longer there to apply deferred work after."""
+        if hasattr(self, "view"):
+            self.view.last = None
         for plugin in self.plugins:
             plugin_call(plugin, "resumed")
 
@@ -837,6 +945,9 @@ class Session:
                     self.wanted_functions.add(number)
         # Set by `enable`, on the thread running the program, as lldb wants.
         self.wanted_lines = {(os.path.realpath(place["file"]), place["line"]) for place in command.get("line_breakpoints", [])}
+        self.wants = command
+        for plugin in getattr(self, "plugins", []):
+            plugin_call(plugin, "want", command)
 
     def enable(self):
         for breakpoints in self.breakpoints.values():
@@ -888,9 +999,17 @@ class Session:
 
     def frames(self, thread):
         """The thread's frames in the workspace's code, innermost first,
-        each by its index on the thread's stack."""
+        each by its index on the thread's stack; and those a plugin shows as
+        what they run (a bevy schedule), the workspace frame they run
+        marked `system`."""
         found = []
         for index, frame in enumerate(thread):
+            shown = self.plugin_frame(frame)
+            if shown is not None:
+                if found and "schedule" not in found[-1]:
+                    found[-1]["system"] = True
+                found.append(dict(shown, index=index))
+                continue
             module = self.module_of(frame)
             if module is None:
                 continue
@@ -898,6 +1017,17 @@ class Session:
             found.append({"index": index, "function": frame.GetFunctionName(), "module": module,
                           "file": entry.GetFileSpec().fullpath, "line": entry.GetLine()})
         return found
+
+    def plugin_frame(self, frame):
+        for plugin in self.plugins:
+            shown = plugin_call(plugin, "frame", frame)
+            if shown:
+                return shown
+        return None
+
+    def described(self, thread, index):
+        """The frame at `index` as `frames` describes it."""
+        return next((frame for frame in self.frames(thread) if frame["index"] == index), {})
 
     def stack(self, thread):
         """The module call stack: frames of one module, with only code outside
@@ -976,8 +1106,9 @@ class Session:
         self.running = False
 
     def report(self, thread, crossing, frame_index=0):
-        """A stop at a breakpoint (`down`, `function` or `instance`, see
-        `why_stop`), or where a pause found it (`pause`)."""
+        """A stop at a breakpoint (`line` or `function`, see `why_stop`, or
+        a plugin's, such as bevy's `schedule`), or where a pause found it
+        (`pause`)."""
         started = time.monotonic()
         deadline[0] = started + READ_SECONDS
         frame = thread.GetFrameAtIndex(frame_index)
@@ -1024,7 +1155,11 @@ class Session:
             if self.flows.stopped():
                 continue
             thread = self.thread()
-            if self.plugin_stop(thread):
+            owned = self.plugin_stop(thread)
+            if isinstance(owned, str):
+                self.report(thread, owned)
+                return
+            if owned:
                 continue
             why = self.why_stop(thread)
             if why is not None:
@@ -1176,6 +1311,8 @@ def main():
                 send(session.view.event(session.thread(), int(command["index"])))
             elif kind == "step_frame":
                 session.view.step(session.thread(), int(command["index"]))
+            elif kind == "apply_deferred":
+                session.view.apply(session.thread())
             elif kind == "value":
                 session.value(command["address"], command["type"], command.get("key"))
             elif kind == "step":

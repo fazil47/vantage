@@ -476,6 +476,7 @@ fn exports(program: &Program) -> Vec<ApiItem> {
                 name,
                 line: line(source, at.start),
                 summary: summary(&comments_before(program, statement.start)),
+                schedule: false,
             });
         };
     for statement in &program.body {

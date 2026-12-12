@@ -63,6 +63,9 @@ pub(super) enum Request {
     StepFrame {
         index: u64,
     },
+    /// After a step of a system to its return, run on until the work it
+    /// deferred (bevy's commands) is applied, telling what that changed.
+    ApplyDeferred,
     /// Read an instance in full: the value of type `type` at `address`,
     /// answered as a `value` event with `key`.
     Value {
@@ -102,8 +105,10 @@ pub(super) struct Debugger {
     /// The latest event that says where the program is.
     latest: StdMutex<Value>,
     /// The breakpoints, by key, kept between runs: `module#name`, to stop
-    /// in that function of it (`Type::method` for a method), and
-    /// `module#L12`, to stop whenever line 12 (from 1) of its file runs.
+    /// in that function of it (`Type::method` for a method);
+    /// `module#L12`, to stop whenever line 12 (from 1) of its file runs;
+    /// and `module#schedule:Label`, to stop as the schedule labelled by its
+    /// type `Label` runs (bevy's, which its plugin places).
     breakpoints: StdMutex<BTreeSet<String>>,
     /// The run's last stop at a breakpoint or pause, which a step's place
     /// goes over for a page opening later (see `latest_stop`).
@@ -114,6 +119,9 @@ pub(super) struct Debugger {
     /// the program runs on, so a page opening later shows it too.
     shown_frame: StdMutex<Option<Value>>,
     last_step: StdMutex<Option<Value>>,
+    /// The latest `schedule` event of each schedule seen this run (a
+    /// plugin's: its systems), by label, for pages opening later.
+    schedules: StdMutex<std::collections::BTreeMap<String, Value>>,
     /// The code regions of the latest run, to find functions by.
     regions: StdMutex<Vec<CodeRegion>>,
     /// Where breakpoints are kept between servers: every workspace's, by
@@ -159,6 +167,7 @@ impl Debugger {
             last_stop: StdMutex::new(None),
             shown_frame: StdMutex::new(None),
             last_step: StdMutex::new(None),
+            schedules: StdMutex::new(std::collections::BTreeMap::new()),
             runs: std::sync::atomic::AtomicU64::new(0),
             folder: StdMutex::new(None),
         }
@@ -170,6 +179,13 @@ impl Debugger {
     pub(super) fn subscribe(&self) -> (Vec<Value>, broadcast::Receiver<Value>) {
         let receiver = self.events.subscribe();
         let mut state = vec![self.latest.lock().expect("debugger state").clone()];
+        state.extend(
+            self.schedules
+                .lock()
+                .expect("debugger schedules")
+                .values()
+                .cloned(),
+        );
         state.extend(self.last_step.lock().expect("debugger last step").clone());
         (state, receiver)
     }
@@ -211,6 +227,17 @@ impl Debugger {
             *self.latest.lock().expect("debugger state") = latest;
         }
         self.remember_step(&event);
+        let mut schedules = self.schedules.lock().expect("debugger schedules");
+        match event["event"].as_str() {
+            Some("schedule") => {
+                if let Some(label) = event["label"].as_str() {
+                    schedules.insert(label.to_owned(), event.clone());
+                }
+            }
+            Some("building") => schedules.clear(),
+            _ => {}
+        }
+        drop(schedules);
         let _ = self.events.send(event);
     }
 
@@ -289,9 +316,17 @@ impl Debugger {
     fn adapter_breakpoints(&self) -> Value {
         let keys = self.breakpoints();
         let regions = self.regions.lock().expect("debugger regions").clone();
-        let (lines, functions): (Vec<_>, Vec<_>) = keys
+        let (schedules, places): (Vec<_>, Vec<_>) = keys
             .iter()
             .filter_map(|key| key.split_once('#'))
+            .partition(|(_, name)| name.starts_with(SCHEDULE));
+        // A schedule's, by its label's type's path, for a plugin to place.
+        let schedules = schedules
+            .into_iter()
+            .map(|(module, name)| format!("{module}::{}", &name[SCHEDULE.len()..]))
+            .collect::<Vec<_>>();
+        let (lines, functions): (Vec<_>, Vec<_>) = places
+            .into_iter()
             .partition(|(_, name)| line_number(name).is_some());
         let functions = rust::function_places(&regions, &functions);
         let lines = lines
@@ -304,6 +339,7 @@ impl Debugger {
         json!({
             "function_breakpoints": functions,
             "line_breakpoints": lines,
+            "schedule_breakpoints": schedules,
         })
     }
 
@@ -443,6 +479,10 @@ impl Debugger {
                 self.publish(json!({ "event": "running" }));
                 json!({ "cmd": "step_frame", "index": index })
             }
+            Request::ApplyDeferred => {
+                self.publish(json!({ "event": "running" }));
+                json!({ "cmd": "apply_deferred" })
+            }
             Request::Value { address, kind, key } => {
                 json!({ "cmd": "value", "address": address, "type": kind, "key": key })
             }
@@ -484,6 +524,9 @@ async fn send(session: &mut Session, message: Value) -> anyhow::Result<()> {
         .await
         .context("the debugger has ended")
 }
+
+/// What starts a schedule's breakpoint key's part after `#`.
+const SCHEDULE: &str = "schedule:";
 
 /// The line a breakpoint key's part after `#` names (`L12`, from 1), if it
 /// names one rather than a function.
@@ -564,6 +607,25 @@ mod tests {
         debugger.publish(json!({ "event": "stopped", "crossing": "line", "view": view }));
         debugger.publish(json!({ "event": "stepped", "interrupted": true }));
         assert_eq!(debugger.subscribe().0.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn hands_schedules_breakpoints_to_the_plugins_by_their_labels_paths() {
+        let debugger = Debugger::new(PathBuf::from("/a"), None);
+        debugger
+            .set_breakpoints(BTreeSet::from([
+                "app::render#schedule:RenderSchedule".to_owned(),
+                "app#schedule:Update".to_owned(),
+            ]))
+            .await
+            .unwrap();
+        let breakpoints = debugger.adapter_breakpoints();
+        assert_eq!(
+            breakpoints["schedule_breakpoints"],
+            json!(["app::Update", "app::render::RenderSchedule"])
+        );
+        assert_eq!(breakpoints["function_breakpoints"], json!([]));
+        assert_eq!(breakpoints["line_breakpoints"], json!([]));
     }
 
     #[test]

@@ -80,3 +80,19 @@ describe("where a node of the debugger view comes from", () => {
     expect(originOf({ kind: "gpu", id: "t" }, workspace, gpu)).toEqual({ verb: "Made in", module: "app::render", line: 9 });
   });
 });
+
+describe("a module's schedules", () => {
+  it("give each a breakpoint dot and list its systems once seen running", async () => {
+    const { default: Interface } = await import("./Interface.jsx");
+    const module = { id: "app::render", language: "rust", path: "app/src/render.rs", items: [
+      { visibility: "pub", kind: "struct", name: "Draw", line: 4, schedule: true },
+    ] };
+    const state = { ...initialDebugState, breakpoints: new Set(["app::render#schedule:Draw"]), schedules: {
+      "app::render::Draw": [{ function: "app::render::triangle", reads: ["app::Device"], writes: [] }],
+    } };
+    const html = renderToString(<Interface module={module} debug={{ state, toggleBreakpoint() {} }} />);
+    expect(html).toContain("breakpoint-dot set");
+    expect(html).toContain("render::triangle");
+    expect(html).toContain("reads Device");
+  });
+});

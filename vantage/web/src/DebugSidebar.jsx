@@ -6,6 +6,7 @@ import { BufferChange, GpuTexture } from "./GpuView.jsx";
 import { routes } from "./api.js";
 import { shortFunction } from "./useDebugger.js";
 import { functionNodes } from "./FunctionView.jsx";
+import { accessText, functionName, typeLabel } from "./debugNames.js";
 
 function Section({ title, children }) {
   return (
@@ -133,6 +134,30 @@ export function FunctionSidebar({ pick, debug, workspace }) {
     } else debug.readBuffer(node.id);
   }, [node?.key, stepped]);
   if (!frame) return null;
+  if (pick === "function" && frame.schedule) {
+    // A bevy schedule (its `Schedule::run`), as its plugin tells it.
+    const label = frame.schedule.label;
+    const origin = originOf({ kind: "structure", type: label }, workspace, null);
+    return (
+      <>
+        <header className="properties-heading">
+          <div className="eyebrow">Schedule</div>
+          <h2>{typeLabel(label)}</h2>
+          <p className="debug-value-type">{label}</p>
+          {origin && <Origin origin={{ ...origin, verb: "Defined in" }} />}
+        </header>
+        <Section title="Its systems, in order">
+          {frame.schedule.systems?.length ? (
+            <ol className="schedule-systems">
+              {frame.schedule.systems.map((system) => (
+                <li key={system.function}><code>{functionName(system.function)}</code>{accessText(system) && <span>{accessText(system)}</span>}</li>
+              ))}
+            </ol>
+          ) : <p className="empty-copy">Not built yet: it builds on its first run.</p>}
+        </Section>
+      </>
+    );
+  }
   if (pick === "function") {
     // Not one stepped to its return, whose place on the stack the caller now has.
     const returnedShown = Boolean(debug.state.returned) && stepped === debug.state.returned.stepped;

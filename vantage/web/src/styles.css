@@ -181,8 +181,8 @@ input:focus, textarea:focus { border-color: var(--focus); box-shadow: 0 0 0 3px 
 .code-list li { display: grid; gap: 0.15rem; min-width: 0; }
 .code-list li > span { color: var(--text-muted); }
 /* A Rust module's interface: a gutter of breakpoint dots, one per function. */
-.interface-list li { grid-template-columns: 0.8rem minmax(0, 1fr); column-gap: 0.5rem; }
-.interface-list li > :not(:first-child) { grid-column: 2; }
+.interface-list > li { grid-template-columns: 0.8rem minmax(0, 1fr); column-gap: 0.5rem; }
+.interface-list > li > :not(:first-child) { grid-column: 2; }
 .interface-list .breakpoint-dot { align-self: center; }
 .code-link { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; min-width: 0; color: var(--link); text-decoration: none; }
 a.code-link:hover code { text-decoration: underline; }
@@ -517,3 +517,7 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .helix-hover .markdown > :first-child { margin-top: 0; }
 .helix-hover .markdown > :last-child { margin-bottom: 0; }
 .helix-hover pre { margin: 0.3rem 0; padding: 0.4rem 0.5rem; overflow: auto; border-radius: 6px; background: var(--bg); font-size: 0.8rem; }
+/* A schedule's systems, in order, each with what it accesses. */
+.schedule-systems { display: grid; gap: 0.2rem; margin: 0.3rem 0 0; padding-left: 1.4rem; font-size: 0.82rem; }
+.code-list .schedule-systems li { display: list-item; }
+.schedule-systems li > span { margin-left: 0.5rem; color: var(--text-faint); font-size: 0.75rem; }

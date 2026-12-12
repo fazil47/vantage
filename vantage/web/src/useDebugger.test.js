@@ -76,3 +76,12 @@ describe("a page opening after a function returned", () => {
     expect(state.returned.frame).toBe(returned);
   });
 });
+
+describe("the schedules a run saw", () => {
+  it("are kept by label until the next run builds", () => {
+    let state = debugReducer(initialDebugState, { event: "schedule", label: "app::Draw", systems: [{ function: "app::triangle" }] });
+    expect(state.schedules["app::Draw"]).toHaveLength(1);
+    state = debugReducer(state, { event: "building", target: "app" });
+    expect(state.schedules).toEqual({});
+  });
+});

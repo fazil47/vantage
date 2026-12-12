@@ -443,6 +443,23 @@ fn doc_text(attributes: &[Attribute]) -> String {
         .join("\n")
 }
 
+/// Whether `attributes` derive `name` (`#[derive(ScheduleLabel, Debug)]`,
+/// or by its path).
+fn derives(attributes: &[Attribute], name: &str) -> bool {
+    attributes.iter().any(|attribute| {
+        attribute.path().is_ident("derive")
+            && attribute
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Path, syn::Token![,]>::parse_terminated,
+                )
+                .is_ok_and(|paths| {
+                    paths
+                        .iter()
+                        .any(|path| path.segments.last().is_some_and(|last| last.ident == name))
+                })
+    })
+}
+
 fn combine_docs(outer: &str, inner: &str) -> String {
     match (outer.trim(), inner.trim()) {
         ("", inner) => inner.to_owned(),
@@ -464,6 +481,7 @@ fn public_items(items: &[Item], cfg: &CfgSet) -> Vec<ApiItem> {
                     name,
                     line,
                     summary: summary(&doc_text(attributes)),
+                    schedule: kind == "struct" && derives(attributes, "ScheduleLabel"),
                 });
             }
         };
@@ -1055,5 +1073,33 @@ mod tests {
                 prop_assert_eq!(resolve(item(below.clone())), expected, "{:?}", below);
             }
         }
+    }
+
+    #[test]
+    fn marks_the_structs_labelling_bevy_schedules() {
+        let file = syn::parse_file(
+            r#"
+            #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
+            pub struct RenderSchedule;
+            #[derive(bevy_ecs::schedule::ScheduleLabel)]
+            pub struct Pathed;
+            #[derive(Debug)]
+            pub struct Plain;
+            "#,
+        )
+        .unwrap();
+        let cfg = CfgSet::for_target(None).unwrap();
+        let found = public_items(&file.items, &cfg)
+            .into_iter()
+            .map(|item| (item.name, item.schedule))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            [
+                ("RenderSchedule".to_owned(), true),
+                ("Pathed".to_owned(), true),
+                ("Plain".to_owned(), false)
+            ]
+        );
     }
 }

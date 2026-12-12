@@ -3,3 +3,6 @@
 /vantage/web/node_modules
 /.lake
 .DS_Store
+
+# Python bytecode from checking the debugger adapter and its plugins.
+__pycache__/

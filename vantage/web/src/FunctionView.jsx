@@ -9,7 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { resourceName } from "./GpuView.jsx";
-import { functionName, typeLabel } from "./debugNames.js";
+import { frameName, typeLabel } from "./debugNames.js";
 
 const NODE_HEIGHT = 42;
 const NODE_GAP = 14;
@@ -99,7 +99,7 @@ export default function FunctionView({ debug, picked, onPick, running }) {
   const { frame, stepped, stop } = debug.state;
   const shownIndex = frame?.index;
   const nodes = useMemo(() => functionNodes(frame, stepped), [frame, stepped]);
-  const name = frame ? functionName(frame.function) : "";
+  const name = frame ? frameName(frame) : "";
   const functionWidth = Math.max(160, width(name));
   const places = useMemo(() => functionPlaces(nodes, functionWidth), [nodes, functionWidth]);
 
@@ -198,7 +198,7 @@ export default function FunctionView({ debug, picked, onPick, running }) {
             onPointerDown={(event) => pressed(event, "function")}
           >
             <span>{name}</span>
-            <span className="function-centre-place">{frame.file?.split("/").pop()}:{frame.line}</span>
+            <span className="function-centre-place">{frame.schedule ? "schedule" : `${frame.file?.split("/").pop()}:${frame.line}`}</span>
           </div>
           {nodes.map((node) => {
             const place = places.get(node.key);
@@ -227,7 +227,7 @@ export default function FunctionView({ debug, picked, onPick, running }) {
             <li className={showingReturned ? "returned current" : "returned"}>
               <button type="button" onClick={debug.showReturned} title="Returned: no longer on the stack">
                 <span className="debug-frame-number">↩</span>
-                <code>{functionName(returned.frame.function)}</code>
+                <code>{frameName(returned.frame)}</code>
               </button>
             </li>
           )}
@@ -235,7 +235,8 @@ export default function FunctionView({ debug, picked, onPick, running }) {
             <li key={entry.index} className={!showingReturned && entry.index === shownIndex ? "current" : ""}>
               <button type="button" onClick={() => debug.showFrame(entry.index)} title={`${entry.module} · ${entry.file?.split("/").pop()}:${entry.line}`}>
                 <span className="debug-frame-number">{position + 1}</span>
-                <code>{functionName(entry.function)}</code>
+                <code>{frameName(entry)}</code>
+                {entry.schedule && <span className="tag">schedule</span>}
               </button>
             </li>
           ))}

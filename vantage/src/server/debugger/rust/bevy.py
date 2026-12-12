@@ -1,37 +1,40 @@
-"""Vantage's bevy plugin: a bevy `World`'s components, as the program's own
-values. bevy keeps components in type-erased storage (tables and sparse
-sets of bytes), where lldb sees only bytes; this plugin finds what type each
-column holds and shows each entity's components as values of their types,
-so the values walk gives them to the modules defining them.
+"""Vantage's bevy plugin: bevy's schedules, as the debugger shows them.
+
+A schedule runs through `Schedule::run`, whose frame the stack shows as the
+schedule (named by its label's type, `RenderSchedule`), with its systems in
+order and what each declares it reads and writes; the system a schedule
+runs is marked as one. A breakpoint on a schedule stops in `Schedule::run`
+when its label is that one. A system's `Commands` are its output: what it
+queues is applied later, when its schedule applies its systems' deferred
+work, which the page can run on to after a step of it.
 
 bevy names a component's type only with its `debug` feature, so the names
-come from watching registration instead: bevy chooses a component's id,
-then calls `ComponentDescriptor::new::<T>()` (or `new_non_send::<T>`), so a
-breakpoint there reads T from the function's name and the id from its
-caller. Ids are per `World`, so names are kept per world, by its `WorldId`
-(a world is often made on the stack and moved, so not by its address).
-It also tells which systems use each component (resources included), as
-they declare: each schedule the values walk passes keeps every system with
-the components it reads and writes, as bitsets of component ids; the
-plugin reads them, and a stop says, by component type, which systems read
-or write it.
+of what systems access come from watching registration: bevy chooses a
+component's id, then calls `ComponentDescriptor::new::<T>()` (or
+`new_non_send::<T>`), so a breakpoint there reads T from the function's
+name and the id from its caller. Ids are per `World`, so names are kept per
+world, by its `WorldId`.
 
-Written for bevy_ecs 0.19's storage layout."""
+Written for bevy_ecs 0.19."""
 
 import lldb
 
 # The debugger's adapter, which loads this plugin (`language`, `send`).
 vantage = None
 
-# The most entities whose components are shown per column.
-MAX_ENTITIES = 64
 # What marks a component type's constructor in a symbol's mangled name, and
 # starts its name.
 CONSTRUCTORS = ("19ComponentDescriptor3new", "19ComponentDescriptor12new_non_send")
 CONSTRUCTOR_NAME = "<bevy_ecs::component::info::ComponentDescriptor>::new"
+# What marks a system's `apply_deferred` in a symbol's mangled name.
+DEFERRED = "14apply_deferred"
 WORLD = "bevy_ecs::world::World"
 REGISTRATOR = "bevy_ecs::component::register::ComponentsRegistrator"
-SCHEDULE = "bevy_ecs::schedule::schedule::Schedule"
+# The function that runs a schedule.
+RUN = "<bevy_ecs::schedule::schedule::Schedule>::run"
+# How many runs of schedules seen in a row with no new one before the
+# plugin stops watching them, if no schedule has a breakpoint.
+QUIET_RUNS = 30
 # The most systems read in one schedule, and component ids in one set.
 MAX_SYSTEMS = 256
 MAX_COMPONENTS = 4096
@@ -58,21 +61,6 @@ def tuple_field(value):
         if field.IsValid():
             return field
     return value
-
-
-def number(value):
-    """The number inside newtypes wrapping one (`EntityIndex(NonMaxU32(
-    NonZero(..(u32))))`), unwrapped down to it; None if there is none."""
-    value = value.GetNonSyntheticValue()
-    for _ in range(8):
-        if not value.IsValid():
-            return None
-        if not value.GetNumChildren():
-            return value.GetValueAsUnsigned()
-        value = tuple_field(value)
-        if value.GetNumChildren() == 0 and value.GetValue() is None:
-            return None
-    return None
 
 
 def system_function(type_name):
@@ -105,15 +93,16 @@ class Plugin:
         self.session = session
         self.target = session.target
         self.breakpoints = set()
-        # Every world seen, by id: where it is and the path it was seen at,
-        # read at every stop, as worlds live all run.
-        self.worlds = {}
         # Component type names by world id, then component id.
         self.names = {}
-        self.types = {}
-        # The systems using each component, by world and component id: each
-        # system's function, and whether it writes it.
-        self.used = {}
+        # `Schedule::run`'s breakpoint, the schedules (by their labels'
+        # types) the page set breakpoints on, each schedule seen with its
+        # systems, and how many runs in a row showed no new one.
+        self.run = None
+        self.appliers = []
+        self.wanted = set()
+        self.schedules = {}
+        self.quiet = 0
 
     @staticmethod
     def applies(target, config):
@@ -149,16 +138,36 @@ class Plugin:
             for index in range(module.GetNumSymbols()):
                 symbol = module.GetSymbolAtIndex(index)
                 mangled = symbol.GetMangledName()
+                if mangled and DEFERRED in mangled:
+                    # A system's `apply_deferred`, by its demangled name.
+                    self.appliers.append((symbol.GetName() or "", symbol.GetStartAddress()))
+                    continue
                 if not mangled or not any(marker in mangled for marker in CONSTRUCTORS):
                     continue
                 if not (symbol.GetName() or "").startswith(CONSTRUCTOR_NAME):
                     continue
                 breakpoint = self.target.BreakpointCreateBySBAddress(symbol.GetStartAddress())
                 self.breakpoints.add(breakpoint.GetID())
+        # Past its prologue, where `self` (the schedule) can be read.
+        found = self.target.FindFunctions("run", lldb.eFunctionNameTypeMethod)
+        for index in range(found.GetSize()):
+            function = found.GetContextAtIndex(index).GetFunction()
+            if (function.GetName() or "") == RUN:
+                start = function.GetStartAddress()
+                start.OffsetAddress(function.GetPrologueByteSize())
+                self.run = self.target.BreakpointCreateBySBAddress(start)
+
+    def want(self, command):
+        """The schedules the page set breakpoints on (their labels' types)."""
+        self.wanted = set(command.get("schedule_breakpoints", []))
+        if self.run is not None and self.wanted:
+            self.run.SetEnabled(True)
 
     def owns(self, thread):
         if thread.GetStopReason() != lldb.eStopReasonBreakpoint:
             return False
+        if self.run is not None and thread.GetStopReasonDataAtIndex(0) == self.run.GetID():
+            return self.schedule_run(thread.GetFrameAtIndex(0))
         if thread.GetStopReasonDataAtIndex(0) not in self.breakpoints:
             return False
         type_name = generic_argument(thread.GetFrameAtIndex(0).GetFunctionName() or "")
@@ -196,93 +205,94 @@ class Plugin:
         world = self.target.CreateValueFromAddress("world", lldb.SBAddress(address - offset, self.target), kind)
         return tuple_field(child(world, "id")).GetValueAsUnsigned()
 
-    def roots(self):
-        kind = self.target.FindFirstType(WORLD)
+    def schedule_run(self, frame):
+        """A schedule about to run: learnt, with its systems, the first time
+        it is seen built; a stop (`schedule`) if it has a breakpoint, else the
+        program runs on. Once no new schedule has run for a while, and none
+        has a breakpoint, `Schedule::run` is no longer watched."""
+        label = self.label(frame)
+        if label is None:
+            return True
+        # New, or not built when first seen (bevy builds a schedule on its
+        # first run): read, as is one with a breakpoint, at every run.
+        new = not self.schedules.get(label)
+        if new or label in self.wanted:
+            self.learn(label, frame)
+        self.quiet = 0 if new else self.quiet + 1
+        if self.quiet > QUIET_RUNS and not self.wanted:
+            self.run.SetEnabled(False)
+        return "schedule" if label in self.wanted else True
+
+    def label(self, frame):
+        """The type of the label of the schedule `frame` runs (its `self`)."""
+        schedule = frame.FindVariable("self")
+        if not schedule.IsValid():
+            return None
+        label = child(schedule.Dereference(), "label")
+        return vantage.language.trait_object_type(tuple_field(label), self.target)
+
+    def learn(self, label, frame):
+        """Reads the schedule `frame` runs: its systems, and tells the page."""
+        systems = self.systems(frame.FindVariable("self").Dereference())
+        # Not yet built on its first run: what was known stays; told only
+        # when it changes.
+        if (systems or label not in self.schedules) and systems != self.schedules.get(label):
+            self.schedules[label] = systems
+            vantage.send({"event": "schedule", "label": label, "systems": systems})
+
+    def frame(self, frame):
+        """A frame running a schedule, as the stack shows it: the schedule,
+        in the module defining its label, with its systems."""
+        if not (frame.GetFunctionName() or "").startswith(RUN):
+            return None
+        label = self.label(frame)
+        if label is None:
+            return None
+        if label not in self.schedules:
+            self.learn(label, frame)
+        return {"function": label, "module": label.rsplit("::", 1)[0],
+                "schedule": {"label": label, "systems": self.schedules.get(label, [])}}
+
+    def systems(self, schedule):
+        """A schedule's systems in the order it runs them, each with the
+        function it runs and the components (resources included) it
+        declares it reads and writes, by their types' names."""
         found = []
-        for world, (address, path) in list(self.worlds.items()):
-            value = self.target.CreateValueFromAddress("world", lldb.SBAddress(address, self.target), kind)
-            # Still that world there, or it moved or is gone.
-            if tuple_field(child(value, "id")).GetValueAsUnsigned() == world:
-                found.append((path, value))
-            else:
-                del self.worlds[world]
-        return found
-
-    def type_of(self, name):
-        if name not in self.types:
-            kind = self.target.FindFirstType(name)
-            safe = kind.IsValid() and (vantage.language.readable(kind))
-            self.types[name] = kind if safe else None
-        return self.types[name]
-
-    def column(self, data, count, type_name, entities, path, found):
-        """The values of one column: `count` of `type_name` from `data`."""
-        kind = self.type_of(type_name)
-        if kind is None or not data:
-            return
-        size = kind.GetByteSize()
-        short = type_name.split("<", 1)[0].split("::")[-1]
-        for row in range(min(count, MAX_ENTITIES)):
-            label = entities[row] if row < len(entities) else f"#{row}"
-            address = lldb.SBAddress(data + row * size, self.target)
-            # `world[3v0].Camera`: the entity, then its component.
-            found.append((f"{path}[{label}].{short}", self.target.CreateValueFromAddress(short, address, kind)))
-
-    def entity_labels(self, vector):
-        """An entity list's labels, as bevy writes entities: `3v1`, index
-        then generation; a list of bare indices (a sparse set's) as `3`."""
-        labels = []
-        for row in range(min(vector.GetNumChildren(), MAX_ENTITIES)):
-            entity = vector.GetChildAtIndex(row)
-            index = child(entity, "index")
-            generation = child(entity, "generation")
-            if not index.IsValid():
-                # A bare `EntityIndex`.
-                index, generation = entity, None
-            # `EntityIndex(NonMaxU32(NonZero(..(u32))))`: a NonMaxU32 keeps
-            # its value with every bit flipped, so u32::MAX is never stored.
-            raw = number(index)
-            if raw is None:
-                labels.append(f"#{row}")
-                continue
-            label = str(raw ^ 0xFFFFFFFF)
-            if generation is not None and number(generation) is not None:
-                label += f"v{number(generation)}"
-            labels.append(label)
-        return labels
-
-    def walked(self, event):
-        """Which systems use each component, by its type's name, as the
-        schedules the values walk passed say."""
-        used = {}
-        for (world, number), systems in self.used.items():
-            name = self.names.get(world, {}).get(number)
-            if name:
-                used.setdefault(name, [])
-                for system in systems:
-                    if system not in used[name]:
-                        used[name].append(system)
-        event["usedBy"] = used
-
-    def read_schedule(self, value):
-        """The systems of a schedule and what each uses, into `used`."""
-        systems = elements(child(value, "executable", "systems"))
+        systems = elements(child(schedule, "executable", "systems"))
         for index in range(min(systems.GetNumChildren(), MAX_SYSTEMS)):
             entry = systems.GetChildAtIndex(index)
             boxed = child(entry, "system")
-            system = vantage.language.concrete(boxed, self.target) or boxed
             name = system_function(vantage.language.concrete_name(boxed, self.target) or "")
-            world = self.world_id(system)
-            if not name or world is None:
+            if not name:
                 continue
+            system = vantage.language.concrete(boxed, self.target) or boxed
+            names = self.names.get(self.world_id(system), {})
             access = child(entry, "access", "combined_access")
-            reads = self.bits(child(access, "read_and_writes"))
             writes = self.bits(child(access, "writes"))
-            for number in reads | writes:
-                systems_of = self.used.setdefault((world, number), [])
-                found = {"system": name, "writes": number in writes}
-                if found not in systems_of:
-                    systems_of.append(found)
+            reads = self.bits(child(access, "read_and_writes")) - writes
+            found.append({
+                "function": name,
+                "reads": sorted(names[number] for number in reads if number in names),
+                "writes": sorted(names[number] for number in writes if number in names),
+            })
+        return found
+
+    def deferred_target(self, thread):
+        """What a system's deferred work changes: the world its schedule
+        runs on (the `world` of the `Schedule::run` below it)."""
+        for frame in thread:
+            if (frame.GetFunctionName() or "").startswith(RUN):
+                world = frame.FindVariable("world")
+                if world.IsValid():
+                    return world.Dereference() if world.GetType().IsPointerType() or world.GetType().IsReferenceType() else world
+        return None
+
+    def deferred(self, function):
+        """Breakpoints where the system running `function` has its deferred
+        work (what its `Commands` queued) applied: its `apply_deferred`,
+        which bevy names after the function it runs."""
+        return [self.target.BreakpointCreateBySBAddress(address) for name, address in self.appliers
+                if "FunctionSystem<" in name and f", {function}> as " in name]
 
     def world_id(self, system):
         """The id of the world a system was readied with (in its state)."""
@@ -312,53 +322,3 @@ class Plugin:
         if not error.Success():
             return set()
         return {index for index in range(length) if raw[index // 8] >> (index % 8) & 1}
-
-    def expand(self, value, path):
-        if (value.GetTypeName() or "") == SCHEDULE:
-            self.read_schedule(value)
-            return None
-        if (value.GetTypeName() or "") != WORLD:
-            return None
-        world = tuple_field(child(value, "id")).GetValueAsUnsigned()
-        if value.GetLoadAddress() != lldb.LLDB_INVALID_ADDRESS:
-            # The latest place seen: a world made on the stack moves.
-            self.worlds[world] = (value.GetLoadAddress(), self.worlds.get(world, (None, path))[1])
-        names = self.names.get(world, {})
-        if not names:
-            return None
-        found = []
-        column_type = self.target.FindFirstType("bevy_ecs::storage::table::column::Column")
-        column_size = column_type.GetByteSize()
-        # Tables: columns of components, a row per entity.
-        tables = elements(child(value, "storages", "tables", "tables"))
-        for table_index in range(tables.GetNumChildren()):
-            table = tables.GetChildAtIndex(table_index)
-            entities = self.entity_labels(elements(child(table, "entities")))
-            columns = child(table, "columns")
-            dense = child(columns, "dense", "data_ptr").GetValueAsUnsigned()
-            count = child(columns, "dense", "length").GetValueAsUnsigned()
-            ids = child(columns, "indices", "data_ptr")
-            id_size = ids.GetType().GetPointeeType().GetByteSize() or 8
-            for index in range(count):
-                error = lldb.SBError()
-                number = self.session.process.ReadUnsignedFromMemory(ids.GetValueAsUnsigned() + index * id_size, 8, error)
-                if not error.Success() or number not in names:
-                    continue
-                column = self.target.CreateValueFromAddress("column", lldb.SBAddress(dense + index * column_size, self.target), column_type)
-                data = child(column, "data", "data", "pointer").GetValueAsUnsigned()
-                self.column(data, len(entities), names[number], entities, path, found)
-        # Sparse sets: a column per component, with its own entities.
-        sets = child(value, "storages", "sparse_sets", "sets")
-        dense = elements(child(sets, "dense"))
-        indices = elements(child(sets, "indices"))
-        for index in range(dense.GetNumChildren()):
-            number_value = indices.GetChildAtIndex(index)
-            number = tuple_field(number_value).GetValueAsUnsigned()
-            if number not in names:
-                continue
-            store = dense.GetChildAtIndex(index)
-            data = child(store, "dense", "data", "data", "pointer").GetValueAsUnsigned()
-            entities = elements(child(store, "entities"))
-            labels = self.entity_labels(entities)
-            self.column(data, entities.GetNumChildren(), names[number], labels, path, found)
-        return found

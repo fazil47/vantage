@@ -51,6 +51,10 @@ pub(crate) struct ApiItem {
     /// Where its name is, in the module's file.
     pub(super) line: usize,
     pub(super) summary: String,
+    /// A struct labelling a bevy schedule (deriving `ScheduleLabel`), which
+    /// can have a breakpoint as its schedule runs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) schedule: bool,
 }
 
 impl ApiItem {

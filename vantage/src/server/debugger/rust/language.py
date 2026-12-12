@@ -133,6 +133,34 @@ def concrete_name(value, target):
     return name[start + 1:-1] if start >= 0 and name.endswith(">") else None
 
 
+def trait_object_type(value, target):
+    """A trait object's concrete type's name, from its vtable: its drop
+    function's (see `concrete_name`), or for a type with none (a unit
+    struct, say) its methods', `<app::Label as core::fmt::Debug>::fmt`.
+    None if it is no trait object, or no entry says."""
+    named = concrete_name(value, target)
+    if named:
+        return named
+    vtable = value.GetNonSyntheticValue().GetChildMemberWithName("vtable")
+    table = vtable.GetValueAsUnsigned() if vtable.IsValid() else 0
+    if not table:
+        return None
+    process = target.GetProcess()
+    # After the drop function, size and alignment, the methods.
+    for entry in range(3, 3 + VTABLE_METHODS):
+        error = lldb.SBError()
+        pointer = process.ReadPointerFromMemory(table + entry * 8, error)
+        if not error.Success() or not pointer:
+            continue
+        name = target.ResolveLoadAddress(pointer).GetFunction().GetName() or ""
+        if name.startswith("<") and " as " in name:
+            return name[1:name.index(" as ")]
+    return None
+
+
+# How many of a vtable's method entries are tried for its type's name.
+VTABLE_METHODS = 8
+
 # Each vtable's concrete type, once looked up: finding a type takes long.
 CONCRETE = {}
 

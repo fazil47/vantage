@@ -23,3 +23,16 @@ export function shortType(type) {
   const outer = (type ?? "").split("<")[0].replace(/[*&\s]+$/, "");
   return outer.split("::").pop();
 }
+
+// A frame of the stack, short: a schedule by its label's type's name, a
+// function by `functionName`.
+export function frameName(frame) {
+  return frame?.schedule ? typeLabel(frame.function) : functionName(frame?.function);
+}
+
+// What a system declares it accesses, in a line: `reads A, B · writes C`.
+export function accessText(system) {
+  const reads = (system.reads ?? []).map(typeLabel);
+  const writes = (system.writes ?? []).map(typeLabel);
+  return [reads.length ? `reads ${reads.join(", ")}` : "", writes.length ? `writes ${writes.join(", ")}` : ""].filter(Boolean).join(" · ");
+}
