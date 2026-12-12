@@ -23,7 +23,6 @@ Run the checks with:
 ```sh
 cargo test --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
-cargo build -p vantage_zed --target wasm32-wasip2
 npm --prefix vantage/web test
 npm --prefix vantage/web run models
 npm --prefix vantage/web audit --omit=dev
@@ -109,19 +108,6 @@ A module can also be named by its file, such as `vantage/src/server.rs`.
 Each command takes `--root` like `vantage serve`. A module's notes folder is
 listed by `vantage module`, and the workspace's own by `vantage modules`,
 so an agent can read or add notes there.
-
-### Zed
-
-Install the native language server, then install the adapter in
-`vantage_zed` as a Zed dev extension:
-
-```sh
-cargo install --path vantage --locked --force
-```
-
-In Zed, run **zed: install dev extension** and select the `vantage_zed`
-directory. Open a Rust file and invoke **Open documentation workspace** from the
-code actions menu (`Cmd+.` on macOS or `Ctrl+.` on Windows/Linux).
 
 ## Documentation layout
 
@@ -223,9 +209,7 @@ root documentation remains accessible from the graph.
 Drawings are editable SVG files with their Excalidraw scene embedded in the same
 file. They sit beside the notes that embed them, linked as `![Name](name.svg)`.
 
-Project-owned directory, module, and crate names use underscores. The Zed
-extension directory and Cargo package are named `vantage_zed`; reinstall a
-previous dev extension from this directory after updating an older checkout.
+Project-owned directory, module, and crate names use underscores.
 
 Notes have **Source** and **Preview** modes; Source edits the Markdown in the
 source pages' editor, Helix mode included. `Cmd+E` (as in Obsidian) or

@@ -1,7 +1,5 @@
 /target
 /.agent-log
-/vantage_zed/extension.wasm
-/vantage_zed/target
 /vantage/web/node_modules
 /.lake
 .DS_Store
