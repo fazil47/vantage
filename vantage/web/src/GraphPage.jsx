@@ -10,6 +10,7 @@ import { debugNode } from "./debugView.js";
 import Properties from "./Properties.jsx";
 import DebugSidebar, { DataFlowSidebar, flowSummary, FunctionSidebar } from "./DebugSidebar.jsx";
 import FunctionView from "./FunctionView.jsx";
+import ViewSwitch from "./ViewSwitch.jsx";
 import { graphGestures } from "./graphGestures.js";
 import { shortFunction, useDebugger } from "./useDebugger.js";
 import { boxId, boxName, graphElements, shownModule } from "./graph.js";
@@ -374,8 +375,15 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   const { breakpoints, stop, owners } = debug.state;
   useEffect(() => setFlowPick(null), [stop]);
   const debugging = debug.state.status !== "idle";
-  // At a stop, the debugger view (see FunctionView), or the modules.
-  const [view, setView] = useState("debugger");
+  // The modules, or while debugging the debugger view (see FunctionView),
+  // as the top bar's switch picks; kept in the address.
+  const [view, setViewState] = useState(() => new URLSearchParams(window.location.search).get("view") ?? "debugger");
+  const setView = useCallback((next) => {
+    setViewState(next);
+    const url = new URL(window.location.href);
+    url.searchParams.set("view", next);
+    window.history.replaceState(window.history.state, "", url);
+  }, []);
   const [instancePick, setInstancePick] = useState(null);
   // The instances stay shown while the program runs on, as the last stop
   // left them (dimmed), so the view never changes but when switched.
@@ -393,12 +401,6 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   }, []);
 
   useEffect(() => {
-    // Links from before the other views were removed name one; forget it.
-    const url = new URL(window.location.href);
-    if (url.searchParams.has("view")) {
-      url.searchParams.delete("view");
-      window.history.replaceState(window.history.state, "", url);
-    }
     const restore = () => setFocus(focusFromUrl());
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
@@ -647,6 +649,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     <main className="graph-page">
       <header className="topbar graph-toolbar">
         <a className="brand" href={routes.graph()}>{folder}</a>
+        <ViewSwitch current={debugging && view === "debugger" ? "debugger" : "modules"} debugging={debugging} onSelect={setView} />
         {comparison && <span className="comparison" title="What the change colours compare">changes: <code>{comparison}</code></span>}
         <button className={focus === WORKSPACE ? "toggle toolbar-end active" : "toggle toolbar-end"} type="button" aria-pressed={focus === WORKSPACE} onClick={() => focusOn(focus === WORKSPACE ? null : WORKSPACE)}>Notes</button>
       </header>
@@ -715,7 +718,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
           />
         )}
       </div>
-      <DebugBar debug={debug} view={view} onView={setView} onSelectModule={(id) => {
+      <DebugBar debug={debug} onSelectModule={(id) => {
         // In the view shown: the module's sidebar over the instances, or
         // the module focused in the graph.
         if (showInstances) setInstancePick(`module:${id}`);

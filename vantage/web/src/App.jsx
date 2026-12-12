@@ -6,6 +6,7 @@ import GraphPage from "./GraphPage.jsx";
 const CodePage = lazy(() => import("./CodePage.jsx"));
 const NotePage = lazy(() => import("./NotePage.jsx"));
 const DrawingPage = lazy(() => import("./DrawingPage.jsx"));
+const FilesPage = lazy(() => import("./FilesPage.jsx"));
 
 function route() {
   const segments = window.location.pathname
@@ -18,6 +19,7 @@ function route() {
     window.history.replaceState(null, "", routes.graph({ focus: segments[1] }));
     return { name: "graph" };
   }
+  if (segments[0] === "files" && segments.length === 1) return { name: "files" };
   if (segments[0] === "code" && segments.length === 2) {
     // `file` opens one of the module's test files instead of its source.
     const params = new URLSearchParams(window.location.search);
@@ -97,6 +99,13 @@ export default function App() {
     return (
       <Suspense fallback={<main className="centered-state"><p>Loading code editor…</p></main>}>
         <CodePage moduleId={current.module} testFile={current.file} folder={folder} workspaceRevision={revision} />
+      </Suspense>
+    );
+  }
+  if (current.name === "files") {
+    return (
+      <Suspense fallback={<main className="centered-state"><p>Loading files…</p></main>}>
+        <FilesPage folder={folder} workspaceRevision={revision} />
       </Suspense>
     );
   }

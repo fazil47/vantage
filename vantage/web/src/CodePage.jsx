@@ -5,6 +5,7 @@ import { lineChanges, markStaged } from "./gitChanges.js";
 import LocationPicker from "./LocationPicker.jsx";
 import useHelixSetting from "./helixSetting.js";
 import PierreEditor from "./PierreEditor.jsx";
+import { languageOf } from "./shikiLanguages.js";
 import { shortFunction, useDebugger } from "./useDebugger.js";
 import { Values } from "./DebugSidebar.jsx";
 
@@ -142,7 +143,12 @@ function DebugStrip({ debug, here, showVariables, onShowVariables, onRun }) {
 
 // Leaving a source page goes back to the module, in the module graph.
 export default function CodePage({ moduleId, testFile, folder, workspaceRevision }) {
-  const back = { href: routes.graph({ focus: moduleId }), label: moduleId };
+  // Back to where it was opened from: the Files view, when it says so
+  // (`back`, a path of this site), else the module in the module graph.
+  const backTo = new URLSearchParams(window.location.search).get("back");
+  const back = backTo?.startsWith("/")
+    ? { href: backTo, label: "Files" }
+    : { href: routes.graph({ focus: moduleId }), label: moduleId === "*" ? folder : moduleId };
   // Breakpoints from the gutter: a click on a line number sets or clears
   // one there; on a function's first line, the function's, as its module's
   // sidebar lists it.
@@ -210,7 +216,7 @@ export default function CodePage({ moduleId, testFile, folder, workspaceRevision
     draft.current = loaded.content;
     setText(loaded.content);
     setSource(loaded);
-    setFile({ name: loaded.path, contents: loaded.content });
+    setFile({ name: loaded.path, contents: loaded.content, lang: languageOf(loaded.path) });
     setGeneration((current) => current + 1);
     setEditing(true);
     setDirty(false);

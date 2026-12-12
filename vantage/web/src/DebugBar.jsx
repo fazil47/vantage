@@ -56,7 +56,7 @@ function Output({ state }) {
   );
 }
 
-export default function DebugBar({ debug, view, onView, onSelectModule }) {
+export default function DebugBar({ debug, onSelectModule }) {
   const { state } = debug;
   const [showOutput, setShowOutput] = useState(false);
   // A failure is explained in the output.
@@ -75,14 +75,6 @@ export default function DebugBar({ debug, view, onView, onSelectModule }) {
         {stopped && state.stop?.stack?.[0] && (
           <a className="button-link" href={routes.code(state.stop.stack[0].module, { line: state.stop.stack[0].line - 1 })}
             title="This line in the code view, to step from">Code</a>
-        )}
-        {stopped && (
-          <span className="debug-view-switch" role="group" aria-label="View">
-            <button type="button" className={view === "debugger" ? "toggle active" : "toggle"} aria-pressed={view === "debugger"} onClick={() => onView("debugger")}
-              title="The function control is in, with what it was given">Debugger</button>
-            <button type="button" className={view === "modules" ? "toggle active" : "toggle"} aria-pressed={view === "modules"} onClick={() => onView("modules")}
-              title="The modules, with the call stack and what changed">Modules</button>
-          </span>
         )}
         <button type="button" className={showOutput ? "toggle active" : "toggle"} aria-pressed={showOutput} onClick={() => setShowOutput(!showOutput)}>Output</button>
         {state.status === "running"

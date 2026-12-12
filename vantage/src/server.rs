@@ -376,6 +376,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/debug/command", post(debug_command))
         .route("/api/debug/breakpoints", put(debug_breakpoints))
         .route("/api/debug/functions", get(debug_functions))
+        .route("/api/files", get(list_files))
         .route("/api/debug/events", get(debug_events))
         .route("/api/debug/output", get(debug_output))
         // The workspace's JSON is large, and some browsers reach the server
@@ -587,6 +588,94 @@ async fn debug_functions(
         })
         .collect();
     Ok(Json(functions))
+}
+
+#[derive(Serialize)]
+struct WorkspaceFile {
+    /// From the workspace's root, with `/` separators.
+    path: String,
+    /// The module whose source it is, if one's.
+    module: Option<String>,
+}
+
+/// The workspace's files, as git sees them: tracked, and untracked but not
+/// ignored, so `target/` and the like are left out; or, outside a git
+/// repository, every file but those of build and dependency folders.
+async fn list_files(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AuthQuery>,
+) -> ApiResult<Json<Vec<WorkspaceFile>>> {
+    state.authorize(&query.token)?;
+    let root = state.root.clone();
+    let paths = tokio::task::spawn_blocking(move || workspace_files(&root))
+        .await
+        .map_err(|error| ApiError::internal("listing files", error))?;
+    let model = state.model.read().await;
+    let files = paths
+        .into_iter()
+        .map(|path| {
+            let module = model
+                .workspace
+                .module_at(&state.root.join(&path))
+                .filter(|(_, test)| test.is_none())
+                .map(|(module, _)| module.to_owned());
+            WorkspaceFile { path, module }
+        })
+        .collect();
+    Ok(Json(files))
+}
+
+/// The paths of the files under `root` (see `list_files`), at most 50000.
+fn workspace_files(root: &Path) -> Vec<String> {
+    const MAX_FILES: usize = 50_000;
+    let listed = std::process::Command::new("git")
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    if let Ok(output) = listed
+        && output.status.success()
+    {
+        let mut paths = String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter(|path| !path.is_empty() && root.join(path).is_file())
+            .map(str::to_owned)
+            .take(MAX_FILES)
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths.dedup();
+        return paths;
+    }
+    let mut paths = Vec::new();
+    let mut waiting = vec![root.to_path_buf()];
+    while let Some(folder) = waiting.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if matches!(name.to_str(), Some("target" | "node_modules" | ".git")) {
+                continue;
+            }
+            if path.is_dir() {
+                waiting.push(path);
+            } else if let Ok(relative) = path.strip_prefix(root)
+                && paths.len() < MAX_FILES
+            {
+                paths.push(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    paths.sort();
+    paths
 }
 
 /// What the latest debugged program has written, as text.
@@ -1088,6 +1177,13 @@ async fn ensure_note_subject(state: &AppState, module: &str) -> ApiResult<()> {
 
 /// The module's source file, or `file` if it is one of its test files.
 async fn source_path(state: &AppState, module: &str, file: Option<&str>) -> ApiResult<PathBuf> {
+    // Any file of the workspace, by its path from the root, for the Files
+    // view; where it may be is checked by the handlers, as for any file.
+    if module == crate::notes::WORKSPACE {
+        return file
+            .map(|file| state.root.join(file))
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "name a file"));
+    }
     let model = state.model.read().await;
     match file {
         Some(file) => model.workspace.module_file(module, file),
@@ -1823,6 +1919,59 @@ mod tests {
             serde_json::Value::Null,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn lists_the_workspaces_files_and_opens_any_of_them() {
+        let project = sample_project();
+        let app = test_router(project.path());
+        let files = json_request(
+            &app,
+            "GET",
+            "/api/files?token=test-token",
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(files.0, StatusCode::OK);
+        let paths = files
+            .1
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert!(paths.iter().any(|path| path == "Cargo.toml"), "{paths:?}");
+        let source = files
+            .1
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|file| !file["module"].is_null())
+            .unwrap();
+        assert!(source["path"].as_str().unwrap().ends_with(".rs"));
+        let opened = json_request(
+            &app,
+            "GET",
+            "/api/source?token=test-token&module=*&file=Cargo.toml",
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(opened.0, StatusCode::OK);
+        assert!(
+            opened.1["content"].as_str().unwrap().contains("[package]")
+                || opened.1["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("[workspace]")
+        );
+        let escaped = json_request(
+            &app,
+            "GET",
+            "/api/source?token=test-token&module=*&file=../outside",
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_ne!(escaped.0, StatusCode::OK);
     }
 
     #[tokio::test]

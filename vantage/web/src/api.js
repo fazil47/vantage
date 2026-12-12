@@ -59,6 +59,7 @@ function href(path, values = {}) {
 
 export const routes = {
   graph: (values = {}) => href("/", values),
+  files: (values = {}) => href("/files", values),
   code: (module, values = {}) => href(`/code/${encodeURIComponent(module)}`, values),
   note: (module, file) =>
     href(`/notes/${encodeURIComponent(module)}/${encodeURIComponent(file)}`),
