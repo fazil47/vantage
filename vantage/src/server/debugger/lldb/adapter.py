@@ -337,10 +337,16 @@ class Values:
         if not complete:
             # What the walk did not reach in time is not known to be gone:
             # it stays as it was, marked stale.
+            read = {(row["address"], row["type"]) for row in rows.values() if row["address"] is not None}
             for key, row in self.last.items():
-                # Once: a value unseen two stops running is taken as gone.
-                if key not in rows and not row.get("stale"):
-                    rows[key] = dict(row, stale=True)
+                # Once: a value unseen two stops running is taken as gone;
+                # and not at all if it was read under another key (a
+                # function's local, reached through a pointer before).
+                if key in rows or row.get("stale") or (row["address"], row["type"]) in read:
+                    continue
+                # Frames are this stop's: the last stop's are other ones.
+                holders = [holder for holder in row["holders"] if not holder.startswith("frame:")]
+                rows[key] = dict(row, stale=True, holders=holders)
         for key, row in rows.items():
             before = self.known.get(key)
             if before is None:
