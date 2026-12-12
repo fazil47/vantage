@@ -10,6 +10,7 @@ import { debugNode } from "./debugView.js";
 import Properties from "./Properties.jsx";
 import { DataFlowSidebar, flowSummary, InstanceSidebar } from "./DebugSidebar.jsx";
 import InstanceGraph from "./InstanceGraph.jsx";
+import { graphGestures } from "./graphGestures.js";
 import { shortFunction, useDebugger } from "./useDebugger.js";
 import { boxId, boxName, graphElements, shownModule } from "./graph.js";
 
@@ -444,56 +445,8 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     graph.on("mouseout", "edge.debug-read, edge.debug-write", () => {
       containerRef.current.title = "";
     });
-    // Dragging with shift held pans, wherever it starts; without it, the left
-    // button only moves nodes and boxes, so a box that fills the view can
-    // still be dragged. Cytoscape's own panning is off only while the left
-    // button is down, since its wheel and trackpad zoom need it on.
-    const container = containerRef.current;
-    let panFrom = null;
-    const pressed = (event) => {
-      if (event.button !== 0) return;
-      graph.userPanningEnabled(false);
-      if (!event.shiftKey) return;
-      // Nothing under the pointer moves with the view.
-      graph.autoungrabify(true);
-      panFrom = { x: event.clientX, y: event.clientY };
-    };
-    const ended = () => {
-      panFrom = null;
-      graph.userPanningEnabled(true);
-      graph.autoungrabify(false);
-    };
-    const moved = (event) => {
-      if (!panFrom) return;
-      // The button was let go where no release reached the page.
-      if ((event.buttons & 1) === 0) {
-        ended();
-        return;
-      }
-      graph.panBy({ x: event.clientX - panFrom.x, y: event.clientY - panFrom.y });
-      panFrom = { x: event.clientX, y: event.clientY };
-    };
-    const released = (event) => {
-      if (event.button === 0) ended();
-    };
-    // The wheel zooms with shift held too, so zooming between pans needs no
-    // letting go. Browsers turn a shifted wheel sideways, and Cytoscape zooms
-    // only on vertical movement, so the event reaches it reading as vertical:
-    // swapped on the way down, at the stage, since Cytoscape's own listener
-    // captures on the container itself and was added first.
-    const stage = container.parentElement;
-    const wheeled = (event) => {
-      if (!event.shiftKey || event.deltaY !== 0 || event.deltaX === 0 || !container.contains(event.target)) return;
-      Object.defineProperty(event, "deltaY", { value: event.deltaX });
-      Object.defineProperty(event, "deltaX", { value: 0 });
-    };
-    // Before Cytoscape's own handlers, so a shift press never grabs a node.
-    container.addEventListener("mousedown", pressed, true);
-    stage.addEventListener("wheel", wheeled, true);
-    window.addEventListener("mousemove", moved);
-    window.addEventListener("mouseup", released);
-    // A release outside the window never arrives; leaving it ends the press.
-    window.addEventListener("blur", ended);
+    // Shift-drag pans and shift-scroll zooms, as scrolling does (see `graphGestures`).
+    const stopGestures = graphGestures(graph, containerRef.current);
     // The debugger's ring and badges stay on their module's node when it
     // moves: dragged, or with the box it is in.
     graph.on("position", "node[item]", (event) => {
@@ -535,11 +488,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     const restyle = () => graph.style(graphStyle());
     scheme.addEventListener("change", restyle);
     return () => {
-      container.removeEventListener("mousedown", pressed, true);
-      stage.removeEventListener("wheel", wheeled, true);
-      window.removeEventListener("mousemove", moved);
-      window.removeEventListener("mouseup", released);
-      window.removeEventListener("blur", ended);
+      stopGestures();
       scheme.removeEventListener("change", restyle);
       graphRef.current = null;
       graph.destroy();

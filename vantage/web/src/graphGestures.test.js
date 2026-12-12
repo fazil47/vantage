@@ -1,0 +1,17 @@
+import { describe, expect, it } from "vitest";
+
+import { unshifted } from "./graphGestures.js";
+
+describe("unshifted", () => {
+  it("reads a shifted wheel's sideways scroll as vertical, as without shift", () => {
+    // A mouse: wholly sideways.
+    expect(unshifted({ shiftKey: true, deltaX: 40, deltaY: 0 })).toEqual({ deltaY: 40, deltaX: 0 });
+    // A trackpad: mostly sideways, the fingers drifting.
+    expect(unshifted({ shiftKey: true, deltaX: -12, deltaY: 2 })).toEqual({ deltaY: -12, deltaX: 0 });
+  });
+
+  it("leaves other wheels as they are", () => {
+    expect(unshifted({ shiftKey: false, deltaX: 40, deltaY: 0 })).toBeNull();
+    expect(unshifted({ shiftKey: true, deltaX: 1, deltaY: 30 })).toBeNull();
+  });
+});

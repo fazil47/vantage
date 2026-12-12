@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef } from "react";
 import cytoscape from "cytoscape";
 import elk from "cytoscape-elk";
 
+import { graphGestures } from "./graphGestures.js";
 import { instanceGraph } from "./instanceGraph.js";
 
 cytoscape.use(elk);
@@ -100,14 +101,18 @@ export default function InstanceGraph({ stop, picked, onPick }) {
   useEffect(() => {
     const graph = cytoscape({
       container: containerRef.current, elements: [], style: style(), minZoom: 0.1, maxZoom: 3,
+      // As the module graph's, so both zoom alike.
       wheelSensitivity: 0.18, boxSelectionEnabled: false,
     });
     graph.on("tap", "node[group], node[frame], edge[flow]", (event) => onPick(event.target.id()));
     graph.on("tap", (event) => {
       if (event.target === graph) onPick(null);
     });
+    // Shift-drag pans and shift-scroll zooms, as on the module graph.
+    const stopGestures = graphGestures(graph, containerRef.current);
     graphRef.current = graph;
     return () => {
+      stopGestures();
       graphRef.current = null;
       graph.destroy();
     };
