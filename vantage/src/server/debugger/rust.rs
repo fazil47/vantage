@@ -10,7 +10,9 @@ use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
 use super::{Launch, lldb};
-use crate::analysis::{CodeRegion, RustTest, function_reads};
+use crate::analysis::{
+    CodeRegion, FunctionDefinition, RustTest, function_definitions, function_reads,
+};
 
 const LANGUAGE: &str = include_str!("rust/language.py");
 /// The plugins for Rust libraries, by name (see `Plugin` in the adapter).
@@ -34,6 +36,51 @@ impl Target {
             Target::Program { crate_name } => crate_name.clone(),
         }
     }
+}
+
+/// The module of `regions` that line `line` of `file` is in: the smallest
+/// region of the file that holds it.
+fn module_at<'a>(regions: &'a [CodeRegion], file: &Path, line: usize) -> Option<&'a str> {
+    regions
+        .iter()
+        .filter(|region| region.file == file)
+        .filter_map(|region| match region.lines {
+            None => Some((usize::MAX, region)),
+            Some((first, last)) if first <= line && line <= last => Some((last - first, region)),
+            Some(_) => None,
+        })
+        .min_by_key(|(size, _)| *size)
+        .map(|(_, region)| region.module.as_str())
+}
+
+/// The functions of module `module`, its public ones first.
+pub(super) fn functions(regions: &[CodeRegion], module: &str) -> Vec<FunctionDefinition> {
+    let files = regions
+        .iter()
+        .filter(|region| region.module == module)
+        .map(|region| region.file.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut found = files
+        .iter()
+        .flat_map(|file| function_definitions(file))
+        .filter(|function| module_at(regions, &function.file, function.lines.0) == Some(module))
+        .collect::<Vec<_>>();
+    found.sort_by_key(|function| !function.public);
+    found
+}
+
+/// Where the functions that breakpoints `keys` name are (`module#name`, see
+/// `Debugger::set_breakpoints`), as the adapter finds them: by file and
+/// signature lines.
+pub(super) fn function_places(regions: &[CodeRegion], keys: &[(&str, &str)]) -> Vec<Value> {
+    keys.iter()
+        .flat_map(|(module, name)| {
+            functions(regions, module)
+                .into_iter()
+                .filter(move |function| function.name == *name)
+        })
+        .map(|function| json!({ "file": function.file, "lines": function.lines }))
+        .collect()
 }
 
 /// Builds `target` and readies the adapter to run it, in `folder`.

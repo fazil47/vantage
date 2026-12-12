@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { BufferChange, GpuTexture, resourceSize } from "./GpuView.jsx";
 import ModuleTable, { MAX_THUMBNAILS, shortType, tablesByNode, THUMBNAIL } from "./ModuleTable.jsx";
-import { routes } from "./api.js";
+import { api, routes } from "./api.js";
 import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
 import { shortFunction } from "./useDebugger.js";
@@ -76,6 +76,45 @@ function Memory({ memory, value }) {
       </p>
       <pre className="debug-memory">{rows.join("\n") || "No bytes."}</pre>
     </>
+  );
+}
+
+// A module's functions, each with its breakpoint: the debugger stops
+// whenever one with a breakpoint is called, from anywhere. Public functions
+// first, then the module's own.
+export function FunctionBreakpoints({ module, debug }) {
+  const [functions, setFunctions] = useState(null);
+  useEffect(() => {
+    let current = true;
+    api("/api/debug/functions", {}, { module: module.id })
+      .then((found) => current && setFunctions(found))
+      .catch(() => current && setFunctions([]));
+    return () => {
+      current = false;
+    };
+  }, [module.id]);
+  if (module.language !== "rust") return null;
+  return (
+    <Section title="Functions">
+      {functions === null ? <p className="empty-copy">Loading…</p> : functions.length === 0 ? <p className="empty-copy">No functions.</p> : (
+        <ul className="debug-functions">
+          {functions.map((function_) => {
+            const key = `${module.id}#${function_.name}`;
+            const set = debug.state.breakpoints.has(key);
+            return (
+              <li key={`${function_.name} ${function_.line}`} className={function_.public ? "" : "private"}>
+                <button type="button" className={set ? "breakpoint-dot set" : "breakpoint-dot"} aria-pressed={set}
+                  aria-label={`${set ? "Remove the breakpoint on" : "Break in"} ${function_.name}`}
+                  title={set ? "Breaks whenever it is called" : "Break whenever it is called"}
+                  onClick={() => debug.toggleBreakpoint(key)} />
+                <a className="code-link" href={routes.code(module.id, { line: function_.line })}><code>{function_.name}</code></a>
+                {!function_.public && <span className="debug-value-type">private</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Section>
   );
 }
 
@@ -151,7 +190,7 @@ export default function DebugSidebar({ module, workspace, debug }) {
     </header>
   );
   if (!stopped) {
-    return <>{heading}<p className="empty-copy">{statusNote(state.status)}</p></>;
+    return <>{heading}<p className="empty-copy">{statusNote(state.status)}</p><FunctionBreakpoints module={module} debug={debug} /></>;
   }
 
   const frames = (stop.stack ?? []).map((frame, index) => ({ ...frame, index })).filter((frame) => here(frame.module));
@@ -220,6 +259,7 @@ export default function DebugSidebar({ module, workspace, debug }) {
           <Memory memory={state.memory} value={memoryOf} />
         </Section>
       )}
+      <FunctionBreakpoints module={module} debug={debug} />
     </>
   );
 }

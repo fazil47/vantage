@@ -49,6 +49,112 @@ pub(crate) fn function_reads(file: &Path) -> Vec<FunctionReads> {
     functions.found
 }
 
+/// A function of a Rust file, for setting a breakpoint on it: its name
+/// (`Type::method` for a method, as the analysis names items), where its
+/// signature is, first and last line (from 1), and whether code outside its
+/// module can call it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct FunctionDefinition {
+    pub(crate) name: String,
+    pub(crate) file: PathBuf,
+    pub(crate) lines: (usize, usize),
+    pub(crate) public: bool,
+}
+
+/// Every function of the Rust file `file`, methods and nested ones included.
+pub(crate) fn function_definitions(file: &Path) -> Vec<FunctionDefinition> {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = syn::parse_file(&text) else {
+        return Vec::new();
+    };
+    let mut definitions = Definitions {
+        file,
+        owner: None,
+        public_impl: false,
+        found: Vec::new(),
+    };
+    definitions.visit_file(&parsed);
+    proc_macro2::extra::invalidate_current_thread_spans();
+    definitions.found
+}
+
+struct Definitions<'a> {
+    file: &'a Path,
+    /// The type of the impl block being read, and whether it implements a
+    /// trait (whose methods are as public as the trait).
+    owner: Option<String>,
+    public_impl: bool,
+    found: Vec<FunctionDefinition>,
+}
+
+impl Definitions<'_> {
+    fn add(&mut self, signature: &syn::Signature, visibility: &syn::Visibility, body: &syn::Block) {
+        let name = signature.ident.to_string();
+        self.found.push(FunctionDefinition {
+            name: match &self.owner {
+                Some(owner) => format!("{owner}::{name}"),
+                None => name,
+            },
+            file: self.file.to_path_buf(),
+            lines: (
+                signature.span().start().line,
+                body.brace_token.span.open().start().line,
+            ),
+            public: self.public_impl || !matches!(visibility, syn::Visibility::Inherited),
+        });
+    }
+}
+
+impl<'ast> Visit<'ast> for Definitions<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        let owner = self.owner.take();
+        self.add(&item.sig, &item.vis, &item.block);
+        visit::visit_item_fn(self, item);
+        self.owner = owner;
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
+        let owner = match &*item.self_ty {
+            syn::Type::Path(path) => path
+                .path
+                .segments
+                .last()
+                .map(|segment| segment.ident.to_string()),
+            _ => None,
+        };
+        let saved = (
+            self.owner.replace(owner.unwrap_or_default()),
+            self.public_impl,
+        );
+        self.public_impl = item.trait_.is_some();
+        visit::visit_item_impl(self, item);
+        (self.owner, self.public_impl) = saved;
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.add(&item.sig, &item.vis, &item.block);
+        let saved = (self.owner.take(), self.public_impl);
+        self.public_impl = false;
+        self.visit_block(&item.block);
+        (self.owner, self.public_impl) = saved;
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        let saved = (self.owner.replace(item.ident.to_string()), self.public_impl);
+        self.public_impl = !matches!(item.vis, syn::Visibility::Inherited);
+        for inner in &item.items {
+            if let syn::TraitItem::Fn(function) = inner
+                && let Some(body) = &function.default
+            {
+                self.add(&function.sig, &syn::Visibility::Inherited, body);
+            }
+        }
+        (self.owner, self.public_impl) = saved;
+    }
+}
+
 /// Every function in a file, methods and nested functions included.
 struct Functions<'a> {
     file: &'a Path,
@@ -304,6 +410,30 @@ mod tests {
                 ("input.queue".to_owned(), false),
                 ("out.count".to_owned(), true),
                 ("input.label".to_owned(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn lists_every_function_with_its_type_and_whether_it_is_public() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("lib.rs");
+        std::fs::write(
+            &file,
+            "fn setup() {}\npub struct Graph;\nimpl Graph {\n    pub fn render(&self) {}\n    fn step(&self) {}\n}\nimpl Default for Graph {\n    fn default() -> Self { Graph }\n}\n",
+        )
+        .unwrap();
+        let found = function_definitions(&file)
+            .into_iter()
+            .map(|function| (function.name, function.lines.0, function.public))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            [
+                ("setup".to_owned(), 1, false),
+                ("Graph::render".to_owned(), 4, true),
+                ("Graph::step".to_owned(), 5, false),
+                ("Graph::default".to_owned(), 8, true),
             ]
         );
     }

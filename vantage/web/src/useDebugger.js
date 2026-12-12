@@ -12,6 +12,9 @@ export const initialDebugState = {
   target: null,
   // The latest stop: where control crossed and what it carried.
   stop: null,
+  // By key: a module's id (stop entering it), `module#function` (stop in
+  // that function), `@address:type` (stop when a method runs on that
+  // instance, this run only).
   breakpoints: new Set(),
   memory: null,
   // Textures read back at this stop, by the recorder's id.
@@ -29,7 +32,7 @@ export const initialDebugState = {
 export function debugReducer(state, event) {
   switch (event.event) {
     case "breakpoints":
-      return { ...state, breakpoints: new Set(event.modules) };
+      return { ...state, breakpoints: new Set(event.breakpoints) };
     case "idle":
       return { ...state, status: "idle" };
     case "building":
@@ -85,11 +88,11 @@ export function useDebugger() {
     readMemory: useCallback((address, size) => post("/api/debug/command", { cmd: "memory", address, size }), [post]),
     readBuffer: useCallback((id) => post("/api/debug/command", { cmd: "buffer", id }), [post]),
     readTexture: useCallback((id, before = false, thumbnail = 0) => post("/api/debug/command", { cmd: "texture", id, before, thumbnail }), [post]),
-    toggleBreakpoint: useCallback((module) => {
-      const modules = new Set(state.breakpoints);
-      if (modules.has(module)) modules.delete(module);
-      else modules.add(module);
-      api("/api/debug/breakpoints", { method: "PUT", body: JSON.stringify({ modules: [...modules] }) })
+    toggleBreakpoint: useCallback((key) => {
+      const keys = new Set(state.breakpoints);
+      if (keys.has(key)) keys.delete(key);
+      else keys.add(key);
+      api("/api/debug/breakpoints", { method: "PUT", body: JSON.stringify({ breakpoints: [...keys] }) })
         .catch((error) => dispatch({ event: "error", message: error.message }));
     }, [state.breakpoints]),
   };

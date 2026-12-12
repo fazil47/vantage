@@ -6,7 +6,7 @@ const { debugReducer, initialDebugState, shortFunction } = await import("./useDe
 describe("debugReducer", () => {
   it("follows a run from building to a stop to its exit", () => {
     const events = [
-      { event: "breakpoints", modules: ["app::brep"] },
+      { event: "breakpoints", breakpoints: ["app::brep"] },
       { event: "building", target: "tests::builds" },
       { event: "running", target: "tests::builds" },
       { event: "stopped", crossing: "down", module: "app::brep", from: "app", stack: [], values: [] },

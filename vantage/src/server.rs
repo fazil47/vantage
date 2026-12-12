@@ -375,6 +375,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/debug/start", post(debug_start))
         .route("/api/debug/command", post(debug_command))
         .route("/api/debug/breakpoints", put(debug_breakpoints))
+        .route("/api/debug/functions", get(debug_functions))
         .route("/api/debug/events", get(debug_events))
         .route("/api/debug/output", get(debug_output))
         // The workspace's JSON is large, and some browsers reach the server
@@ -538,7 +539,8 @@ async fn debug_command(
 
 #[derive(Debug, Deserialize)]
 struct DebugBreakpoints {
-    modules: std::collections::BTreeSet<String>,
+    /// See `Debugger::set_breakpoints`'s keys.
+    breakpoints: std::collections::BTreeSet<String>,
 }
 
 async fn debug_breakpoints(
@@ -549,10 +551,42 @@ async fn debug_breakpoints(
     state.authorize(&query.token)?;
     state
         .debugger
-        .set_breakpoints(body.modules)
+        .set_breakpoints(body.breakpoints)
         .await
         .map_err(|error| ApiError::internal("setting breakpoints", error))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+struct DebugFunctionsQuery {
+    token: String,
+    module: String,
+}
+
+#[derive(Serialize)]
+struct DebugFunction {
+    name: String,
+    /// Where its signature starts, from 0, for the code view.
+    line: usize,
+    public: bool,
+}
+
+/// A module's functions, to set breakpoints on, its public ones first.
+async fn debug_functions(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<DebugFunctionsQuery>,
+) -> ApiResult<Json<Vec<DebugFunction>>> {
+    state.authorize(&query.token)?;
+    let regions = state.model.read().await.workspace.code_regions();
+    let functions = debugger::functions(&regions, &query.module)
+        .into_iter()
+        .map(|function| DebugFunction {
+            name: function.name,
+            line: function.lines.0 - 1,
+            public: function.public,
+        })
+        .collect();
+    Ok(Json(functions))
 }
 
 /// What the latest debugged program has written, as text.
@@ -573,7 +607,7 @@ async fn debug_events(
     state.authorize(&query.token)?;
     let (latest, receiver) = state.debugger.subscribe();
     let breakpoints =
-        serde_json::json!({ "event": "breakpoints", "modules": state.debugger.breakpoints() });
+        serde_json::json!({ "event": "breakpoints", "breakpoints": state.debugger.breakpoints() });
     let first = tokio_stream::iter([breakpoints, latest]);
     let stream = first
         .chain(BroadcastStream::new(receiver).filter_map(Result::ok))

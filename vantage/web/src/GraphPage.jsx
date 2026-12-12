@@ -550,7 +550,8 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     (() => {
       graph.elements().removeClass("breakpoint debug-plain debug-hidden debug-new debug-changed debug-deleted debug-off debug-call debug-read debug-write");
       graph.remove("[?debugOnly]");
-      for (const module of breakpoints) node(module).addClass("breakpoint");
+      // A module's breakpoint, or one of its functions'.
+      for (const key of breakpoints) if (!key.startsWith("@")) node(key.split("#")[0]).addClass("breakpoint");
       if (!debugging) return;
       graph.nodes("[change]").addClass("debug-plain");
       graph.elements("[change = 'removed']").addClass("debug-hidden");

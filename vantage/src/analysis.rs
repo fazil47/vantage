@@ -19,7 +19,7 @@ use serde::Serialize;
 pub(crate) use self::changes::{ChangeTracker, Changes, committed_text};
 pub(crate) use self::model::CodeRegion;
 use self::model::{ApiItem, Edge, Module, Test, summary};
-pub(crate) use self::rust_reads::function_reads;
+pub(crate) use self::rust_reads::{FunctionDefinition, function_definitions, function_reads};
 
 /// A Rust test to run alone (see `Workspace::rust_test`).
 #[derive(Debug, Clone, PartialEq, Eq)]

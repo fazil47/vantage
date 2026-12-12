@@ -12,13 +12,19 @@ Frames with no region (the standard library, dependencies) belong to no
 module. Control crosses into a module when a frame of it is called from a
 frame of another module, or from outside the workspace's code; the nearest
 workspace frame above is the caller. Every workspace function has a
-breakpoint just after its prologue, where its arguments can be read; a stop
-that is no crossing is passed over.
+breakpoint just after its prologue, where its arguments can be read, enabled
+when a breakpoint the page set could stop there.
+
+Breakpoints are of three kinds: a module's, which stops where control
+crosses into it; a function's, which stops whenever it is called; and an
+instance's, which stops when one of its type's methods is called on it.
 
 Commands:
-  {"cmd": "start", "program", "args", "cwd", "regions", "skip", "output"}
-  {"cmd": "breakpoints", "modules": [...]}  modules to stop on entering
-  {"cmd": "continue"}  to the next entry into a module with a breakpoint
+  {"cmd": "start", "program", "args", "cwd", "regions", "skip", "output",
+   "modules", "functions", "instances"}
+  {"cmd": "breakpoints", "modules": [...], "functions": [{"file", "lines"}],
+   "instances": [{"address", "type"}]}
+  {"cmd": "continue"}  to the next breakpoint
   {"cmd": "pause"}     stops the program wherever it is
   {"cmd": "memory", "address", "size"}
   {"cmd": "buffer", "id"}  a buffer's bytes, at the last stop and now
@@ -658,10 +664,12 @@ class Session:
         self.flows = Flows(self, command.get("functions", []))
         self.skip = set(command.get("skip", []))
         self.breakpoints = {}  # module -> [SBBreakpoint]
+        # Each function breakpoint's id to its function: module, file, line
+        # of its start, and name.
+        self.functions = {}
         self.sources = {}  # path -> its lines, to tell the compiler's code
-        self.wanted = set()  # modules to stop on entering
         self.place_breakpoints()
-        self.wanted = set(command.get("modules", []))
+        self.want(command)
         # Interrupting the running program: why it was (`pause`, or
         # `rearm` to take new breakpoints), and the thread a pause shows.
         self.interrupt = None
@@ -730,6 +738,9 @@ class Session:
             )
             breakpoint = self.target.BreakpointCreateBySBAddress(address)
             self.breakpoints.setdefault(module, []).append(breakpoint)
+            self.functions[breakpoint.GetID()] = {
+                "module": module, "file": os.path.realpath(path), "line": entry.GetLine(), "name": function.GetName() or "",
+            }
             self.flows.place(function, module, path, entry.GetLine(), address)
 
     def workspace_functions(self):
@@ -765,10 +776,50 @@ class Session:
             self.sources[path] = lines
         return 0 < line <= len(lines) and language.generated(lines[line - 1])
 
-    def enable(self, modules):
+    def want(self, command):
+        """The breakpoints the page set (see the commands): the modules to
+        stop on entering, and which function breakpoints stop as a
+        function's or an instance's."""
+        self.wanted = set(command.get("modules", []))
+        self.wanted_functions = set()
+        for number, function in self.functions.items():
+            for place in command.get("functions", []):
+                first, last = place["lines"]
+                if os.path.realpath(place["file"]) == function["file"] and first <= function["line"] <= last:
+                    self.wanted_functions.add(number)
+        self.instances = {}
+        for instance in command.get("instances", []):
+            for number, function in self.functions.items():
+                if language.method_of(function["name"], instance["type"]):
+                    self.instances.setdefault(number, set()).add(instance["address"])
+
+    def enable(self):
         for module, breakpoints in self.breakpoints.items():
             for breakpoint in breakpoints:
-                breakpoint.SetEnabled(module in modules)
+                number = breakpoint.GetID()
+                breakpoint.SetEnabled(module in self.wanted or number in self.wanted_functions or number in self.instances)
+
+    def why_stop(self, thread):
+        """Why a stop at the workspace's breakpoints is one to report: a
+        function's breakpoint (`function`), an instance's (`instance`), or
+        control crossing into a module with one (`down`); None if it is no
+        stop of any."""
+        reason = thread.GetStopReason()
+        numbers = []
+        if reason == lldb.eStopReasonBreakpoint:
+            numbers = [thread.GetStopReasonDataAtIndex(index) for index in range(0, thread.GetStopReasonDataCount(), 2)]
+        if any(number in self.wanted_functions for number in numbers):
+            return "function"
+        frame = thread.GetFrameAtIndex(0)
+        for number in numbers:
+            if number in self.instances:
+                address = language.receiver(frame)
+                if address is not None and address in self.instances[number]:
+                    return "instance"
+        module = self.module_of(frame)
+        if module is not None and module in self.wanted and module != self.caller_module(thread):
+            return "down"
+        return None
 
     def module_of(self, frame):
         entry = frame.GetLineEntry()
@@ -831,15 +882,12 @@ class Session:
             and thread.GetStopReasonDataAtIndex(0) == signal.SIGSTOP
         )
 
-    def handle_interrupt(self, stop_on=None):
+    def handle_interrupt(self):
         """After any stop: a pause is reported where it is, and True returned;
-        an interrupt to take new breakpoints arms them (for `stop_on`, the
-        modules a continue stops on, when that is the wanted ones)."""
+        an interrupt to take new breakpoints arms them."""
         reason, self.interrupt = self.interrupt, None
-        if reason == "rearm" and stop_on is not None:
-            stop_on.clear()
-            stop_on.update(self.wanted)
-            self.enable(stop_on)
+        if reason == "rearm":
+            self.enable()
         if reason != "pause":
             return False
         self.report_pause()
@@ -872,8 +920,8 @@ class Session:
         self.running = False
 
     def report(self, thread, crossing, frame_index=0):
-        """A stop where control crossed into a module (`down`), or where a
-        pause found it (`pause`)."""
+        """A stop at a breakpoint (`down`, `function` or `instance`, see
+        `why_stop`), or where a pause found it (`pause`)."""
         started = time.monotonic()
         deadline[0] = started + READ_SECONDS
         frame = thread.GetFrameAtIndex(frame_index)
@@ -898,13 +946,10 @@ class Session:
         deadline[0] = float("inf")
         send(event)
 
-    def run_to_crossing(self, stop_on, resume=True):
-        """Continues until control enters a module in `stop_on` from another
-        one, or a pause; without `resume`, the stop the process is at counts
-        too. `stop_on` follows the wanted modules when it is them."""
-        following = stop_on is self.wanted
-        stop_on = set(stop_on)
-        self.enable(stop_on)
+    def run_to_crossing(self, resume=True):
+        """Continues until a breakpoint the page set stops it, or a pause;
+        without `resume`, the stop the process is at counts too."""
+        self.enable()
         self.flows.arm()
         while True:
             if resume:
@@ -914,7 +959,7 @@ class Session:
                 return
             thread = self.thread()
             if self.interrupted(thread):
-                if self.handle_interrupt(stop_on if following else None):
+                if self.handle_interrupt():
                     return
                 continue
             if self.flows.stopped():
@@ -922,9 +967,9 @@ class Session:
             thread = self.thread()
             if self.plugin_stop(thread):
                 continue
-            module = self.module_of(thread.GetFrameAtIndex(0))
-            if module is not None and module != self.caller_module(thread) and module in stop_on:
-                self.report(thread, "down")
+            why = self.why_stop(thread)
+            if why is not None:
+                self.report(thread, why)
                 return
 
     def memory(self, address, size):
@@ -972,7 +1017,7 @@ def main():
             current = session
             if current is not None and kind in ("pause", "breakpoints"):
                 if kind == "breakpoints":
-                    current.wanted = set(command.get("modules", []))
+                    current.want(command)
                 if current.running:
                     current.interrupt = "pause" if kind == "pause" or current.interrupt == "pause" else "rearm"
                     os.kill(current.process.GetProcessID(), signal.SIGSTOP)
@@ -988,16 +1033,16 @@ def main():
                 session = Session(command)
                 send({"event": "started", "pid": session.process.GetProcessID()})
                 # On to the first breakpoint, or a pause.
-                session.run_to_crossing(session.wanted)
+                session.run_to_crossing()
             elif kind == "breakpoints":
                 # Before a run starts, or between stops: taken at the next run.
                 if session is not None:
-                    session.wanted = set(command.get("modules", []))
+                    session.want(command)
             elif session is None:
                 send({"event": "error", "message": "no program is running"})
             elif kind == "continue":
                 session.resumed()
-                session.run_to_crossing(session.wanted)
+                session.run_to_crossing()
             elif kind == "memory":
                 session.memory(command["address"], command["size"])
             elif kind == "stop":

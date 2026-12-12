@@ -50,6 +50,28 @@ def owner(type_name, modules):
     return None
 
 
+def method_of(function_name, type_name):
+    """Whether the function named is a method of the type named, by its
+    path: `<app::Graph>::render`, `app::Graph::render`, or a trait's
+    `<app::Graph as Draw>::draw`."""
+    path = type_name.split("<", 1)[0].strip()
+    name = function_name or ""
+    return any(name.startswith(prefix) for prefix in (f"{path}::", f"<{path}>::", f"<{path} as ", f"<{path}<"))
+
+
+def receiver(frame):
+    """The address of what a method was called on (`self`), if the frame is
+    a method's."""
+    value = frame.FindVariable("self")
+    if not value.IsValid():
+        return None
+    kind = value.GetType()
+    if kind.IsPointerType() or kind.IsReferenceType():
+        return value.GetValueAsUnsigned()
+    address = value.GetLoadAddress()
+    return None if address == lldb.LLDB_INVALID_ADDRESS else address
+
+
 def generated(line):
     """Code an attribute such as `#[derive(Hash)]` makes."""
     return line.lstrip().startswith("#[")

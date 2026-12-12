@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { api, routes, WORKSPACE } from "./api.js";
-import DebugSidebar from "./DebugSidebar.jsx";
+import DebugSidebar, { FunctionBreakpoints } from "./DebugSidebar.jsx";
 import Markdown from "./Markdown.jsx";
 import { suggestedFilename } from "./names.js";
 
@@ -312,6 +312,7 @@ function ModuleProperties({ module, workspace, notes, debug }) {
           : <p className="empty-copy">No module documentation.</p>}
       </Section>
       <Interface module={module} />
+      <FunctionBreakpoints module={module} debug={debug} />
       <Tests module={module} debug={debug} />
       <Files modules={members} />
       <Notes subject={module.id} notes={notes} />

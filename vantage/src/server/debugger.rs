@@ -24,7 +24,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, broadcast};
 
-use crate::analysis::CodeRegion;
+use crate::analysis::{CodeRegion, FunctionDefinition};
 
 pub(super) use rust::Target;
 
@@ -71,8 +71,14 @@ pub(super) struct Debugger {
     events: broadcast::Sender<Value>,
     /// The latest event that says where the program is.
     latest: StdMutex<Value>,
-    /// The modules to stop on entering, kept between runs.
+    /// The breakpoints, by key: a module's id, to stop where control enters
+    /// it; `module#name`, to stop in that function of it (`Type::method`
+    /// for a method); and `@address:type`, to stop when a method runs on
+    /// that instance, at that address, of that type. Instances' are this
+    /// run's only; the others are kept between runs.
     breakpoints: StdMutex<BTreeSet<String>>,
+    /// The code regions of the latest run, to find functions by.
+    regions: StdMutex<Vec<CodeRegion>>,
     /// Where breakpoints are kept between servers: every workspace's, by
     /// its folder, in one JSON file.
     saved: Option<PathBuf>,
@@ -107,6 +113,7 @@ impl Debugger {
             events,
             latest: StdMutex::new(json!({ "event": "idle" })),
             breakpoints: StdMutex::new(breakpoints),
+            regions: StdMutex::new(Vec::new()),
             runs: std::sync::atomic::AtomicU64::new(0),
             folder: StdMutex::new(None),
         }
@@ -159,19 +166,52 @@ impl Debugger {
         let _ = self.events.send(event);
     }
 
-    pub(super) async fn set_breakpoints(&self, modules: BTreeSet<String>) -> anyhow::Result<()> {
-        *self.breakpoints.lock().expect("debugger breakpoints") = modules.clone();
-        self.publish(json!({ "event": "breakpoints", "modules": modules }));
+    pub(super) async fn set_breakpoints(&self, keys: BTreeSet<String>) -> anyhow::Result<()> {
+        *self.breakpoints.lock().expect("debugger breakpoints") = keys.clone();
+        self.publish(json!({ "event": "breakpoints", "breakpoints": keys }));
         if let Some(path) = &self.saved {
             let mut all = saved_breakpoints(path);
-            all.insert(workspace_key(&self.root), modules.clone());
-            all.retain(|_, modules| !modules.is_empty());
+            let kept = keys
+                .iter()
+                .filter(|key| !key.starts_with('@'))
+                .cloned()
+                .collect();
+            all.insert(workspace_key(&self.root), kept);
+            all.retain(|_, keys| !keys.is_empty());
             super::storage::atomic_write(path, &serde_json::to_string_pretty(&all)?)?;
         }
         if let Some(session) = self.session.lock().await.as_mut() {
-            send(session, json!({ "cmd": "breakpoints", "modules": modules })).await?;
+            let mut command = self.adapter_breakpoints();
+            command["cmd"] = json!("breakpoints");
+            send(session, command).await?;
         }
         Ok(())
+    }
+
+    /// The breakpoints as the adapter takes them: the modules, the
+    /// functions' places, and the instances.
+    fn adapter_breakpoints(&self) -> Value {
+        let keys = self.breakpoints();
+        let modules = keys
+            .iter()
+            .filter(|key| !key.contains('#') && !key.starts_with('@'))
+            .collect::<Vec<_>>();
+        let functions = keys
+            .iter()
+            .filter(|key| !key.starts_with('@'))
+            .filter_map(|key| key.split_once('#'))
+            .collect::<Vec<_>>();
+        let functions =
+            rust::function_places(&self.regions.lock().expect("debugger regions"), &functions);
+        let instances = keys
+            .iter()
+            .filter_map(|key| key.strip_prefix('@')?.split_once(':'))
+            .filter_map(|(address, kind)| {
+                let address = u64::from_str_radix(address.trim_start_matches("0x"), 16).ok()?;
+                Some(json!({ "address": address, "type": kind }))
+            })
+            .collect::<Vec<_>>();
+        json!({ "modules": modules, "functions": functions, "instances": instances })
     }
 
     /// Builds `target` and runs it under the adapter, to its first entry into
@@ -182,6 +222,17 @@ impl Debugger {
         regions: Vec<CodeRegion>,
     ) -> anyhow::Result<()> {
         self.stop().await;
+        // An instance's breakpoint is its run's: the next has other ones.
+        let kept = self
+            .breakpoints()
+            .into_iter()
+            .filter(|key| !key.starts_with('@'))
+            .collect::<BTreeSet<_>>();
+        if kept != self.breakpoints() {
+            *self.breakpoints.lock().expect("debugger breakpoints") = kept.clone();
+            self.publish(json!({ "event": "breakpoints", "breakpoints": kept }));
+        }
+        *self.regions.lock().expect("debugger regions") = regions.clone();
         let label = target.label();
         self.publish(json!({ "event": "building", "target": label }));
         let folder = tempfile::tempdir()?;
@@ -214,13 +265,12 @@ impl Debugger {
         *self.folder.lock().expect("debugger folder") = Some(folder);
         start["cmd"] = json!("start");
         start["output"] = json!(output);
-        start["modules"] = json!(self.breakpoints());
+        if let (Some(start), Value::Object(breakpoints)) =
+            (start.as_object_mut(), self.adapter_breakpoints())
+        {
+            start.extend(breakpoints);
+        }
         send(&mut session, start).await?;
-        send(
-            &mut session,
-            json!({ "cmd": "breakpoints", "modules": self.breakpoints() }),
-        )
-        .await?;
         *self.session.lock().await = Some(session);
         self.publish(json!({ "event": "running", "target": label }));
 
@@ -335,6 +385,11 @@ async fn send(session: &mut Session, message: Value) -> anyhow::Result<()> {
         .context("the debugger has ended")
 }
 
+/// The functions of module `module` in `regions`, to set breakpoints on.
+pub(super) fn functions(regions: &[CodeRegion], module: &str) -> Vec<FunctionDefinition> {
+    rust::functions(regions, module)
+}
+
 /// Every workspace's saved breakpoints, by folder; none if the file is
 /// missing or unreadable.
 fn saved_breakpoints(path: &Path) -> std::collections::BTreeMap<String, BTreeSet<String>> {
@@ -376,9 +431,12 @@ mod tests {
     async fn keeps_each_workspaces_breakpoints_for_the_next_server() {
         let folder = tempfile::tempdir().unwrap();
         let saved = folder.path().join("breakpoints.json");
-        let modules = BTreeSet::from(["app::render".to_owned()]);
+        let modules = BTreeSet::from(["app::render".to_owned(), "app::render#draw".to_owned()]);
+        // An instance's breakpoint is its run's alone, and not kept.
+        let mut set = modules.clone();
+        set.insert("@1f00:app::render::Pass".to_owned());
         Debugger::new(PathBuf::from("/a"), Some(saved.clone()))
-            .set_breakpoints(modules.clone())
+            .set_breakpoints(set)
             .await
             .unwrap();
         Debugger::new(PathBuf::from("/b"), Some(saved.clone()))
