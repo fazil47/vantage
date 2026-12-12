@@ -374,8 +374,35 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 
 /* The instance graph and its sidebar. */
 .instance-canvas { z-index: 2; }
+/* The instance graph, drawn by the page (see InstanceGraph). */
+.instance-canvas { overflow: hidden; touch-action: none; cursor: default; user-select: none; }
+.instance-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 /* While the program runs on: the last stop's instances, faded. */
-.instance-canvas.running canvas { opacity: 0.45; transition: opacity 0.2s; }
+.instance-canvas.running .instance-world { opacity: 0.45; transition: opacity 0.2s; }
+.instance-box { position: absolute; background: color-mix(in srgb, var(--surface) 60%, transparent); border: 1px solid var(--border-strong); border-radius: 8px; }
+.instance-box-label { position: absolute; top: 3px; left: 0; right: 0; overflow: hidden; color: var(--text-faint); font: 11px "IBM Plex Mono", ui-monospace, monospace; text-align: center; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; }
+.instance-node { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid var(--border-hover); border-radius: 7px; background: var(--button); color: var(--text); font: 600 12px "IBM Plex Mono", ui-monospace, monospace; white-space: nowrap; cursor: pointer; }
+.instance-node.container { background: var(--surface-hover); }
+.instance-node.new { border: 2px solid var(--git-added); background: var(--git-added-bg); }
+.instance-node.changed { border: 2px solid var(--git-modified); background: var(--git-modified-bg); }
+/* A stack of instances: a second outline behind it. */
+.instance-node.stacked { box-shadow: 3px 3px 0 -1px var(--button), 3px 3px 0 0 var(--border-hover); }
+.instance-node.here { outline: 3px solid var(--accent); outline-offset: 2px; }
+.instance-node.picked { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 22%, transparent); }
+.instance-edges { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.instance-edge-line { fill: none; stroke: var(--border-hover); stroke-width: 1.5; opacity: 0.85; }
+.instance-arrow { fill: var(--text-faint); }
+.instance-edge.call .instance-edge-line { stroke: var(--accent); stroke-width: 2.2; stroke-dasharray: 6 5; }
+.instance-arrow.call { fill: var(--accent); }
+.instance-edge.read .instance-edge-line, .instance-edge.write .instance-edge-line { stroke-width: 2.2; stroke-dasharray: 2 4; stroke-linecap: round; }
+.instance-edge.read .instance-edge-line { stroke: var(--flow-read); }
+.instance-edge.write .instance-edge-line { stroke: var(--flow-write); }
+.instance-arrow.read { fill: var(--flow-read); }
+.instance-arrow.write { fill: var(--flow-write); }
+.instance-edge.picked .instance-edge-line { stroke-width: 4; }
+.instance-edge-hit { fill: none; stroke: transparent; stroke-width: 12; pointer-events: stroke; cursor: pointer; }
+.instance-call-badge { fill: var(--accent); }
+.instance-call-number { fill: var(--surface); font: 700 12px "IBM Plex Mono", ui-monospace, monospace; }
 .debug-view-switch { display: inline-flex; gap: 0; }
 .debug-view-switch button { border-radius: 0; }
 .debug-view-switch button:first-child { border-radius: 6px 0 0 6px; }

@@ -32,11 +32,11 @@ const debug = (stop) => ({
 const render = (module, stop) => renderToString(<DebugSidebar module={workspace.modules.find((m) => m.id === module)} workspace={workspace} debug={debug(stop)} />);
 
 describe("a module's sidebar while debugging", () => {
-  it("shows what control entered with, and the module's table, without failing", () => {
+  it("shows what control entered with, and leaves values to the instance view", () => {
     const down = { crossing: "down", module: "app::render", from: "app", stack: [{ module: "app::render", function: "app::render::draw", file: "render.rs", line: 3 }, { module: "app", function: "app::main" }], values: [value], gpu };
     expect(render("app::render", down)).toContain("Given to it");
     const html = render("app", down);
-    expect(html).toContain("Values and resources");
+    expect(html).not.toContain("Values and resources");
     const paused = { ...down, crossing: "pause", from: null };
     expect(render("app::render", paused)).toContain("Variables here");
   });
@@ -86,5 +86,8 @@ describe("InstanceSidebar", () => {
     expect(html).toContain("On the call stack");
     expect(html).toContain("&lt;Graph&gt;::update");
     expect(html).toContain("Given to it");
+    // Its instances' values and resources, as a table.
+    expect(html).toContain("Values and resources");
+    expect(html).toContain("update:self");
   });
 });

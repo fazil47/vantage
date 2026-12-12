@@ -12,30 +12,6 @@ export function typeLabel(type) {
   return outer.split("::").pop() || type;
 }
 
-// A function's own name, without its path or trailing generic arguments:
-// `<engine::Engine>::render::<app::build_ui>` reads `render`.
-function functionLabel(name) {
-  let short = name ?? "";
-  while (short.endsWith(">")) {
-    let depth = 0;
-    let index = short.length - 1;
-    for (; index >= 0; index -= 1) {
-      if (short[index] === ">") depth += 1;
-      else if (short[index] === "<") depth -= 1;
-      if (depth === 0) break;
-    }
-    if (index > 1 && short.slice(index - 2, index) === "::") short = short.slice(0, index - 2);
-    else break;
-  }
-  let depth = 0;
-  for (let index = short.length - 1; index > 0; index -= 1) {
-    if (short[index] === ">") depth += 1;
-    else if (short[index] === "<") depth -= 1;
-    if (depth === 0 && short.slice(index - 1, index + 1) === "::") return short.slice(index + 1);
-  }
-  return short;
-}
-
 // Whether `functionName` is a method of `type`, by its path, as the language
 // plugin's `method_of` tells: `<app::Graph>::render`, `app::Graph::render`,
 // `<app::Graph as Draw>::draw`.
@@ -119,31 +95,21 @@ export function instanceGraph(stop) {
     if (!groups.has(key)) groups.set(key, { key, type: instance.type, module: instance.module, container: instance.container, members: [] });
     groups.get(key).members.push(instance);
   }
-  // Where each frame is drawn: on the instance its method runs on, if that
-  // is one, else as a node of its own in its module.
+  // Only instances are drawn: a frame is drawn on the instance its method
+  // runs on, if it is one; a function running on none (a system, `main`)
+  // is not drawn, nor what it holds, reads, or changes.
+  const receiverOf = (functionName, address) => {
+    const receiver = address != null
+      && instances.find((instance) => instance.address === address && methodOf(functionName, instance.type));
+    return receiver ? `group:${groupOf.get(receiver.key)}` : null;
+  };
   const frameNode = new Map();
-  const frameNodes = [];
   for (const frame of frames) {
-    const receiver = frame.receiver != null
-      && instances.find((instance) => instance.address === frame.receiver && methodOf(frame.function, instance.type));
-    if (receiver) frameNode.set(frame.key, `group:${groupOf.get(receiver.key)}`);
-    else {
-      const id = `frame:${frame.function}`;
-      frameNode.set(frame.key, id);
-      if (!frameNodes.some((node) => node.id === id)) frameNodes.push({ id, frame });
-    }
+    const node = receiverOf(frame.function, frame.receiver);
+    if (node) frameNode.set(frame.key, node);
   }
   const nodeOf = (holder) => frameNode.get(holder) ?? (groupOf.has(holder) ? `group:${groupOf.get(holder)}` : null);
-  // A function that ran since the last stop: the instance it ran on, if it
-  // is a method of one, else a node of its own, as a frame's.
-  const functionNode = (used) => {
-    const receiver = used.receiver != null
-      && instances.find((instance) => instance.address === used.receiver && methodOf(used.function, instance.type));
-    if (receiver) return `group:${groupOf.get(receiver.key)}`;
-    const id = `frame:${used.function}`;
-    if (!frameNodes.some((node) => node.id === id)) frameNodes.push({ id, frame: { key: id, function: used.function, module: used.module } });
-    return id;
-  };
+  const functionNode = (used) => receiverOf(used.function, used.receiver);
   // Where data went since the last stop (see `Flows` in the adapter): from
   // the instance read to the function reading it, or from the function to
   // the instance it changed; one arrow per kind and pair of nodes, with
@@ -156,6 +122,7 @@ export function instanceGraph(stop) {
         if (!instance) continue;
         const value = `group:${groupOf.get(instance.key)}`;
         const code = functionNode(used);
+        if (!code) continue;
         const [source, target] = flow.kind === "write" ? [code, value] : [value, code];
         if (source === target) continue;
         const id = `flow-${flow.kind}:${source}->${target}`;
@@ -196,9 +163,6 @@ export function instanceGraph(stop) {
       },
     });
   }
-  for (const { id, frame } of frameNodes) {
-    elements.push({ data: { id, parent: box(frame.module), frame: frame.key, label: `${functionLabel(frame.function)}()` } });
-  }
   for (const flow of flows.values()) {
     const { id, source, target, kind, from, to } = flow;
     const functions = [...flow.functions.values()];
@@ -216,14 +180,15 @@ export function instanceGraph(stop) {
       elements.push({ data: { id, source, target, holds: true } });
     }
   }
-  // The call stack, from each caller to what it called, numbered by the
-  // callee's place on the stack, 1 where control is.
+  // The call stack through the instances it runs on, from each caller to
+  // what it called, numbered by the callee's place on the stack, 1 where
+  // control is; frames on no instance are passed through.
   const calls = new Map();
-  frames.forEach((frame, index) => {
-    const caller = frames[index + 1];
+  const drawn = frames.map((frame, index) => ({ index, node: frameNode.get(frame.key) })).filter((frame) => frame.node);
+  drawn.forEach(({ index, node: target }, at) => {
+    const caller = drawn[at + 1];
     if (!caller) return;
-    const source = frameNode.get(caller.key);
-    const target = frameNode.get(frame.key);
+    const source = caller.node;
     if (source === target) return;
     const id = `call:${source}->${target}`;
     calls.set(id, { source, target, numbers: [...(calls.get(id)?.numbers ?? []), index + 1] });
@@ -231,8 +196,9 @@ export function instanceGraph(stop) {
   for (const [id, call] of calls) {
     elements.push({ data: { id, source: call.source, target: call.target, call: true, number: call.numbers.join(", ") } });
   }
-  const here = frames[0] ? frameNode.get(frames[0].key) : null;
+  // Where control is, or the instance nearest it on the stack.
+  const here = drawn[0]?.node ?? null;
   // The nodes of the call stack, outermost first.
-  const stack = [...new Set([...frames].reverse().map((frame) => frameNode.get(frame.key)))];
+  const stack = [...new Set([...drawn].reverse().map((frame) => frame.node))];
   return { elements, groups, here, stack };
 }

@@ -41,14 +41,7 @@ export function tablesByNode(workspace, stop, owners) {
       // One a plugin keeps for itself, such as a copy it shows as a view of
       // another resource.
       if (resource.hidden) continue;
-      // Written by commands the GPU has not run yet: modified, but nothing
-      // to show of it until it has.
-      const pending = step.pending.includes(id);
-      const status = step.created.includes(id) ? "new" : pending || step.modified.includes(id) ? "modified" : "unchanged";
-      // Its image: itself, or when it cannot be read, its first view.
-      const image = pending ? null : resource.standIn?.texture ?? (resource.unreadable ? null : id);
-      const value = pending ? `${resourceSize(resource)} · the GPU hasn't run it yet` : resourceSize(resource);
-      add(owner(id, resource), { key: id, kind: "gpu", id, image, status, pending, group: resource.group, name: resourceName(gpu.resources, id), type: resource.kind, value });
+      add(owner(id, resource), gpuRow(gpu, id));
     }
     for (const resource of step.destroyed) {
       add(owner(resource.id, resource), {
@@ -71,6 +64,31 @@ export function instanceText(row) {
     ? `${changed} field${changed === 1 ? "" : "s"} changed`
     : fields ? `${fields} field${fields === 1 ? "" : "s"}` : "";
   return { value, before: null };
+}
+
+// A GPU resource's row at a stop, marked by what the step did to it.
+export function gpuRow(gpu, id) {
+  const step = { created: [], modified: [], pending: [], ...gpu.step };
+  const resource = gpu.resources[id];
+  // Written by commands the GPU has not run yet: modified, but nothing to
+  // show of it until it has.
+  const pending = step.pending.includes(id);
+  const status = step.created.includes(id) ? "new" : pending || step.modified.includes(id) ? "modified" : "unchanged";
+  // Its image: itself, or when it cannot be read, its first view.
+  const image = pending ? null : resource.standIn?.texture ?? (resource.unreadable ? null : id);
+  const value = pending ? `${resourceSize(resource)} · the GPU hasn't run it yet` : resourceSize(resource);
+  return { key: id, kind: "gpu", id, image, status, pending, group: resource.group, name: resourceName(gpu.resources, id), type: resource.kind, value };
+}
+
+// The rows of some instances (a node of the instance graph's): each
+// instance, and each GPU resource one of them holds.
+export function instanceRows(stop, instances) {
+  const rows = instances.map((row) => ({ ...row, kind: "value", ...instanceText(row) }));
+  const resources = stop?.gpu?.resources ?? {};
+  for (const id of new Set(instances.flatMap((instance) => instance.gpu ?? []))) {
+    if (resources[id] && !resources[id].hidden) rows.push(gpuRow(stop.gpu, id));
+  }
+  return rows;
 }
 
 // A band's rows, with those a plugin grouped (wgpu's own resources, say)

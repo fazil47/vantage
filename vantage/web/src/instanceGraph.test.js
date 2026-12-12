@@ -31,19 +31,27 @@ describe("instanceGraph", () => {
     expect([...groups.values()].map((group) => group.members.length).sort()).toEqual([2, 2]);
   });
 
-  it("draws the call stack through the instances its methods run on", () => {
-    const { elements, here } = instanceGraph({
-      instances: [instance("g", "app::Graph", ["frame:1"], { address: 64 })],
+  it("draws the call stack through the instances its methods run on, and no functions", () => {
+    const { elements, here, stack } = instanceGraph({
+      instances: [
+        instance("e", "app::Engine", ["frame:2"], { address: 32 }),
+        instance("g", "app::Graph", ["e"], { address: 64 }),
+      ],
       frames: [
         { key: "frame:0", function: "<app::Graph>::render", module: "app", receiver: 64 },
-        { key: "frame:1", function: "app::main", module: "app", receiver: null },
+        { key: "frame:1", function: "app::draw", module: "app", receiver: null },
+        { key: "frame:2", function: "<app::Engine>::run", module: "app", receiver: 32 },
       ],
     });
-    expect(here).toBe("group:app::Graph ⟵ frame:1");
+    expect(here).toMatch(/^group:app::Graph/);
+    // `draw` runs on no instance: passed through, the call numbered by its
+    // callee's place on the stack.
     const call = elements.find((element) => element.data.call);
-    expect(call.data).toMatchObject({ source: "frame:app::main", target: here, number: "1" });
-    // `main` runs on no instance: a node of its own, holding the graph.
-    expect(elements.find((element) => element.data.holds).data.source).toBe("frame:app::main");
+    expect(call.data.source).toMatch(/^group:app::Engine/);
+    expect(call.data.target).toBe(here);
+    expect(call.data.number).toBe("1");
+    expect(elements.some((element) => element.data.id.startsWith("frame:"))).toBe(false);
+    expect(stack[0]).toMatch(/^group:app::Engine/);
   });
 
   it("marks a group new only when all of it is", () => {
@@ -58,26 +66,27 @@ describe("instanceGraph", () => {
 });
 
 describe("instanceGraph's data flows", () => {
-  it("draws a read from the instance holding the value to the function, and a write back", () => {
+  it("draws what a method read from an instance to the instance it runs on, and a write back", () => {
     const { elements } = instanceGraph({
       instances: [
         instance("w", "bevy_ecs::world::World", [], { address: 0, size: 4096 }),
         instance("p", "app::pass::Pipeline", ["w"], { address: 512, size: 16 }),
         instance("b", "app::pass::Buffer", ["w"], { address: 528, size: 8 }),
+        instance("r", "app::pass::Pass", [], { address: 8192, size: 8 }),
       ],
       frames: [],
       flows: [
-        { kind: "read", from: "app::pass", to: "app::pass", functions: [{ function: "app::pass::render", module: "app::pass", file: "pass.rs", line: 3, receiver: null, uses: [{ path: "pipeline", type: "app::pass::Pipeline", line: 4, address: 512 }] }] },
-        { kind: "write", from: "app::pass", to: "app::pass", functions: [{ function: "app::pass::update", module: "app::pass", file: "pass.rs", line: 9, receiver: null, uses: [{ path: "buffer.0", type: "u64", line: 10, address: 530 }] }] },
+        { kind: "read", functions: [{ function: "<app::pass::Pass>::render", module: "app::pass", file: "pass.rs", line: 3, receiver: 8192, uses: [{ path: "self.pipeline", line: 4, address: 512 }] }] },
+        { kind: "write", functions: [{ function: "<app::pass::Pass>::update", module: "app::pass", file: "pass.rs", line: 9, receiver: 8192, uses: [{ path: "buffer.0", line: 10, address: 530 }] }] },
+        // A system runs on no instance: not drawn.
+        { kind: "read", functions: [{ function: "app::pass::system", module: "app::pass", file: "pass.rs", line: 20, receiver: null, uses: [{ path: "p", line: 21, address: 512 }] }] },
       ],
     });
-    const flows = elements.filter((element) => element.data.flow).map((element) => [element.data.flow, element.data.source, element.data.target]);
+    const flows = elements.filter((element) => element.data.flow).map((element) => [element.data.flow, element.data.source.split(" ")[0], element.data.target.split(" ")[0]]);
     expect(flows).toEqual([
-      ["read", "group:app::pass::Pipeline ⟵ bevy_ecs::world::World ⟵ ", "frame:app::pass::render"],
-      ["write", "frame:app::pass::update", "group:app::pass::Buffer ⟵ bevy_ecs::world::World ⟵ "],
+      ["read", "group:app::pass::Pipeline", "group:app::pass::Pass"],
+      ["write", "group:app::pass::Pass", "group:app::pass::Buffer"],
     ]);
-    // A function that ran but is not on the stack still has its node.
-    expect(elements.find((element) => element.data.id === "frame:app::pass::render").data.label).toBe("render()");
   });
 });
 

@@ -1,173 +1,241 @@
 // The instance graph, shown while the debugger is stopped (see
 // `instanceGraph`): a node per type and holders, stacked with its count, in
-// the box of the module or library defining the type; what holds what; and
-// the call stack through the instances its methods run on; and where data
-// went since the last stop. Clicking a node shows its instances; an arrow,
-// what went along it.
-import { useEffect, useMemo, useRef } from "react";
-import cytoscape from "cytoscape";
+// a box of the module or library defining the type; what holds what; the
+// call stack through the instances its methods run on; and where data went
+// since the last stop. Clicking a node shows its instances; an arrow, what
+// went along it; a box, its module.
+//
+// Drawn by the page itself, not a graph library, so nothing drawn ever
+// moves: a node keeps the place it got when it first appeared, and what a
+// stop adds goes in a column to the right (see `columnPlaces`). The view
+// moves only as it is panned and zoomed: a drag on the background, with
+// shift held, or with the middle button pans; the wheel zooms, shift held
+// or not.
+import { useEffect, useMemo, useRef, useState } from "react";
 
-import { graphGestures } from "./graphGestures.js";
 import { COLUMN_GAP, columnPlaces } from "./instanceColumns.js";
 import { instanceGraph } from "./instanceGraph.js";
 
-const labelWidth = (node) => 7.3 * Math.max(...node.data("label").split("\n").map((line) => line.length));
+// A node's size, from its label in the monospace font it is set in.
+const NODE_HEIGHT = 30;
+const nodeWidth = (label) => Math.ceil(7.3 * label.length) + 24;
+// Room around a box's nodes, and above them for its label, set in 11px
+// monospace.
+const BOX_PADDING = 18;
+const BOX_LABEL = 18;
+const boxLabelWidth = (label) => Math.ceil(6.7 * (label ?? "").length) + 12;
+// How far the view zooms per pixel the wheel scrolls (as the module graph's
+// Cytoscape does), and per pixel a pinch does.
+const WHEEL_ZOOM = 0.00166;
+const PINCH_ZOOM = 0.01;
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 3;
+// How far a press may move and still be a click.
+const CLICK_SLOP = 4;
 
-function style() {
-  const styles = getComputedStyle(document.documentElement);
-  const color = (name) => styles.getPropertyValue(name).trim();
-  const mono = "IBM Plex Mono, ui-monospace, monospace";
-  return [
-    { selector: "core", style: { "active-bg-opacity": 0 } },
-    {
-      selector: "node[group], node[frame]",
-      style: {
-        shape: "round-rectangle", width: labelWidth, height: 30, padding: "12px", label: "data(label)",
-        "font-family": mono, "font-size": 12, "font-weight": 600, color: color("--text"),
-        "text-valign": "center", "text-halign": "center",
-        "background-color": color("--button"), "border-color": color("--border-hover"), "border-width": 1,
-      },
-    },
-    // A stack of instances: a second outline behind it.
-    { selector: "node[group][label *= '×']", style: { "outline-width": 3, "outline-color": color("--border-hover"), "outline-offset": 3, "outline-opacity": 0.6 } },
-    { selector: "node[frame]", style: { "border-style": "dashed", "background-color": color("--surface-hover") } },
-    { selector: "node[?container]", style: { "background-color": color("--surface-hover") } },
-    { selector: "node[status = 'new']", style: { "border-color": color("--git-added"), "border-width": 2, "background-color": color("--git-added-bg") } },
-    { selector: "node[status = 'changed']", style: { "border-color": color("--git-modified"), "border-width": 2, "background-color": color("--git-modified-bg") } },
-    {
-      selector: "node[?box]",
-      style: {
-        shape: "round-rectangle", padding: "20px", label: "data(label)", "text-valign": "top", "text-halign": "center",
-        "text-margin-y": -6, "font-family": mono, "font-size": 11, color: color("--text-faint"),
-        "background-color": color("--surface"), "background-opacity": 0.6, "border-color": color("--border-strong"), "border-width": 1,
-      },
-    },
-    { selector: "node.here", style: { "border-color": color("--accent"), "border-width": 4 } },
-    { selector: "node.picked", style: { "underlay-color": color("--accent"), "underlay-opacity": 0.18, "underlay-padding": 6 } },
-    {
-      selector: "edge[?holds]",
-      style: {
-        width: 1.5, "line-color": color("--border-hover"), "target-arrow-color": color("--text-faint"),
-        "target-arrow-shape": "triangle", "curve-style": "bezier", opacity: 0.8,
-      },
-    },
-    {
-      // Where data went since the last stop: dotted, read (blue) or
-      // changed (purple).
-      selector: "edge[flow]",
-      style: {
-        width: 2.5, "line-style": "dotted", "curve-style": "bezier", "target-arrow-shape": "triangle", opacity: 0.9, "z-index": 9,
-      },
-    },
-    { selector: "edge[flow = 'read']", style: { "line-color": color("--flow-read"), "target-arrow-color": color("--flow-read") } },
-    { selector: "edge[flow = 'write']", style: { "line-color": color("--flow-write"), "target-arrow-color": color("--flow-write") } },
-    { selector: "edge.picked", style: { width: 4 } },
-    {
-      selector: "edge[?call]",
-      style: {
-        width: 2.5, "line-color": color("--accent"), "target-arrow-color": color("--accent"), "target-arrow-shape": "triangle",
-        "line-style": "dashed", "line-dash-pattern": [6, 5], "curve-style": "bezier", label: "data(number)",
-        "font-family": mono, "font-size": 13, "font-weight": 700, color: color("--surface"),
-        "text-background-color": color("--accent"), "text-background-opacity": 1, "text-background-padding": "3px",
-        "text-background-shape": "round-rectangle", "z-index": 10,
-      },
-    },
-  ];
+// Gives the nodes of `elements` that `places` (node id to { x, y, w, h,
+// box }) lacks a place in a new column right of the rest, the call
+// stack's (`stack`, outermost first) first; and forgets the places of those
+// gone. Places once given are never changed.
+export function place(places, elements, stack, columns) {
+  const labels = new Map(elements.filter((element) => element.data.box).map((element) => [element.data.id, element.data.label]));
+  const nodes = elements.filter((element) => element.data.group);
+  const present = new Set(nodes.map((element) => element.data.id));
+  for (const id of [...places.keys()]) if (!present.has(id)) places.delete(id);
+  const fresh = nodes.filter((element) => !places.has(element.data.id));
+  if (!fresh.length) return;
+  columns.count += 1;
+  const rank = (element) => {
+    const at = stack.indexOf(element.data.id);
+    return at < 0 ? stack.length + nodes.indexOf(element) : at;
+  };
+  fresh.sort((a, b) => rank(a) - rank(b));
+  const right = Math.max(...[...places.values()].map((node) => node.x - node.w / 2 + Math.max(node.w, node.room)), -Infinity);
+  const x = Number.isFinite(right) ? right + COLUMN_GAP : 0;
+  const sized = fresh.map((element) => ({
+    id: element.data.id,
+    box: `${element.data.parent}@${columns.count}`,
+    width: nodeWidth(element.data.label),
+    height: NODE_HEIGHT,
+    // As wide as its box's label needs.
+    room: boxLabelWidth(labels.get(element.data.parent)) - 2 * BOX_PADDING,
+  }));
+  const spots = columnPlaces(sized, x, 0);
+  for (const node of sized) {
+    const spot = spots.get(node.id);
+    places.set(node.id, { x: spot.x, y: spot.y, w: node.width, h: node.height, room: node.room, box: node.box });
+  }
 }
 
+// Where a line from the centre of `from` towards `to` leaves `from`'s box.
+function edgePoint(from, to) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  if (!dx && !dy) return { x: from.x, y: from.y };
+  const scale = Math.min(Math.abs(from.w / 2 / (dx || 1e-9)), Math.abs(from.h / 2 / (dy || 1e-9)));
+  return { x: from.x + dx * scale, y: from.y + dy * scale };
+}
+
+// How far each kind of line bows, so lines between the same two nodes
+// (what holds what, the call stack, data read and changed) stay apart.
+const BOW = { holds: 0, call: 28, read: -22, write: 22 };
+
 export default function InstanceGraph({ stop, picked, onPick, running }) {
-  const containerRef = useRef(null);
-  const graphRef = useRef(null);
   const { elements, here, stack } = useMemo(() => instanceGraph(stop), [stop]);
+  const places = useRef(new Map());
+  const columns = useRef({ count: 0 });
+  // Placed while rendering: a node's place is fixed the first time it is
+  // drawn, and the same each time after.
+  place(places.current, elements, stack, columns.current);
+  const labels = new Map(elements.filter((element) => element.data.box).map((element) => [element.data.id, element.data.label]));
+  const nodes = elements.filter((element) => element.data.group && places.current.has(element.data.id));
+  const boxes = new Map();
+  for (const element of nodes) {
+    const spot = places.current.get(element.data.id);
+    const bounds = boxes.get(spot.box) ?? { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity, label: labels.get(element.data.parent) };
+    bounds.x1 = Math.min(bounds.x1, spot.x - spot.w / 2);
+    bounds.y1 = Math.min(bounds.y1, spot.y - spot.h / 2);
+    bounds.x2 = Math.max(bounds.x2, spot.x + spot.w / 2);
+    bounds.y2 = Math.max(bounds.y2, spot.y + spot.h / 2);
+    boxes.set(spot.box, bounds);
+  }
+  const edges = elements.filter((element) => element.data.source && places.current.has(element.data.source) && places.current.has(element.data.target));
+
+  // The view: where the graph's origin is on screen, and its scale; moved
+  // only by the viewer.
+  const [view, setView] = useState({ x: 48, y: 48, zoom: 1 });
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const containerRef = useRef(null);
 
   useEffect(() => {
-    const graph = cytoscape({
-      container: containerRef.current, elements: [], style: style(), minZoom: 0.1, maxZoom: 3,
-      // As the module graph's, so both zoom alike.
-      wheelSensitivity: 0.18, boxSelectionEnabled: false,
-    });
-    graph.on("tap", "node[group], node[frame], edge[flow]", (event) => {
-      // Not on to the box around it.
-      event.stopPropagation();
-      onPick(event.target.id());
-    });
-    // A module's box: the module's own sidebar.
-    graph.on("tap", "node[?box]", (event) => onPick(`module:${event.target.data("label")}`));
-    graph.on("tap", (event) => {
-      if (event.target === graph) onPick(null);
-    });
-    // Shift-drag pans and shift-scroll zooms, as on the module graph.
-    const stopGestures = graphGestures(graph, containerRef.current);
-    // Cytoscape keeps its container's size until told: the debug bar below
-    // grows and shrinks with what it says (running, stopped).
-    const resized = new ResizeObserver(() => graph.resize());
-    resized.observe(containerRef.current);
-    graphRef.current = graph;
-    return () => {
-      stopGestures();
-      resized.disconnect();
-      graphRef.current = null;
-      graph.destroy();
+    const container = containerRef.current;
+    const wheeled = (event) => {
+      event.preventDefault();
+      // A shifted wheel turns sideways: its larger movement is the scroll.
+      let delta = event.shiftKey && Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+      if (event.deltaMode === 1) delta *= 33;
+      const factor = Math.exp(-delta * (event.ctrlKey ? PINCH_ZOOM : WHEEL_ZOOM));
+      const bounds = container.getBoundingClientRect();
+      const px = event.clientX - bounds.left;
+      const py = event.clientY - bounds.top;
+      setView((current) => {
+        const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, current.zoom * factor));
+        const ratio = zoom / current.zoom;
+        return { zoom, x: px - (px - current.x) * ratio, y: py - (py - current.y) * ratio };
+      });
     };
-    // onPick is a state setter, the same all along.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    container.addEventListener("wheel", wheeled, { passive: false });
+    return () => container.removeEventListener("wheel", wheeled);
   }, []);
 
-  // Each stop's graph, without moving what is drawn: what stayed keeps its
-  // place, and what went leaves its gap. What came goes in a new column to
-  // the right (see `columnPlaces`), the call stack's first, so the graph
-  // reads left to right as the run went; edges move nothing. The view fits
-  // the graph only when nothing drawn stayed (the first stop).
-  useEffect(() => {
-    const graph = graphRef.current;
-    if (!graph) return;
-    const ids = new Set(elements.map((element) => element.data.id));
-    const leaves = (collection) => collection.nodes().filter((node) => !node.data("box"));
-    // Boxes are the page's own, a column's each: kept while they hold any.
-    graph.remove(graph.elements().filter((element) => !ids.has(element.id()) && !element.data("box")));
-    for (const element of elements) {
-      const existing = graph.getElementById(element.data.id);
-      if (existing.empty()) continue;
-      // Its box is where it was put, whatever box its module's is.
-      const { parent: _box, ...data } = element.data;
-      existing.data(data);
-    }
-    const kept = leaves(graph);
-    const added = elements.filter((element) => !element.data.box && graph.getElementById(element.data.id).empty());
-    const nodes = added.filter((element) => !element.data.source);
-    if (nodes.length) {
-      const column = (graph.scratch("column") ?? 0) + 1;
-      graph.scratch("column", column);
-      const labels = new Map(elements.filter((element) => element.data.box).map((element) => [element.data.id, element.data.label]));
-      const boxes = [...new Set(nodes.map((element) => element.data.parent))].map((parent) => ({
-        data: { id: `${parent}@${column}`, label: labels.get(parent), box: true },
-      }));
-      graph.add(boxes);
-      const fresh = graph.add(nodes.map((element) => ({ ...element, data: { ...element.data, parent: `${element.data.parent}@${column}` } })));
-      // The call stack's nodes first, outermost first; then as found.
-      const rank = (id) => {
-        const place = stack.indexOf(id);
-        return place < 0 ? stack.length + nodes.findIndex((element) => element.data.id === id) : place;
-      };
-      const ordered = fresh.toArray().sort((a, b) => rank(a.id()) - rank(b.id()));
-      const x = kept.empty() ? 0 : kept.boundingBox().x2 + COLUMN_GAP;
-      const top = kept.empty() ? 0 : kept.boundingBox().y1;
-      const places = columnPlaces(ordered.map((node) => ({ id: node.id(), box: node.data("parent"), width: node.outerWidth(), height: node.outerHeight() })), x, top);
-      fresh.positions((node) => places.get(node.id()));
-    }
-    graph.add(added.filter((element) => element.data.source));
-    graph.nodes("[?box]").filter((box) => box.children().empty()).remove();
-    graph.nodes().removeClass("here");
-    if (here) graph.getElementById(here).addClass("here");
-    if (kept.empty() && nodes.length) requestAnimationFrame(() => graph.fit(undefined, 48));
-  }, [elements, here, stack]);
+  // A press: a pan if on the background, with shift, or with the middle
+  // button; a click if it hardly moved.
+  const press = useRef(null);
+  const pressed = (event, target) => {
+    if (event.button !== 0 && event.button !== 1) return;
+    if (event.button === 1) event.preventDefault();
+    const pans = event.button === 1 || event.shiftKey || target === null;
+    press.current = { x: event.clientX, y: event.clientY, moved: false, pans, target, start: viewRef.current };
+    containerRef.current.setPointerCapture(event.pointerId);
+    event.stopPropagation();
+  };
+  const moved = (event) => {
+    const current = press.current;
+    if (!current) return;
+    const dx = event.clientX - current.x;
+    const dy = event.clientY - current.y;
+    if (Math.abs(dx) > CLICK_SLOP || Math.abs(dy) > CLICK_SLOP) current.moved = true;
+    if (current.pans && current.moved) setView({ ...current.start, x: current.start.x + dx, y: current.start.y + dy });
+  };
+  const released = () => {
+    const current = press.current;
+    press.current = null;
+    if (current && !current.moved) onPick(current.target);
+  };
 
-  useEffect(() => {
-    const graph = graphRef.current;
-    if (!graph) return;
-    graph.elements().removeClass("picked");
-    if (picked) graph.getElementById(picked).addClass("picked");
-  }, [picked, elements]);
-
-  return <div className={running ? "graph-canvas instance-canvas running" : "graph-canvas instance-canvas"} ref={containerRef} aria-label="Instance graph" />;
+  const node = (id) => places.current.get(id);
+  return (
+    <div
+      ref={containerRef}
+      className={running ? "graph-canvas instance-canvas running" : "graph-canvas instance-canvas"}
+      aria-label="Instance graph"
+      onPointerDown={(event) => pressed(event, null)}
+      onPointerMove={moved}
+      onPointerUp={released}
+      onPointerCancel={() => { press.current = null; }}
+      onAuxClick={(event) => event.preventDefault()}
+    >
+      <div className="instance-world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}>
+        {[...boxes.entries()].map(([id, bounds]) => (
+          <div
+            key={id}
+            className="instance-box"
+            style={{
+              left: bounds.x1 - BOX_PADDING,
+              top: bounds.y1 - BOX_PADDING - BOX_LABEL,
+              width: Math.max(bounds.x2 - bounds.x1 + 2 * BOX_PADDING, boxLabelWidth(bounds.label)),
+              height: bounds.y2 - bounds.y1 + 2 * BOX_PADDING + BOX_LABEL,
+            }}
+            onPointerDown={(event) => pressed(event, `module:${bounds.label}`)}
+          >
+            <span className="instance-box-label">{bounds.label}</span>
+          </div>
+        ))}
+        <svg className="instance-edges" aria-hidden="true">
+          <defs>
+            {["holds", "call", "read", "write"].map((kind) => (
+              <marker key={kind} id={`instance-arrow-${kind}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M0,0 L10,5 L0,10 z" className={`instance-arrow ${kind}`} />
+              </marker>
+            ))}
+          </defs>
+          {edges.map((element) => {
+            const { id, source, target } = element.data;
+            const kind = element.data.call ? "call" : element.data.flow ?? "holds";
+            const from = node(source);
+            const to = node(target);
+            const start = edgePoint(from, to);
+            const end = edgePoint(to, from);
+            const length = Math.hypot(end.x - start.x, end.y - start.y) || 1;
+            const control = {
+              x: (start.x + end.x) / 2 - ((end.y - start.y) / length) * BOW[kind],
+              y: (start.y + end.y) / 2 + ((end.x - start.x) / length) * BOW[kind],
+            };
+            const path = `M${start.x},${start.y} Q${control.x},${control.y} ${end.x},${end.y}`;
+            const middle = { x: (start.x + 2 * control.x + end.x) / 4, y: (start.y + 2 * control.y + end.y) / 4 };
+            return (
+              <g key={id} className={`instance-edge ${kind}${picked === id ? " picked" : ""}`}>
+                {element.data.flow && (
+                  <path d={path} className="instance-edge-hit" onPointerDown={(event) => pressed(event, id)} />
+                )}
+                <path d={path} className="instance-edge-line" markerEnd={`url(#instance-arrow-${kind})`} />
+                {element.data.call && (
+                  <g transform={`translate(${middle.x}, ${middle.y})`}>
+                    <rect className="instance-call-badge" x={-4 - 4 * element.data.number.length} y={-9} width={8 + 8 * element.data.number.length} height={18} rx={4} />
+                    <text className="instance-call-number" textAnchor="middle" dy="4">{element.data.number}</text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+        {nodes.map((element) => {
+          const { id, label, status, container } = element.data;
+          const spot = node(id);
+          const classes = ["instance-node", status, container ? "container" : "", label.includes("×") ? "stacked" : "", here === id ? "here" : "", picked === id ? "picked" : ""];
+          return (
+            <div
+              key={id}
+              className={classes.filter(Boolean).join(" ")}
+              style={{ left: spot.x - spot.w / 2, top: spot.y - spot.h / 2, width: spot.w, height: spot.h }}
+              onPointerDown={(event) => pressed(event, id)}
+            >
+              {label}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
