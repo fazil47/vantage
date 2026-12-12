@@ -482,6 +482,7 @@ fn public_items(items: &[Item], cfg: &CfgSet) -> Vec<ApiItem> {
                     line,
                     summary: summary(&doc_text(attributes)),
                     schedule: kind == "struct" && derives(attributes, "ScheduleLabel"),
+                    system: false,
                 });
             }
         };
@@ -585,7 +586,73 @@ fn public_items(items: &[Item], cfg: &CfgSet) -> Vec<ApiItem> {
             _ => {}
         }
     }
+    // Its bevy systems: its functions it passes to `add_systems`, visible
+    // outside or not.
+    let mut systems = Systems::default();
+    for item in items {
+        systems.visit_item(item);
+    }
+    for item in items {
+        let Item::Fn(function) = item else { continue };
+        let name = function.sig.ident.to_string();
+        if !systems.0.contains(&name) || !cfg::active(cfg, &function.attrs) {
+            continue;
+        }
+        match output
+            .iter_mut()
+            .find(|found| found.kind == "fn" && found.name == name)
+        {
+            Some(found) => found.system = true,
+            None => output.push(ApiItem {
+                visibility: String::new(),
+                kind: "fn",
+                name,
+                line: line(&function.sig.ident),
+                summary: summary(&doc_text(&function.attrs)),
+                schedule: false,
+                system: true,
+            }),
+        }
+    }
     output
+}
+
+/// The names of the functions `add_systems` calls are given: as they are
+/// (`render`), configured (`render.in_set(Pass)`, `render.after(load)`'s
+/// `render`), or in tuples (`(load, render).chain()`).
+#[derive(Default)]
+struct Systems(std::collections::BTreeSet<String>);
+
+impl Systems {
+    fn collect(&mut self, expression: &Expr) {
+        match expression {
+            Expr::Path(path) => {
+                if let Some(last) = path.path.segments.last() {
+                    self.0.insert(last.ident.to_string());
+                }
+            }
+            Expr::MethodCall(call) => self.collect(&call.receiver),
+            Expr::Tuple(tuple) => tuple.elems.iter().for_each(|element| self.collect(element)),
+            Expr::Paren(inner) => self.collect(&inner.expr),
+            Expr::Reference(inner) => self.collect(&inner.expr),
+            _ => {}
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for Systems {
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        if call.method == "add_systems" {
+            // The last argument is the systems (a schedule's label may come first).
+            if let Some(systems) = call.args.last() {
+                self.collect(systems);
+            }
+        }
+        syn::visit::visit_expr_method_call(self, call);
+    }
+
+    // A nested module's are its own.
+    fn visit_item_mod(&mut self, _: &'ast ItemMod) {}
 }
 
 // How a `pub use` tree reads: `a::B as C`, `a::*`, and `a` for `a::{self}`.
@@ -1073,6 +1140,45 @@ mod tests {
                 prop_assert_eq!(resolve(item(below.clone())), expected, "{:?}", below);
             }
         }
+    }
+
+    #[test]
+    fn lists_the_functions_a_module_registers_as_bevy_systems() {
+        let file = syn::parse_file(
+            r#"
+            pub struct Pass;
+            impl Pass {
+                pub fn init(schedule: &mut Schedule) {
+                    schedule.add_systems(render.in_set(Self));
+                    schedule.add_systems((load, tick).chain());
+                    schedule.add_systems(Update, &shown.after(load));
+                }
+            }
+            fn render() {}
+            pub fn load() {}
+            fn tick() {}
+            fn shown() {}
+            fn helper() {}
+            mod inner { fn nested(s: &mut Schedule) { s.add_systems(helper); } }
+            "#,
+        )
+        .unwrap();
+        let cfg = CfgSet::for_target(None).unwrap();
+        let found = public_items(&file.items, &cfg)
+            .into_iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            [
+                "pub struct Pass",
+                "pub fn Pass::init",
+                "pub fn load (bevy system)",
+                "fn render (bevy system)",
+                "fn tick (bevy system)",
+                "fn shown (bevy system)",
+            ]
+        );
     }
 
     #[test]

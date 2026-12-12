@@ -55,6 +55,11 @@ pub(crate) struct ApiItem {
     /// can have a breakpoint as its schedule runs.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(super) schedule: bool,
+    /// A function its module registers as a bevy system (passes to an
+    /// `add_systems`), listed whether or not it is visible outside (a
+    /// private one with no visibility).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) system: bool,
 }
 
 impl ApiItem {
@@ -70,7 +75,17 @@ impl ApiItem {
 
 impl std::fmt::Display for ApiItem {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{} {} {}", self.visibility, self.kind, self.name)
+        if !self.visibility.is_empty() {
+            write!(formatter, "{} ", self.visibility)?;
+        }
+        write!(formatter, "{} {}", self.kind, self.name)?;
+        if self.schedule {
+            formatter.write_str(" (bevy schedule)")?;
+        }
+        if self.system {
+            formatter.write_str(" (bevy system)")?;
+        }
+        Ok(())
     }
 }
 

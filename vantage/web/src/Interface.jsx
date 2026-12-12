@@ -16,9 +16,11 @@ export function CodeLink({ module, file, line, children }) {
 // systems it ran, once seen running.
 export default function Interface({ module, debug }) {
   const breakable = module.language === "rust";
-  return module.items.length > 0 ? (
+  // What it makes visible: not its private systems (see `Systems`).
+  const items = module.items.filter((item) => item.visibility);
+  return items.length > 0 ? (
         <ul className={breakable ? "code-list interface-list" : "code-list"}>
-          {module.items.map((item) => {
+          {items.map((item) => {
             const key = item.schedule ? `${module.id}#schedule:${item.name}` : `${module.id}#${item.name}`;
             const systems = item.schedule ? debug.state.schedules?.[`${module.id}::${item.name}`] : null;
             const set = debug.state.breakpoints.has(key);
@@ -46,17 +48,21 @@ export default function Interface({ module, debug }) {
   ) : <p className="empty-copy">Nothing visible outside it.</p>;
 }
 
-// The bevy systems a module defines (its functions that schedules run, as
-// seen running this run), in the order their schedules run them: each with
-// the schedule running it and what it reads and writes.
+// The bevy systems a module defines: its functions it passes to
+// `add_systems` (as the analysis found them), each with, once a debug run
+// has seen it running (`schedules`), the schedule running it and what it
+// reads and writes; and any other of its functions a schedule ran.
 export function systemsOf(module, schedules) {
-  const found = [];
+  const ran = new Map();
   for (const [label, systems] of Object.entries(schedules ?? {})) {
     for (const system of systems) {
       const at = system.function.lastIndexOf("::");
-      if (system.function.slice(0, at) === module.id) found.push({ ...system, name: system.function.slice(at + 2), schedule: label });
+      if (system.function.slice(0, at) === module.id) ran.set(system.function.slice(at + 2), { ...system, schedule: label });
     }
   }
+  const found = (module.items ?? []).filter((item) => item.system)
+    .map((item) => ({ name: item.name, line: item.line, ...ran.get(item.name) }));
+  for (const [name, system] of ran) if (!found.some((known) => known.name === name)) found.push({ name, ...system });
   return found;
 }
 
@@ -68,13 +74,15 @@ export function Systems({ module, debug, systems }) {
         const key = `${module.id}#${system.name}`;
         const set = debug.state.breakpoints.has(key);
         return (
-          <li key={`${system.schedule} ${system.name}`}>
+          <li key={system.name}>
             <button type="button" className={set ? "breakpoint-dot set" : "breakpoint-dot"} aria-pressed={set}
               aria-label={`${set ? "Remove the breakpoint on" : "Break in"} ${system.name}`}
               title={set ? "Breaks whenever it runs" : "Break whenever it runs"}
               onClick={() => debug.toggleBreakpoint(key)} />
-            <code>fn {system.name}<BevyTag>system</BevyTag></code>
-            <span>Run by {typeLabel(system.schedule)}{accessText(system) ? `; ${accessText(system)}` : ""}</span>
+            {system.line
+              ? <CodeLink module={module} line={system.line}><code>fn {system.name}</code><BevyTag>system</BevyTag></CodeLink>
+              : <code>fn {system.name}<BevyTag>system</BevyTag></code>}
+            {system.schedule && <span>Run by {typeLabel(system.schedule)}{accessText(system) ? `; ${accessText(system)}` : ""}</span>}
           </li>
         );
       })}

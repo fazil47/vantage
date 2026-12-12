@@ -98,7 +98,7 @@ describe("a module's schedules", () => {
 });
 
 describe("a module's systems", () => {
-  it("are the functions of its that schedules run, with the schedule and their access", async () => {
+  it("are the functions it registers, with the schedule running each and its access once seen", async () => {
     const { systemsOf } = await import("./Interface.jsx");
     const schedules = {
       "app::Update": [{ function: "app::render::tick", reads: [], writes: ["app::Time"] }],
@@ -106,6 +106,11 @@ describe("a module's systems", () => {
     };
     expect(systemsOf({ id: "app::render" }, schedules).map((system) => [system.name, system.schedule])).toEqual([
       ["tick", "app::Update"], ["triangle", "app::render::Draw"],
+    ]);
+    const registered = { id: "app::render", items: [{ visibility: "", kind: "fn", name: "triangle", line: 9, system: true }, { visibility: "", kind: "fn", name: "idle", line: 12, system: true }] };
+    expect(systemsOf(registered, {}).map((system) => [system.name, system.line, system.schedule])).toEqual([["triangle", 9, undefined], ["idle", 12, undefined]]);
+    expect(systemsOf(registered, schedules).map((system) => [system.name, system.schedule])).toEqual([
+      ["triangle", "app::render::Draw"], ["idle", undefined], ["tick", "app::Update"],
     ]);
   });
 });
