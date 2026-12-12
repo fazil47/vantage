@@ -538,7 +538,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             <LanguageIcon language={box.language} />
             {box.label}
             {/* A program, which its sidebar can debug. */}
-            {workspace.programs?.includes(box.label) && <span className="box-program" title="A program">▶ program</span>}
+            {workspace.programs?.includes(box.label) && <span className="box-program" title="A program"><svg viewBox="0 0 7 8" aria-hidden="true"><path d="M0 0 7 4 0 8z" /></svg>program</span>}
           </div>
         ))}
         {showInstances ? (

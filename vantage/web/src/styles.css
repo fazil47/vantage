@@ -386,7 +386,8 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 /* While the program runs on: the last stop's instances, faded. */
 .instance-canvas.running .instance-world { opacity: 0.45; transition: opacity 0.2s; }
 .instance-box { position: absolute; cursor: grab; background: color-mix(in srgb, var(--surface) 60%, transparent); border: 1px solid var(--border-strong); border-radius: 8px; }
-.box-program { padding: 0 0.35rem; border-radius: 4px; background: var(--accent); color: var(--surface); font-size: 11px; font-weight: 700; }
+.box-program { display: inline-flex; align-items: center; gap: 3px; padding: 2px 5px 3px; border-radius: 4px; background: var(--accent); color: var(--surface); font-size: 11px; font-weight: 700; line-height: 1; }
+.box-program svg { width: 7px; height: 8px; fill: currentColor; }
 .instance-box-label { position: absolute; color: var(--text-faint); font: 11px "IBM Plex Mono", ui-monospace, monospace; text-align: center; white-space: nowrap; pointer-events: none; }
 .instance-box-label span { padding: 0 4px; border-radius: 3px; background: var(--bg); }
 .instance-node { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid var(--border-hover); border-radius: 7px; background: var(--button); color: var(--text); font: 600 12px "IBM Plex Mono", ui-monospace, monospace; white-space: nowrap; cursor: grab; }
