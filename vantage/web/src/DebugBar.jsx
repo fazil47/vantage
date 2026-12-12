@@ -29,6 +29,8 @@ function Headline({ state, onSelectModule }) {
   const at = place(here?.function, here?.module ?? stop.module);
   const extra = changeSummary(stop);
   if (stop.crossing === "pause") return here ? <>Paused in {at}{extra}</> : <>Paused, outside the workspace's code{extra}</>;
+  if (stop.crossing === "function") return <>Stopped in {at}, at its breakpoint{extra}</>;
+  if (stop.crossing === "instance") return <>Stopped in {at}, running on an instance with a breakpoint{extra}</>;
   if (!stop.from) return <>Entered {at}</>;
   return <>Entered {at} from {place(caller?.module === stop.from ? caller.function : null, stop.from)}{extra}</>;
 }
@@ -52,7 +54,7 @@ function Output({ state }) {
   );
 }
 
-export default function DebugBar({ debug, onSelectModule }) {
+export default function DebugBar({ debug, view, onView, onSelectModule }) {
   const { state } = debug;
   const [showOutput, setShowOutput] = useState(false);
   // A failure is explained in the output.
@@ -68,10 +70,18 @@ export default function DebugBar({ debug, onSelectModule }) {
       <span className={`debug-status ${state.status}`}><Headline state={state} onSelectModule={onSelectModule} /></span>
       {state.message && state.status !== "failed" && <span className="form-error">{state.message}</span>}
       <span className="debug-controls">
+        {stopped && (
+          <span className="debug-view-switch" role="group" aria-label="View">
+            <button type="button" className={view === "instances" ? "toggle active" : "toggle"} aria-pressed={view === "instances"} onClick={() => onView("instances")}
+              title="The program's instances at this stop, by type and what holds them">Instances</button>
+            <button type="button" className={view === "modules" ? "toggle active" : "toggle"} aria-pressed={view === "modules"} onClick={() => onView("modules")}
+              title="The modules, with the call stack and what changed">Modules</button>
+          </span>
+        )}
         <button type="button" className={showOutput ? "toggle active" : "toggle"} aria-pressed={showOutput} onClick={() => setShowOutput(!showOutput)}>Output</button>
         {state.status === "running"
           ? <button type="button" onClick={debug.pause} title="Stop the program wherever it is">Pause</button>
-          : <button type="button" disabled={!stopped} onClick={debug.resume} title="Run to the next module with a breakpoint">Continue</button>}
+          : <button type="button" disabled={!stopped} onClick={debug.resume} title="Run to the next breakpoint">Continue</button>}
         <button type="button" onClick={debug.stop}>{live ? "Stop" : "Close"}</button>
       </span>
     </footer>

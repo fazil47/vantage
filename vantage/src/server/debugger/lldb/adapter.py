@@ -21,9 +21,9 @@ instance's, which stops when one of its type's methods is called on it.
 
 Commands:
   {"cmd": "start", "program", "args", "cwd", "regions", "skip", "output",
-   "modules", "functions", "instances"}
-  {"cmd": "breakpoints", "modules": [...], "functions": [{"file", "lines"}],
-   "instances": [{"address", "type"}]}
+   "functions", "modules", "function_breakpoints", "instance_breakpoints"}
+  {"cmd": "breakpoints", "modules": [...], "function_breakpoints":
+   [{"file", "lines"}], "instance_breakpoints": [{"address", "type"}]}
   {"cmd": "continue"}  to the next breakpoint
   {"cmd": "pause"}     stops the program wherever it is
   {"cmd": "memory", "address", "size"}
@@ -136,150 +136,189 @@ def variables(frame, arguments=True, locals=False):
 
 MAX_FIELDS = 40
 
-# How far the walk for modules' values goes: values looked at, fields deep
-# from a frame's variable, and the time it may take.
 # The most values remembered across stops, to compare with when seen again.
 MAX_KNOWN = 20000
-MAX_WALK = 600
+# How far the walk for the program's instances goes: values looked at,
+# fields deep inside one instance, and the time it may take.
+MAX_WALK = 2000
 MAX_WALK_DEPTH = 4
-WALK_SECONDS = 1.0
-# The most text a value's row shows.
+WALK_SECONDS = 1.5
+# The most text an instance shows.
 MAX_ROW_TEXT = 200
-# The most values stored in a module's value that its row compares.
+# The most of its plain fields an instance compares.
 MAX_PARTS_PER_ROW = 40
 
 
 class Values:
-    """Each module's values, as reachable at a stop: from the variables of
-    the stopped thread's frames in the workspace's code, through fields and
-    what pointers lead to. A value belongs to the module defining its type
-    (the outer type: a `Vec` of a module's values is not the module's, its
-    elements are). Each is known by address and type, so a later stop tells
-    which are new, changed, the same, or gone since this one."""
+    """The program's instances at a stop: every value of a type the
+    workspace defines, and every container a plugin names (a bevy `World`),
+    reachable from the stopped thread's frames in the workspace's code and
+    the plugins' roots, through fields and what pointers lead to. Each has
+    what holds it: the instances, or frames, that own it, through fields
+    and owning pointers (a `Box`, an `Arc`, a `Vec`'s elements); a value
+    only borrowed (reached through a reference) is not held by what borrows
+    it. Its plain fields are its parts, compared field by field. Each is
+    known by address and type, so a later stop tells which are new,
+    changed, or the same since it was last seen."""
 
     def __init__(self, modules):
         self.modules = set(modules)
-        # The rows of the last stop, and every value's latest row seen at
-        # any stop (the oldest forgotten past MAX_KNOWN), so one out of view
-        # for a while, such as a function's locals between its calls, is
-        # compared with what it was when last seen, not taken as new.
+        # The instances of the last stop, and every instance's latest record
+        # seen at any stop (the oldest forgotten past MAX_KNOWN), so one out
+        # of view for a while, such as a function's locals between its
+        # calls, is compared with what it was when last seen, not taken as
+        # new.
         self.last = {}
         self.known = {}
+        # How far the last walk got: values looked at, left waiting, seconds.
+        self.looked = {}
 
     def owner(self, type_name):
         """The workspace module defining the type named, if one does."""
         return language.owner(type_name, self.modules)
 
+    def place_of(self, session, type_name):
+        """Where an instance of the type named belongs: the workspace module
+        defining it, or the library a plugin says it is a container of; None
+        if its values are no instances."""
+        module = self.owner(type_name)
+        if module is not None:
+            return module
+        for plugin in session.plugins:
+            library = plugin_call(plugin, "container", type_name)
+            if library:
+                return library
+        return None
+
     def walk(self, session, thread, roots=()):
-        """The rows of the values reachable from `roots` (path, value pairs
-        plugins give) and the thread's frames in the workspace's code,
-        breadth first, so every frame's variables are seen before any one
-        value's depths use up the budget; and whether the walk finished."""
-        rows = {}
+        """The instances reachable from `roots` (path, value pairs plugins
+        give) and the thread's frames in the workspace's code, breadth
+        first, so every frame's variables are seen before any one value's
+        depths use up the budget; the frames; and whether the walk
+        finished."""
+        instances = {}
+        frames = []
         seen = set()
-        # Which row each place's value has, to fold one into the value it
-        # turns out to be stored in, if that is reached later.
-        row_at = {}
+        # The instance at each place, to add the holders found later.
+        at = {}
         budget = MAX_WALK
         stop_at = time.monotonic() + WALK_SECONDS
-        # Each waiting value with its path, depth, whether it is part of a
-        # frame's own variables (those are known by where they are in the
-        # code, `render:ui_frame`, as a function's locals may be at another
-        # address each call; what pointers lead to, by its address), and the
-        # row of the module's value it is stored in, if any: a value stored
-        # in another module's value is part of that one's data (a camera's
-        # matrix is the camera's, not maths'), a part of its row, not a row
-        # of its own. What a pointer leads to lives apart, and counts alone.
+        # Each waiting value with its path, depth inside its instance,
+        # whether it is part of a frame's own variables (those are known by
+        # where they are in the code, `render:ui_frame`, as a function's
+        # locals may be at another address each call; the rest by address),
+        # what holds it (an instance's key or a frame's), and whether a
+        # pointer in it owns what it leads to (inside a `Box`, an `Arc`).
         waiting = collections.deque()
         # The plugins' roots first: few, and kept all run.
         for name, value in roots:
-            waiting.append((value, name, 0, False, None))
-        for frame in thread:
-            if session.module_of(frame) is None:
+            waiting.append((value, name, 0, False, None, False))
+        for index, frame in enumerate(thread):
+            module = session.module_of(frame)
+            if module is None:
                 continue
+            key = f"frame:{index}"
+            entry = frame.GetLineEntry()
+            frames.append({
+                "key": key, "index": index, "module": module, "function": frame.GetFunctionName(),
+                "file": entry.GetFileSpec().fullpath, "line": entry.GetLine(), "receiver": language.receiver(frame),
+            })
             function = language.function_label(frame.GetFunctionName())
             variables = frame.GetVariables(True, True, False, True)
-            for index in range(variables.GetSize()):
-                variable = variables.GetValueAtIndex(index)
-                waiting.append((variable, f"{function}:{variable.GetName()}", 0, True, None))
+            for position in range(variables.GetSize()):
+                variable = variables.GetValueAtIndex(position)
+                waiting.append((variable, f"{function}:{variable.GetName()}", 0, True, key, False))
         while waiting and budget > 0 and time.monotonic() < stop_at:
-            value, path, depth, local, inside = waiting.popleft()
+            value, path, depth, local, holder, owning = waiting.popleft()
             if not value.IsValid():
                 continue
             budget -= 1
+            # A trait object as the value it is (`Box<dyn Renderer>`).
+            concrete = language.concrete(value, session.target)
+            if concrete is not None:
+                if not language.owning(value.GetTypeName() or ""):
+                    holder = None
+                value, local = concrete, False
             kind = value.GetType()
             if not language.readable(kind):
                 continue
             if kind.IsPointerType() or kind.IsReferenceType():
                 target = value.Dereference()
                 if target.IsValid() and target.GetLoadAddress() not in (0, lldb.LLDB_INVALID_ADDRESS):
-                    waiting.append((target, path, depth, False, None))
+                    # Borrowed, it is not held by what borrows it.
+                    waiting.append((target, path, depth, False, holder if owning else None, False))
                 continue
             address = value.GetLoadAddress()
             type_name = value.GetTypeName() or ""
             # Each value once, however many ways it is reached.
             place = f"{address:x}:{type_name}" if address != lldb.LLDB_INVALID_ADDRESS else f"{path}:{type_name}"
             if place in seen:
-                # Reached first through a pointer, it got a row of its own;
-                # stored in another module's value, it is part of that one.
-                own = row_at.get(place)
-                if inside is not None and own is not None and own != inside[0] and own in rows:
-                    folded = rows.pop(own)
-                    where = path[len(inside[1]):].lstrip(".")
-                    parts = rows[inside[0]]["parts"]
-                    for part, text in [(where, folded["value"])] + [
-                        (f"{where}.{name}", text) for name, text in folded["parts"].items()
-                    ]:
-                        if len(parts) < MAX_PARTS_PER_ROW:
-                            parts[part] = text
-                    row_at[place] = inside[0]
+                # One more holder, if it is an instance held this way too.
+                key = at.get(place)
+                if key is not None and holder is not None and holder != key and holder not in instances[key]["holders"]:
+                    instances[key]["holders"].append(holder)
                 continue
             seen.add(place)
-            key = f"{path}:{type_name}" if local or address == lldb.LLDB_INVALID_ADDRESS else place
-            module = self.owner(type_name)
-            text = None
+            module = self.place_of(session, type_name)
+            inside = holder
             if module is not None:
-                text = value.GetSummary() or value.GetValue() or ""
-                text = text[:MAX_ROW_TEXT] + ("…" if len(text) > MAX_ROW_TEXT else "")
-            if module is not None and inside is not None:
-                # Part of the value it is stored in: its text joins that
-                # row's parts, by where in it it is.
-                parts = rows[inside[0]]["parts"]
-                if len(parts) < MAX_PARTS_PER_ROW:
-                    parts[path[len(inside[1]):].lstrip(".")] = text
-            elif module is not None:
-                inside = (key, path)
-                row_at[place] = key
-                rows[key] = {
+                key = f"{path}:{type_name}" if local or address == lldb.LLDB_INVALID_ADDRESS else place
+                # Its own value, if it has one (an enum's); not a struct's
+                # summary, which reads all of it, and took most of a stop:
+                # its fields are read as its parts.
+                text = value.GetValue() or ""
+                instances[key] = {
                     "key": key,
                     "module": module,
                     "name": path,
                     "type": type_name,
-                    "value": text,
+                    "value": text[:MAX_ROW_TEXT] + ("…" if len(text) > MAX_ROW_TEXT else ""),
                     "address": address if address != lldb.LLDB_INVALID_ADDRESS else None,
+                    "holders": [holder] if holder is not None else [],
                     "parts": {},
+                    "container": self.owner(type_name) is None,
                 }
+                at[place] = key
+                inside, depth = key, 0
+            count = value.GetNumChildren(MAX_CHILDREN)
+            # A library's container (a World) shows what it holds, not its own
+            # workings.
+            if module is None and count == 0 and holder in instances and not instances[holder]["container"]:
+                # A plain field of the instance it is in, by where in it.
+                record = instances[holder]
+                if len(record["parts"]) < MAX_PARTS_PER_ROW:
+                    where = path[len(record["name"]):].lstrip(".") if path.startswith(record["name"]) else path
+                    text = value.GetSummary() or value.GetValue() or ""
+                    record["parts"][where or "·"] = text[:MAX_ROW_TEXT]
             for plugin in session.plugins:
                 for inner_path, inner in plugin_call(plugin, "expand", value, path) or []:
-                    waiting.append((inner, inner_path, depth + 1, False, None))
+                    waiting.append((inner, inner_path, depth + 1, False, inside, True))
             if depth >= MAX_WALK_DEPTH:
                 continue
-            for index in range(value.GetNumChildren(MAX_CHILDREN)):
+            owns = owning or language.owning(type_name)
+            for index in range(count):
                 child = value.GetChildAtIndex(index)
                 name = child.GetName() or str(index)
-                waiting.append((child, f"{path}[{name.strip('[]')}]" if name.startswith("[") else f"{path}.{name}", depth + 1, local, inside))
+                # Where it is, not a formatter's copy of it.
+                child = language.addressed(child, value) or child
+                element = name.startswith("[")
+                # A collection's elements are its own; what they point to,
+                # theirs to say.
+                waiting.append((child, f"{path}[{name.strip('[]')}]" if element else f"{path}.{name}", depth + 1, local, inside, owns and not element))
         # Whether everything reachable was looked at, within the budget.
+        self.looked = {"values": MAX_WALK - budget, "left": len(waiting), "seconds": round(WALK_SECONDS - (stop_at - time.monotonic()), 2)}
         complete = not waiting
-        return rows, complete
+        return instances, frames, complete
 
     def stop(self, session, thread):
-        """Every module's rows at this stop, each marked against when it was
-        last seen: new, modified, or unchanged. A value no longer reachable
-        is left out, not marked deleted: whether a Rust value was freed
-        cannot be told (a function's locals are gone when it returns, but
-        their values may live on, moved elsewhere)."""
+        """The instances at this stop, each marked against when it was last
+        seen: new, modified, or unchanged; and the stack's frames in the
+        workspace's code, which hold their variables. A value no longer
+        reachable is left out, not marked deleted: whether a Rust value was
+        freed cannot be told (a function's locals are gone when it returns,
+        but their values may live on, moved elsewhere)."""
         roots = [root for plugin in session.plugins for root in (plugin_call(plugin, "roots") or [])]
-        rows, complete = self.walk(session, thread, roots)
+        rows, frames, complete = self.walk(session, thread, roots)
         if not complete:
             # What the walk did not reach in time is not known to be gone:
             # it stays as it was, marked stale.
@@ -287,7 +326,6 @@ class Values:
                 # Once: a value unseen two stops running is taken as gone.
                 if key not in rows and not row.get("stale"):
                     rows[key] = dict(row, stale=True)
-        by_module = {}
         for key, row in rows.items():
             before = self.known.get(key)
             if before is None:
@@ -303,7 +341,6 @@ class Values:
                 ][:MAX_FIELDS]
             else:
                 row["status"] = "unchanged"
-            by_module.setdefault(row["module"], []).append(row)
         self.last = {key: {k: v for k, v in row.items() if k not in ("status", "before", "changes")} for key, row in rows.items()}
         for key, row in self.last.items():
             if not row.get("stale"):
@@ -312,7 +349,7 @@ class Values:
                 self.known[key] = row
         while len(self.known) > MAX_KNOWN:
             del self.known[next(iter(self.known))]
-        return by_module
+        return list(rows.values()), frames
 
 
 def differences(before, after, path):
@@ -608,6 +645,12 @@ class Plugin:
         no stopped frame holds them (a store that lives all run)."""
         return []
 
+    def container(self, type_name):
+        """The library a value of the type named is a container of, whose
+        values are shown as held by it (a bevy `World`); None if it is no
+        container."""
+        return None
+
     def resumed(self):
         """The program is about to run on, after a stop."""
 
@@ -783,12 +826,12 @@ class Session:
         self.wanted = set(command.get("modules", []))
         self.wanted_functions = set()
         for number, function in self.functions.items():
-            for place in command.get("functions", []):
+            for place in command.get("function_breakpoints", []):
                 first, last = place["lines"]
                 if os.path.realpath(place["file"]) == function["file"] and first <= function["line"] <= last:
                     self.wanted_functions.add(number)
         self.instances = {}
-        for instance in command.get("instances", []):
+        for instance in command.get("instance_breakpoints", []):
             for number, function in self.functions.items():
                 if language.method_of(function["name"], instance["type"]):
                     self.instances.setdefault(number, set()).add(instance["address"])
@@ -938,8 +981,10 @@ class Session:
             plugin_call(plugin, "stop", event)
         # Entered, what it was given; paused, the variables where it is.
         event["values"] = variables(frame, locals=crossing == "pause")
-        # Every module's values, against the last stop.
-        event["modules"] = self.values.stop(self, thread)
+        # The program's instances, against the last stop, and the frames
+        # holding them.
+        event["instances"], event["frames"] = self.values.stop(self, thread)
+        event["walk"] = self.values.looked
         event["flows"] = self.flows.stop(thread)
         # How long reading the stop took, while the program waited.
         event["took"] = round(time.monotonic() - started, 3)

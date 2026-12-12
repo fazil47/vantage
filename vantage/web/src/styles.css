@@ -368,3 +368,18 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .debug-picked { display: grid; gap: 0.3rem; margin-top: 0.6rem; font-size: 0.82rem; }
 .debug-picked-value { margin: 0; padding: 0.4rem 0.5rem; white-space: pre-wrap; overflow-wrap: anywhere; font-family: "IBM Plex Mono", monospace; font-size: 0.76rem; background: var(--sunk); border-radius: 6px; }
 .debug-cell .gpu-image { display: block; flex-basis: auto; width: auto; max-width: 64px; max-height: 40px; margin: 1px 0; border-radius: 2px; }
+
+/* The instance graph and its sidebar. */
+.instance-canvas { z-index: 2; }
+.debug-view-switch { display: inline-flex; gap: 0; }
+.debug-view-switch button { border-radius: 0; }
+.debug-view-switch button:first-child { border-radius: 6px 0 0 6px; }
+.debug-view-switch button:last-child { border-radius: 0 6px 6px 0; }
+.debug-members { display: grid; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }
+.debug-member summary { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; cursor: pointer; }
+.debug-member summary code { overflow-wrap: anywhere; font-size: 0.8rem; }
+.debug-member.new summary code { color: var(--git-added); }
+.debug-member.modified summary code { color: var(--git-modified); }
+.debug-parts { display: grid; gap: 0.15rem; margin: 0.35rem 0 0.2rem 1.2rem; padding: 0; list-style: none; font-size: 0.78rem; }
+.debug-parts li { overflow-wrap: anywhere; }
+.debug-parts span { color: var(--text-muted, var(--text)); font-family: IBM Plex Mono, ui-monospace, monospace; }

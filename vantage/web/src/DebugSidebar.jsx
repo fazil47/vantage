@@ -10,6 +10,7 @@ import { api, routes } from "./api.js";
 import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
 import { shortFunction } from "./useDebugger.js";
+import { instanceGraph, typeLabel } from "./instanceGraph.js";
 
 function Section({ title, children }) {
   return (
@@ -329,4 +330,91 @@ export function DataFlowSidebar({ flows }) {
       </Section>
     </div>
   ));
+}
+
+// The most instances of a group listed.
+const MAX_MEMBERS = 200;
+
+// The breakpoint key of an instance (see `useDebugger`'s breakpoints).
+export const instanceKey = (instance) => `@${instance.address.toString(16)}:${instance.type}`;
+
+// One instance of a group: where it was found, what changed in it since
+// the last stop, its fields, and its breakpoint, which stops whenever one
+// of its type's methods runs on it.
+function Member({ instance, debug }) {
+  const set = instance.address != null && debug.state.breakpoints.has(instanceKey(instance));
+  const parts = Object.entries(instance.parts ?? {});
+  return (
+    <li className={`debug-member ${instance.status}`}>
+      <details open={instance.status === "modified"}>
+        <summary>
+          {instance.address != null && (
+            <button type="button" className={set ? "breakpoint-dot set" : "breakpoint-dot"} aria-pressed={set}
+              aria-label={set ? "Remove this instance's breakpoint" : "Break when code runs on this instance"}
+              title={set ? "Breaks when a method runs on it" : "Break when a method runs on it"}
+              onClick={(event) => { event.preventDefault(); debug.toggleBreakpoint(instanceKey(instance)); }} />
+          )}
+          <code>{instance.name}</code>
+          <span className="debug-value-type">{instance.status}{instance.stale ? " · not read this stop" : ""}</span>
+        </summary>
+        {instance.changes?.length > 0 && (
+          <ul className="debug-flows">
+            {instance.changes.map((change) => (
+              <li key={change.path}>
+                <code>{change.path}</code>
+                <pre className="debug-before">{change.before ?? "(none)"}</pre>
+                <pre className="debug-after">{change.after ?? "(none)"}</pre>
+              </li>
+            ))}
+          </ul>
+        )}
+        {instance.value && <pre className="debug-picked-value">{instance.value}</pre>}
+        {parts.length > 0 ? (
+          <ul className="debug-parts">
+            {parts.map(([path, text]) => <li key={path}><code>{path}</code> <span>{text}</span></li>)}
+          </ul>
+        ) : !instance.value && <p className="empty-copy">Its fields are instances of their own, or none could be read.</p>}
+      </details>
+    </li>
+  );
+}
+
+// What a node of the instance graph is: a group's instances, or a frame
+// that runs on no instance.
+export function InstanceSidebar({ pick, stop, debug }) {
+  const { groups } = useMemo(() => instanceGraph(stop), [stop]);
+  if (pick?.startsWith("frame:")) {
+    const frame = (stop.frames ?? []).find((candidate) => `frame:${candidate.function}` === pick);
+    if (!frame) return <p className="empty-copy">Not on the call stack at this stop.</p>;
+    return (
+      <header className="properties-heading">
+        <div className="eyebrow">Function on the call stack</div>
+        <h2>{shortFunction(frame.function, frame.module)}</h2>
+        <p className="empty-copy">
+          In <code>{frame.module}</code>, <LineLink module={frame.module} line={frame.line}>{frame.file?.split("/").pop()}:{frame.line}</LineLink>.
+          It runs on no instance: what it holds are its own variables.
+        </p>
+      </header>
+    );
+  }
+  const group = groups.get(pick?.slice("group:".length));
+  if (!group) return <p className="empty-copy">None of these at this stop.</p>;
+  const order = { modified: 0, new: 1, unchanged: 2 };
+  const members = [...group.members].sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3));
+  const held = group.key.split(" ⟵ ")[1];
+  return (
+    <>
+      <header className="properties-heading">
+        <div className="eyebrow">{group.members.length === 1 ? "Instance" : `${group.members.length} instances`}</div>
+        <h2>{typeLabel(group.type)}</h2>
+        <p className="debug-value-type">{group.type}{held ? ` · held by ${held.split(" + ").map((holder) => typeLabel(holder.split(" ⟵ ")[0])).join(", ")}` : ""}</p>
+      </header>
+      <Section title="Instances">
+        <ul className="debug-members">
+          {members.slice(0, MAX_MEMBERS).map((instance) => <Member key={instance.key} instance={instance} debug={debug} />)}
+          {members.length > MAX_MEMBERS && <li className="empty-copy">and {members.length - MAX_MEMBERS} more</li>}
+        </ul>
+      </Section>
+    </>
+  );
 }

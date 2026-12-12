@@ -18,7 +18,7 @@ const BANDS = [
 ];
 
 // Every node's rows at a stop: the values the adapter found for each module
-// (see `Values` in `server/debugger/lldb/adapter.py`), and the GPU resources each
+// (the instances of its types, see `Values` in `server/debugger/lldb/adapter.py`), and the GPU resources each
 // module made, marked by what the step did to them.
 export function tablesByNode(workspace, stop, owners) {
   const byNode = new Map();
@@ -29,9 +29,9 @@ export function tablesByNode(workspace, stop, owners) {
     if (!byNode.has(node)) byNode.set(node, []);
     byNode.get(node).push(row);
   };
-  for (const rows of Object.values(stop.modules ?? {})) {
-    for (const row of rows) add(row.module, { ...row, kind: "value" });
-  }
+  // The instances of each module's types (a library container, such as a
+  // bevy World, is no module's).
+  for (const row of stop.instances ?? []) add(row.module, { ...row, kind: "value" });
   const gpu = stop.gpu;
   if (gpu) {
     const step = { created: [], modified: [], pending: [], possibly: [], destroyed: [], ...gpu.step };

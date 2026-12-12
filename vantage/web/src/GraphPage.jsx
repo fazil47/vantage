@@ -8,7 +8,8 @@ import DebugBar from "./DebugBar.jsx";
 import { tablesByNode } from "./ModuleTable.jsx";
 import { debugNode } from "./debugView.js";
 import Properties from "./Properties.jsx";
-import { DataFlowSidebar, flowSummary } from "./DebugSidebar.jsx";
+import { DataFlowSidebar, flowSummary, InstanceSidebar } from "./DebugSidebar.jsx";
+import InstanceGraph from "./InstanceGraph.jsx";
 import { shortFunction, useDebugger } from "./useDebugger.js";
 import { boxId, boxName, graphElements, shownModule } from "./graph.js";
 
@@ -372,6 +373,10 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   const { breakpoints, stop, owners } = debug.state;
   useEffect(() => setFlowPick(null), [stop]);
   const debugging = debug.state.status !== "idle";
+  // At a stop, the program's instances, or the modules (see InstanceGraph).
+  const [view, setView] = useState("instances");
+  const [instancePick, setInstancePick] = useState(null);
+  const showInstances = debug.state.status === "stopped" && Boolean(stop) && view === "instances";
 
 
   // Focus changes are browser history entries, so back steps out of them.
@@ -712,6 +717,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
           </form>
         )}
         <div className="graph-canvas" ref={containerRef} aria-label="Module dependency graph" />
+        {showInstances && <InstanceGraph stop={stop} picked={instancePick} onPick={setInstancePick} />}
         {boxes.map((box) => (
           <div
             key={box.id}
@@ -726,7 +732,12 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             {box.label}
           </div>
         ))}
-        {flowPick ? (
+        {showInstances ? instancePick && (
+          <aside className="properties" aria-label="Instance">
+            <button className="properties-close" type="button" aria-label="Close" onClick={() => setInstancePick(null)}>×</button>
+            <InstanceSidebar pick={instancePick} stop={stop} debug={debug} />
+          </aside>
+        ) : flowPick ? (
           <aside className="properties" aria-label="Data flow">
             <button className="properties-close" type="button" aria-label="Close" onClick={() => setFlowPick(null)}>×</button>
             <DataFlowSidebar flows={flowPick} />
@@ -744,7 +755,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
           />
         )}
       </div>
-      <DebugBar debug={debug} onSelectModule={(id) => focusOn(debugNode(workspace, id) ?? id)} />
+      <DebugBar debug={debug} view={view} onView={setView} onSelectModule={(id) => { setView("modules"); focusOn(debugNode(workspace, id) ?? id); }} />
     </main>
   );
 }

@@ -72,6 +72,79 @@ def receiver(frame):
     return None if address == lldb.LLDB_INVALID_ADDRESS else address
 
 
+def addressed(child, parent):
+    """`child` of `parent` where it is in memory, when Rust's formatters
+    gave a copy of it with no address (an enum's fields, such as what an
+    `Option` holds): the field of the same type in `parent`'s own variant,
+    read past the formatters. None if `child` has its address, or none is
+    found."""
+    if child.GetLoadAddress() != lldb.LLDB_INVALID_ADDRESS:
+        return None
+    wanted = child.GetTypeName()
+    waiting = [(parent.GetNonSyntheticValue(), 0)]
+    while waiting:
+        value, depth = waiting.pop(0)
+        for index in range(min(value.GetNumChildren(), 16)):
+            inner = value.GetChildAtIndex(index)
+            if inner.GetName() == "$discr$":
+                continue
+            if inner.GetTypeName() == wanted and inner.GetLoadAddress() != lldb.LLDB_INVALID_ADDRESS:
+                shown = inner.GetSyntheticValue()
+                return shown if shown.IsValid() else inner
+            if depth < 4:
+                waiting.append((inner, depth + 1))
+    return None
+
+
+# Rust's types that own what their pointers lead to.
+OWNING = ("alloc::boxed::Box<", "alloc::sync::Arc<", "alloc::rc::Rc<", "alloc::vec::Vec<",
+          "alloc::collections::vec_deque::VecDeque<")
+
+
+def owning(type_name):
+    """Whether a value of the type named owns what its pointers lead to."""
+    return type_name.startswith(OWNING)
+
+
+def concrete(value, target):
+    """A trait object (`Box<dyn Draw>`, `&dyn Draw`) as the value it is, of
+    its concrete type: the type whose drop function its vtable starts with.
+    None if it is no trait object, or the type cannot be told."""
+    raw = value.GetNonSyntheticValue()
+    pointer = raw.GetChildMemberWithName("pointer")
+    vtable = raw.GetChildMemberWithName("vtable")
+    if not (pointer.IsValid() and vtable.IsValid()) or not (pointer.GetTypeName() or "").startswith("dyn "):
+        return None
+    address, table = pointer.GetValueAsUnsigned(), vtable.GetValueAsUnsigned()
+    if not address or not table:
+        return None
+    if table not in CONCRETE:
+        CONCRETE[table] = concrete_type(target, table)
+    kind = CONCRETE[table]
+    if kind is None:
+        return None
+    return target.CreateValueFromAddress(value.GetName() or "", lldb.SBAddress(address, target), kind)
+
+
+# Each vtable's concrete type, once looked up: finding a type takes long.
+CONCRETE = {}
+
+
+def concrete_type(target, table):
+    """The type a vtable is for, or None."""
+    error = lldb.SBError()
+    drop = target.GetProcess().ReadPointerFromMemory(table, error)
+    if not error.Success():
+        return None
+    name = target.ResolveLoadAddress(drop).GetFunction().GetName() or ""
+    # `core::ptr::drop_glue::<app::Pass>`, or `drop_in_place<app::Pass>`.
+    start = name.find("<", name.find("drop_"))
+    if start < 0 or not name.endswith(">"):
+        return None
+    kind = target.FindFirstType(name[start + 1:-1])
+    return kind if kind.IsValid() else None
+
+
 def generated(line):
     """Code an attribute such as `#[derive(Hash)]` makes."""
     return line.lstrip().startswith("#[")

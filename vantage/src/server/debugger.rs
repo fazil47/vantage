@@ -211,7 +211,11 @@ impl Debugger {
                 Some(json!({ "address": address, "type": kind }))
             })
             .collect::<Vec<_>>();
-        json!({ "modules": modules, "functions": functions, "instances": instances })
+        json!({
+            "modules": modules,
+            "function_breakpoints": functions,
+            "instance_breakpoints": instances,
+        })
     }
 
     /// Builds `target` and runs it under the adapter, to its first entry into

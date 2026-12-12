@@ -99,6 +99,11 @@ class Plugin:
             return False
         return None
 
+    @staticmethod
+    def container(type_name):
+        """A `World` holds its entities' components, resources included."""
+        return "bevy_ecs" if type_name == WORLD else None
+
     def launched(self):
         # The mangled names are searched, which needs no demangling; only
         # the few that match are demangled, to leave out closures and
