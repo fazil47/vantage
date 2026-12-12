@@ -120,7 +120,8 @@ function LanguageServer({ moduleId, testFile, lookups }) {
 // `actionsRef` gets its Helix actions (`notify`, `jumpTo`). While the
 // debugger is stopped in its code, it follows the stopped line.
 // `debug` is the page's debugger (see `useDebugger`), whose events it shares.
-export default function Editor({ debug, moduleId, testFile, path, workspaceRevision, arrival: arriveAt, onQuit, onDirty, actionsRef }) {  // Breakpoints from the gutter: a click on a line number sets or clears
+export default function Editor({ debug, moduleId, testFile, workspaceRevision, arrival: arriveAt, onQuit, onDirty, actionsRef }) {
+  // Breakpoints from the gutter: a click on a line number sets or clears
   // one there; on a function's first line, the function's, as its module's
   // sidebar lists it.
   const [functions, setFunctions] = useState([]);
@@ -438,6 +439,11 @@ export default function Editor({ debug, moduleId, testFile, path, workspaceRevis
     return () => cancelAnimationFrame(frame);
   }, [editor]);
 
+  // Saving's and loading's errors, in the Helix status line.
+  useEffect(() => {
+    if (error && editor) helixActions.current?.notify(error, true);
+  }, [error, editor]);
+
   // Each stop in its code moves it to the stopped line (one elsewhere is
   // the Files view's to follow).
   useEffect(() => {
@@ -460,15 +466,6 @@ export default function Editor({ debug, moduleId, testFile, path, workspaceRevis
 
   return (
     <div className="files-editor">
-      <header className="files-editor-bar">
-        <span className="files-editor-path">{path}{dirty ? " [+]" : ""}</span>
-        {base !== undefined && (
-          <button className={showChanges ? "toggle active" : "toggle"} type="button" aria-pressed={showChanges} title="What changed since the last commit, inline (g o)" onClick={() => { setShowChanges((current) => !current); editor?.focus(); }}>
-            Changes{changes.length > 0 && ` ${changes.length}`}
-          </button>
-        )}
-        {error && <span className="save-status error">{error}</span>}
-      </header>
       {externalChange && (
         <div className="conflict-banner">
           This file changed outside this editor.
@@ -483,6 +480,7 @@ export default function Editor({ debug, moduleId, testFile, path, workspaceRevis
         onEditComplete={onEditComplete}
         onEditor={setEditor}
         helixEnabled
+        fileHeader={false}
         onCommand={onHelixCommand}
         actionsRef={helixActions}
         changes={changes}

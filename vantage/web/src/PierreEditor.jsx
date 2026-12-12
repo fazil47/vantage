@@ -64,7 +64,7 @@ function HelixStatus({ status, children }) {
 // the page's own `commands` on the `:` line (see `HelixState.handleKey`), and
 // `statusExtra` shows in the status line. `changes` since the last commit (see
 // `lineChanges`) mark the gutter, and with `showChanges` also show inline.
-export default function PierreEditor({
+export default function PierreEditor({ fileHeader = true,
   file,
   editing,
   editStateKey,
@@ -149,7 +149,8 @@ export default function PierreEditor({
   }, [frame, editor, breakpointLines, currentLine, breakSheet, onLineNumberClick]);
   const lineClick = useRef(onLineNumberClick);
   lineClick.current = onLineNumberClick;
-  const options = useMemo(() => ({ ...fileOptions, onLineNumberClick: (event) => lineClick.current?.(event.lineNumber - 1) }), []);
+  // `fileHeader`: Pierre's header naming the file, above its first line.
+  const options = useMemo(() => ({ ...fileOptions, disableFileHeader: !fileHeader, onLineNumberClick: (event) => lineClick.current?.(event.lineNumber - 1) }), [fileHeader]);
   if (actionsRef) actionsRef.current = actions;
 
   return (

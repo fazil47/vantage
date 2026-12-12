@@ -86,7 +86,6 @@ function Column({ entries, selected, className, onPick }) {
         <li key={entry.path} className={`${entry.kind}${entry.path === selected ? " selected" : ""}`}>
           <button type="button" onClick={() => onPick?.(entry)} tabIndex={-1}>
             <span className="files-name">{entry.name}{entry.kind === "folder" ? "/" : ""}</span>
-            {entry.module && <span className="files-module">{entry.module}</span>}
           </button>
         </li>
       ))}
@@ -302,7 +301,6 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
               debug={debug}
               moduleId={editedModule ?? "*"}
               testFile={editedModule ? undefined : editingFile.path}
-              path={editingFile.path}
               workspaceRevision={workspaceRevision}
               arrival={arrival}
               onQuit={quit}
