@@ -1,7 +1,8 @@
 import { useState } from "react";
 
 import { api, routes, WORKSPACE } from "./api.js";
-import DebugSidebar, { FunctionBreakpoints } from "./DebugSidebar.jsx";
+import DebugSidebar from "./DebugSidebar.jsx";
+import Interface, { CodeLink } from "./Interface.jsx";
 import Markdown from "./Markdown.jsx";
 import { suggestedFilename } from "./names.js";
 
@@ -235,32 +236,6 @@ function GroupProperties({ name, workspace, notes, debug }) {
   );
 }
 
-// A place in a module's code, opening its source page there: in the module's
-// own file, or in `file` (a JavaScript test file). Lines count from 1. An
-// inline module has no page of its own, so its places are not links.
-function CodeLink({ module, file, line, children }) {
-  if (!module.path && !file) return <span className="code-link">{children}</span>;
-  return <a className="code-link" href={routes.code(module.id, { file, line: line - 1 })}>{children}</a>;
-}
-
-// What a module makes visible outside itself, as declared.
-function Interface({ module }) {
-  return (
-    <Section title="Interface">
-      {module.items.length > 0 ? (
-        <ul className="code-list">
-          {module.items.map((item) => (
-            <li key={`${item.kind} ${item.name} ${item.line}`}>
-              <CodeLink module={module} line={item.line}><code>{item.visibility} {item.kind} {item.name}</code></CodeLink>
-              {item.summary && <span>{item.summary}</span>}
-            </li>
-          ))}
-        </ul>
-      ) : <p className="empty-copy">Nothing visible outside it.</p>}
-    </Section>
-  );
-}
-
 // A module's tests, property tests and those replaying a Quint model marked;
 // a Rust test can be debugged.
 function Tests({ module, debug }) {
@@ -302,8 +277,7 @@ function ModuleProperties({ module, workspace, notes, debug }) {
           ? <Markdown module={module.id}>{module.docs}</Markdown>
           : <p className="empty-copy">No module documentation.</p>}
       </Section>
-      <Interface module={module} />
-      <FunctionBreakpoints module={module} debug={debug} />
+      <Section title="Interface"><Interface module={module} debug={debug} /></Section>
       <Tests module={module} debug={debug} />
       <Files modules={members} />
       <Notes subject={module.id} notes={notes} />

@@ -7,8 +7,11 @@ const { initialDebugState } = await import("./useDebugger.js");
 
 const workspace = {
   modules: [
-    { id: "app", crate_name: "app", language: "rust" },
-    { id: "app::render", crate_name: "app", language: "rust" },
+    { id: "app", crate_name: "app", language: "rust", items: [] },
+    { id: "app::render", crate_name: "app", language: "rust", path: "app/src/render.rs", items: [
+      { visibility: "pub", kind: "struct", name: "Pass", line: 2 },
+      { visibility: "pub", kind: "fn", name: "draw", line: 3, summary: "Draws a frame" },
+    ] },
   ],
 };
 const value = { name: "schedule", type: "Schedule *", value: "{}", address: 4096, size: 8, children: [] };
@@ -32,9 +35,12 @@ const debug = (stop) => ({
 const render = (module, stop) => renderToString(<DebugSidebar module={workspace.modules.find((m) => m.id === module)} workspace={workspace} debug={debug(stop)} />);
 
 describe("a module's sidebar while debugging", () => {
-  it("shows what control entered with, and leaves values to the instance view", () => {
-    const down = { crossing: "down", module: "app::render", from: "app", stack: [{ module: "app::render", function: "app::render::draw", file: "render.rs", line: 3 }, { module: "app", function: "app::main" }], values: [value], gpu };
-    expect(render("app::render", down)).toContain("Given to it");
+  it("shows what its function was given, and its interface with a breakpoint dot per function", () => {
+    const down = { crossing: "function", module: "app::render", from: "app", stack: [{ module: "app::render", function: "app::render::draw", file: "render.rs", line: 3 }, { module: "app", function: "app::main" }], values: [value], gpu };
+    const sidebar = render("app::render", down);
+    expect(sidebar).toContain("Given to it");
+    expect(sidebar).toContain("Draws a frame");
+    expect(sidebar.match(/breakpoint-dot/g)).toHaveLength(1);
     const html = render("app", down);
     expect(html).not.toContain("Values and resources");
     const paused = { ...down, crossing: "pause", from: null };
