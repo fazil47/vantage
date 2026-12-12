@@ -10,6 +10,12 @@ then calls `ComponentDescriptor::new::<T>()` (or `new_non_send::<T>`), so a
 breakpoint there reads T from the function's name and the id from its
 caller. Ids are per `World`, so names are kept per world, by its `WorldId`
 (a world is often made on the stack and moved, so not by its address).
+It also tells which systems use each component (resources included), as
+they declare: each schedule the values walk passes keeps every system with
+the components it reads and writes, as bitsets of component ids; the
+plugin reads them, and a stop says, by component type, which systems read
+or write it.
+
 Written for bevy_ecs 0.19's storage layout."""
 
 import lldb
@@ -25,6 +31,10 @@ CONSTRUCTORS = ("19ComponentDescriptor3new", "19ComponentDescriptor12new_non_sen
 CONSTRUCTOR_NAME = "<bevy_ecs::component::info::ComponentDescriptor>::new"
 WORLD = "bevy_ecs::world::World"
 REGISTRATOR = "bevy_ecs::component::register::ComponentsRegistrator"
+SCHEDULE = "bevy_ecs::schedule::schedule::Schedule"
+# The most systems read in one schedule, and component ids in one set.
+MAX_SYSTEMS = 256
+MAX_COMPONENTS = 4096
 
 
 def child(value, *names):
@@ -65,6 +75,23 @@ def number(value):
     return None
 
 
+def system_function(type_name):
+    """The function a system runs, from its type's last generic argument:
+    `FunctionSystem<fn(..), (), (), app::render>` runs `app::render`."""
+    if not type_name.endswith(">"):
+        return None
+    depth = 0
+    for index in range(len(type_name) - 1, -1, -1):
+        character = type_name[index]
+        if character == ">":
+            depth += 1
+        elif character == "<":
+            depth -= 1
+        elif character == "," and depth == 1:
+            return type_name[index + 1:-1].strip()
+    return None
+
+
 def generic_argument(function):
     """`T` in `<...ComponentDescriptor>::new::<T>`."""
     start = function.find("::<", function.find("ComponentDescriptor>::"))
@@ -84,6 +111,9 @@ class Plugin:
         # Component type names by world id, then component id.
         self.names = {}
         self.types = {}
+        # The systems using each component, by world and component id: each
+        # system's function, and whether it writes it.
+        self.used = {}
 
     @staticmethod
     def applies(target, config):
@@ -215,7 +245,72 @@ class Plugin:
             labels.append(label)
         return labels
 
+    def walked(self, event):
+        """Which systems use each component, by its type's name, as the
+        schedules the values walk passed say."""
+        used = {}
+        for (world, number), systems in self.used.items():
+            name = self.names.get(world, {}).get(number)
+            if name:
+                used.setdefault(name, [])
+                for system in systems:
+                    if system not in used[name]:
+                        used[name].append(system)
+        event["usedBy"] = used
+
+    def read_schedule(self, value):
+        """The systems of a schedule and what each uses, into `used`."""
+        systems = elements(child(value, "executable", "systems"))
+        for index in range(min(systems.GetNumChildren(), MAX_SYSTEMS)):
+            entry = systems.GetChildAtIndex(index)
+            boxed = child(entry, "system")
+            system = vantage.language.concrete(boxed, self.target) or boxed
+            name = system_function(vantage.language.concrete_name(boxed, self.target) or "")
+            world = self.world_id(system)
+            if not name or world is None:
+                continue
+            access = child(entry, "access", "combined_access")
+            reads = self.bits(child(access, "read_and_writes"))
+            writes = self.bits(child(access, "writes"))
+            for number in reads | writes:
+                systems_of = self.used.setdefault((world, number), [])
+                found = {"system": name, "writes": number in writes}
+                if found not in systems_of:
+                    systems_of.append(found)
+
+    def world_id(self, system):
+        """The id of the world a system was readied with (in its state)."""
+        waiting = [(system.GetNonSyntheticValue(), 0)]
+        while waiting:
+            value, depth = waiting.pop(0)
+            if value.GetName() == "world_id":
+                return tuple_field(value).GetValueAsUnsigned()
+            # `state`, an `Option`, then its variant's fields.
+            if depth < 8:
+                for index in range(min(value.GetNumChildren(), 16)):
+                    waiting.append((value.GetChildAtIndex(index), depth + 1))
+        return None
+
+    def bits(self, ids):
+        """The component ids a `ComponentIdSet` (a `FixedBitSet`) holds."""
+        bitset = tuple_field(ids).GetNonSyntheticValue()
+        length = min(child(bitset, "length").GetValueAsUnsigned(), MAX_COMPONENTS)
+        data = child(bitset, "data").GetNonSyntheticValue()
+        while data.GetNumChildren() and not data.GetType().IsPointerType():
+            data = data.GetChildAtIndex(0)
+        address = data.GetValueAsUnsigned()
+        if not address or not length:
+            return set()
+        error = lldb.SBError()
+        raw = self.session.process.ReadMemory(address, (length + 7) // 8, error)
+        if not error.Success():
+            return set()
+        return {index for index in range(length) if raw[index // 8] >> (index % 8) & 1}
+
     def expand(self, value, path):
+        if (value.GetTypeName() or "") == SCHEDULE:
+            self.read_schedule(value)
+            return None
         if (value.GetTypeName() or "") != WORLD:
             return None
         world = tuple_field(child(value, "id")).GetValueAsUnsigned()

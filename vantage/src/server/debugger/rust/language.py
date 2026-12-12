@@ -126,6 +126,22 @@ def concrete(value, target):
     return target.CreateValueFromAddress(value.GetName() or "", lldb.SBAddress(address, target), kind)
 
 
+def concrete_name(value, target):
+    """A trait object's concrete type's name as the symbols write it, in
+    full (lldb's own type names leave out some generic arguments, such as
+    a function item's): from its vtable's drop function. None if it is no
+    trait object."""
+    raw = value.GetNonSyntheticValue()
+    vtable = raw.GetChildMemberWithName("vtable")
+    if not vtable.IsValid() or not vtable.GetValueAsUnsigned():
+        return None
+    error = lldb.SBError()
+    drop = target.GetProcess().ReadPointerFromMemory(vtable.GetValueAsUnsigned(), error)
+    name = target.ResolveLoadAddress(drop).GetFunction().GetName() or "" if error.Success() else ""
+    start = name.find("<", name.find("drop_"))
+    return name[start + 1:-1] if start >= 0 and name.endswith(">") else None
+
+
 # Each vtable's concrete type, once looked up: finding a type takes long.
 CONCRETE = {}
 
@@ -136,7 +152,15 @@ def concrete_type(target, table):
     drop = target.GetProcess().ReadPointerFromMemory(table, error)
     if not error.Success():
         return None
-    name = target.ResolveLoadAddress(drop).GetFunction().GetName() or ""
+    function = target.ResolveLoadAddress(drop).GetFunction()
+    # What the drop function takes a pointer to; else the type its name
+    # says (`void (*)()` in lldb's names is `fn()` in the symbol's).
+    arguments = function.GetType().GetFunctionArgumentTypes()
+    if arguments.GetSize():
+        kind = arguments.GetTypeAtIndex(0).GetPointeeType()
+        if kind.IsValid() and kind.GetByteSize():
+            return kind
+    name = function.GetName() or ""
     # `core::ptr::drop_glue::<app::Pass>`, or `drop_in_place<app::Pass>`.
     start = name.find("<", name.find("drop_"))
     if start < 0 or not name.endswith(">"):

@@ -669,6 +669,10 @@ class Plugin:
     def stop(self, event):
         """Adds what the plugin shows to a stop's event."""
 
+    def walked(self, event):
+        """Adds to a stop's event what the values walk showed the plugin
+        (see `expand`), after it."""
+
     def command(self, command):
         """Handles a command from the page; True if it was the plugin's."""
         return False
@@ -997,6 +1001,8 @@ class Session:
         # holding them.
         event["instances"], event["frames"] = self.values.stop(self, thread)
         event["walk"] = self.values.looked
+        for plugin in self.plugins:
+            plugin_call(plugin, "walked", event)
         event["flows"] = self.flows.stop(thread)
         # How long reading the stop took, while the program waited.
         event["took"] = round(time.monotonic() - started, 3)

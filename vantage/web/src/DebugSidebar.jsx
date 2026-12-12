@@ -464,6 +464,24 @@ function GroupSidebar({ group, stop, debug }) {
         <h2>{typeLabel(group.type)}</h2>
         <p className="debug-value-type">{group.type}{held ? ` · held by ${held.split(" + ").map((holder) => typeLabel(holder.split(" ⟵ ")[0])).join(", ")}` : ""}</p>
       </header>
+      {(stop.usedBy?.[group.type] ?? []).length > 0 && (
+        <Section title="Used by">
+          {/* The systems that say they read or write it (a bevy plugin's
+              reading of their declared access), whether they ran or not. */}
+          <ul className="debug-functions">
+            {stop.usedBy[group.type].map((use) => {
+              const at = use.system.lastIndexOf("::");
+              const module = at < 0 ? use.system : use.system.slice(0, at);
+              return (
+                <li key={`${use.system} ${use.writes}`}>
+                  <a className="code-link" href={routes.code(module)}><code>{use.system.slice(at + 2)}</code></a>
+                  <span className="debug-value-type">{use.writes ? "writes" : "reads"} · in {module}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </Section>
+      )}
       <Section title="Instances">
         <ul className="debug-members">
           {members.slice(0, MAX_MEMBERS).map((instance) => <Member key={instance.key} instance={instance} debug={debug} />)}
