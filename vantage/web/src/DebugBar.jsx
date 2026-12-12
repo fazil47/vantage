@@ -25,16 +25,13 @@ function Headline({ state, onSelectModule }) {
     </button>
   );
   const here = stop.stack?.[0];
-  const caller = stop.stack?.[1];
   const at = place(here?.function, here?.module ?? stop.module);
   const extra = changeSummary(stop);
   if (stop.crossing === "pause") return here ? <>Paused in {at}{extra}</> : <>Paused, outside the workspace's code{extra}</>;
   if (stop.crossing === "function") return <>Stopped in {at}, at its breakpoint{extra}</>;
   if (stop.crossing === "line") return <>Stopped in {at}, at the breakpoint on line {here?.line}{extra}</>;
   if (stop.crossing === "step") return <>Stepped to line {here?.line} of {at}</>;
-  if (stop.crossing === "instance") return <>Stopped in {at}, running on an instance with a breakpoint{extra}</>;
-  if (!stop.from) return <>Entered {at}</>;
-  return <>Entered {at} from {place(caller?.module === stop.from ? caller.function : null, stop.from)}{extra}</>;
+  return <>Stopped in {at}, running on an instance with a breakpoint{extra}</>;
 }
 
 // What the latest run's program wrote, read again whenever the run moves on.

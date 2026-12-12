@@ -101,9 +101,8 @@ pub(super) struct Debugger {
     events: broadcast::Sender<Value>,
     /// The latest event that says where the program is.
     latest: StdMutex<Value>,
-    /// The breakpoints, by key: a module's id, to stop where control enters
-    /// it; `module#name`, to stop in that function of it (`Type::method`
-    /// for a method); `module#L12`, to stop whenever line 12 (from 1) of
+    /// The breakpoints, by key: `module#name`, to stop in that function of
+    /// it (`Type::method` for a method); `module#L12`, to stop whenever line 12 (from 1) of
     /// its file runs; and `@address:type`, to stop when a method runs on
     /// that instance, at that address, of that type. Instances' are this
     /// run's only; the others are kept between runs.
@@ -138,6 +137,10 @@ impl Debugger {
                 saved_breakpoints(path)
                     .remove(&workspace_key(&root))
                     .unwrap_or_default()
+                    .into_iter()
+                    // Whole modules' keys, from before they were dropped.
+                    .filter(|key| key.contains('#'))
+                    .collect()
             })
             .unwrap_or_default();
         Self {
@@ -253,14 +256,10 @@ impl Debugger {
         Ok(())
     }
 
-    /// The breakpoints as the adapter takes them: the modules, the
-    /// functions' places, and the instances.
+    /// The breakpoints as the adapter takes them: the functions' places,
+    /// the lines, and the instances.
     fn adapter_breakpoints(&self) -> Value {
         let keys = self.breakpoints();
-        let modules = keys
-            .iter()
-            .filter(|key| !key.contains('#') && !key.starts_with('@'))
-            .collect::<Vec<_>>();
         let regions = self.regions.lock().expect("debugger regions").clone();
         let (lines, functions): (Vec<_>, Vec<_>) = keys
             .iter()
@@ -284,7 +283,6 @@ impl Debugger {
             })
             .collect::<Vec<_>>();
         json!({
-            "modules": modules,
             "function_breakpoints": functions,
             "instance_breakpoints": instances,
             "line_breakpoints": lines,
@@ -551,7 +549,7 @@ mod tests {
     async fn keeps_each_workspaces_breakpoints_for_the_next_server() {
         let folder = tempfile::tempdir().unwrap();
         let saved = folder.path().join("breakpoints.json");
-        let modules = BTreeSet::from(["app::render".to_owned(), "app::render#draw".to_owned()]);
+        let modules = BTreeSet::from(["app::render#L4".to_owned(), "app::render#draw".to_owned()]);
         // An instance's breakpoint is its run's alone, and not kept.
         let mut set = modules.clone();
         set.insert("@1f00:app::render::Pass".to_owned());
@@ -560,7 +558,7 @@ mod tests {
             .await
             .unwrap();
         Debugger::new(PathBuf::from("/b"), Some(saved.clone()))
-            .set_breakpoints(BTreeSet::from(["other".to_owned()]))
+            .set_breakpoints(BTreeSet::from(["other#run".to_owned()]))
             .await
             .unwrap();
         assert_eq!(

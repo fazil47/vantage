@@ -132,7 +132,6 @@ export default function DebugSidebar({ module, workspace, debug }) {
   const { state } = debug;
   const { stop } = state;
   const [memoryOf, setMemoryOf] = useState(null);
-  const breaks = state.breakpoints.has(module.id);
   const node = shownModule(workspace, module.id);
   const here = (id) => Boolean(id) && debugNode(workspace, id) === node;
   const onMemory = (value) => {
@@ -145,14 +144,6 @@ export default function DebugSidebar({ module, workspace, debug }) {
     <header className="properties-heading">
       <div className="eyebrow">Debugging</div>
       <h2>{module.id}</h2>
-      {module.language === "rust" && (
-        <div className="debug-actions">
-          <button type="button" className={breaks ? "toggle active" : "toggle"} aria-pressed={breaks} onClick={() => debug.toggleBreakpoint(module.id)}
-            title="Stop the debugger whenever control enters this module from another">
-            {breaks ? "● Breaks on entry" : "Break on entry"}
-          </button>
-        </div>
-      )}
     </header>
   );
   if (!stopped) {
@@ -181,7 +172,7 @@ export default function DebugSidebar({ module, workspace, debug }) {
       </Section>
       {isCurrent && (
         <Section title={stop.crossing === "pause" || stop.crossing === "step" ? "Variables here" : "Given to it"}>
-          <Values values={stop.values} onMemory={onMemory} empty={stop.crossing === "down" ? "No arguments." : "No variables."} />
+          <Values values={stop.values} onMemory={onMemory} empty="No variables." />
         </Section>
       )}
       {memoryOf && state.memory && (

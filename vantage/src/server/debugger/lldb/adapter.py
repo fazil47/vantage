@@ -15,17 +15,16 @@ workspace frame above is the caller. Every workspace function has a
 breakpoint just after its prologue, where its arguments can be read, enabled
 when a breakpoint the page set could stop there.
 
-Breakpoints are of four kinds: a module's, which stops where control
-crosses into it; a function's, which stops whenever it is called; an
-instance's, which stops when one of its type's methods is called on it;
+Breakpoints are of three kinds: a function's, which stops whenever it is
+called; an instance's, which stops when one of its type's methods is called on it;
 and a line's, which stops whenever that line runs. From a stop, the
 stopped thread can step a line at a time, over calls, into them, or out of
 its function, within the workspace's code.
 
 Commands:
   {"cmd": "start", "program", "args", "cwd", "regions", "skip", "output",
-   "functions", "modules", "function_breakpoints", "instance_breakpoints"}
-  {"cmd": "breakpoints", "modules": [...], "function_breakpoints":
+   "functions", "function_breakpoints", "instance_breakpoints"}
+  {"cmd": "breakpoints", "function_breakpoints":
    [{"file", "lines"}], "instance_breakpoints": [{"address", "type"}],
    "line_breakpoints": [{"file", "line"}]}
   {"cmd": "step", "kind": "over" | "into" | "out"}  a line, from a stop
@@ -829,10 +828,8 @@ class Session:
         return 0 < line <= len(lines) and language.generated(lines[line - 1])
 
     def want(self, command):
-        """The breakpoints the page set (see the commands): the modules to
-        stop on entering, and which function breakpoints stop as a
-        function's or an instance's."""
-        self.wanted = set(command.get("modules", []))
+        """The breakpoints the page set (see the commands): which function
+        breakpoints stop as a function's or an instance's, and the lines."""
         self.wanted_functions = set()
         for number, function in self.functions.items():
             for place in command.get("function_breakpoints", []):
@@ -848,10 +845,10 @@ class Session:
                     self.instances.setdefault(number, set()).add(instance["address"])
 
     def enable(self):
-        for module, breakpoints in self.breakpoints.items():
+        for breakpoints in self.breakpoints.values():
             for breakpoint in breakpoints:
                 number = breakpoint.GetID()
-                breakpoint.SetEnabled(module in self.wanted or number in self.wanted_functions or number in self.instances)
+                breakpoint.SetEnabled(number in self.wanted_functions or number in self.instances)
         # The lines' breakpoints, made or deleted to match the wanted ones.
         for place in list(self.lines):
             if place not in self.wanted_lines:
@@ -861,9 +858,8 @@ class Session:
 
     def why_stop(self, thread):
         """Why a stop at the workspace's breakpoints is one to report: a
-        function's breakpoint (`function`), an instance's (`instance`), or
-        control crossing into a module with one (`down`); None if it is no
-        stop of any."""
+        line's breakpoint (`line`), a function's (`function`), or an
+        instance's (`instance`); None if it is no stop of any."""
         reason = thread.GetStopReason()
         numbers = []
         if reason == lldb.eStopReasonBreakpoint:
@@ -878,9 +874,6 @@ class Session:
                 address = language.receiver(frame)
                 if address is not None and address in self.instances[number]:
                     return "instance"
-        module = self.module_of(frame)
-        if module is not None and module in self.wanted and module != self.caller_module(thread):
-            return "down"
         return None
 
     def module_of(self, frame):

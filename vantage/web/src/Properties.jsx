@@ -290,21 +290,12 @@ function Tests({ module, debug }) {
 // A module: its documentation, interface and tests, its and its submodules'
 // files, and its notes.
 function ModuleProperties({ module, workspace, notes, debug }) {
-  const breaks = debug.state.breakpoints.has(module.id);
   const members = workspace.modules.filter((other) => other.id === module.id || other.id.startsWith(`${module.id}::`));
   return (
     <>
       <header className="properties-heading">
         <div className="eyebrow">{module.path ? "Module" : "Inline module"}</div>
         <h2>{module.id}</h2>
-        {module.language === "rust" && (
-          <div className="debug-actions">
-            <button type="button" className={breaks ? "toggle active" : "toggle"} aria-pressed={breaks} onClick={() => debug.toggleBreakpoint(module.id)}
-              title="Stop the debugger whenever control enters this module from another">
-              {breaks ? "● Breaks on entry" : "Break on entry"}
-            </button>
-          </div>
-        )}
       </header>
       <Section title="Documentation">
         {module.docs
