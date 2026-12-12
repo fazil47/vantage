@@ -3,6 +3,7 @@ import { Virtualizer } from "@pierre/diffs";
 import { EditProvider, File, VirtualizerContext } from "@pierre/diffs/react";
 import { Editor } from "@pierre/diffs/edit";
 
+import { breakpointStyles } from "./gutterBreakpoints.js";
 import { changeStyles, removedAnnotations } from "./gitChanges.js";
 import useHelix from "./useHelix.js";
 
@@ -77,6 +78,9 @@ export default function PierreEditor({
   commands,
   changes,
   showChanges = false,
+  breakableLines,
+  breakpointLines,
+  onLineNumberClick,
 }) {
   const [editor, setEditor] = useState(undefined);
   const [frame, setFrame] = useState(null);
@@ -134,6 +138,18 @@ export default function PierreEditor({
     changeSheet.replaceSync(changeStyles(changes ?? [], showChanges));
   }, [frame, editor, changes, showChanges, changeSheet]);
   const annotations = useMemo(() => (showChanges && changes ? removedAnnotations(changes) : []), [showChanges, changes]);
+  // Breakpoints in the gutter (see `breakpointStyles`); a line number
+  // clicked goes to `onLineNumberClick`, counted from 0.
+  const [breakSheet] = useState(() => new CSSStyleSheet());
+  useEffect(() => {
+    const root = frame?.querySelector("diffs-container")?.shadowRoot;
+    if (!root || !editor) return;
+    if (!root.adoptedStyleSheets.includes(breakSheet)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, breakSheet];
+    breakSheet.replaceSync(breakpointStyles(breakableLines ?? [], breakpointLines ?? []));
+  }, [frame, editor, breakableLines, breakpointLines, breakSheet]);
+  const lineClick = useRef(onLineNumberClick);
+  lineClick.current = onLineNumberClick;
+  const options = useMemo(() => ({ ...fileOptions, onLineNumberClick: (event) => lineClick.current?.(event.lineNumber - 1) }), []);
   if (actionsRef) actionsRef.current = actions;
 
   return (
@@ -145,7 +161,7 @@ export default function PierreEditor({
               <File
                 key={editStateKey}
                 file={file}
-                options={fileOptions}
+                options={options}
                 edit={editing}
                 editStateKey={editStateKey}
                 editorOptions={editorOptions}

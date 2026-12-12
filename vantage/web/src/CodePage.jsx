@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, routes } from "./api.js";
 import { lineChanges, markStaged } from "./gitChanges.js";
 import LocationPicker from "./LocationPicker.jsx";
 import useHelixSetting from "./helixSetting.js";
 import PierreEditor from "./PierreEditor.jsx";
+import { useDebugger } from "./useDebugger.js";
 
 const NAVIGATION_LABELS = {
   definition: "definition",
@@ -123,6 +124,28 @@ function LanguageServer({ moduleId, testFile, lookups }) {
 // Leaving a source page goes back to the module, in the module graph.
 export default function CodePage({ moduleId, testFile, folder, workspaceRevision }) {
   const back = { href: routes.graph({ focus: moduleId }), label: moduleId };
+  // Function breakpoints from the gutter: a click on a function's first
+  // line number sets or clears the one its module's sidebar lists.
+  const debug = useDebugger();
+  const [functions, setFunctions] = useState([]);
+  useEffect(() => {
+    if (testFile) return undefined;
+    let current = true;
+    api("/api/debug/functions", {}, { module: moduleId })
+      .then((found) => current && setFunctions(found))
+      .catch(() => current && setFunctions([]));
+    return () => {
+      current = false;
+    };
+  }, [moduleId, testFile, workspaceRevision]);
+  const breakable = useMemo(() => {
+    const keys = new Map(functions.map((function_) => [function_.line, `${moduleId}#${function_.name}`]));
+    return { keys, lines: [...keys.keys()] };
+  }, [functions, moduleId]);
+  const breakpointLines = useMemo(
+    () => breakable.lines.filter((line) => debug.state.breakpoints.has(breakable.keys.get(line))),
+    [breakable, debug.state.breakpoints],
+  );
   const [source, setSource] = useState(null);
   const [file, setFile] = useState(null);
   const [generation, setGeneration] = useState(0);
@@ -460,6 +483,12 @@ export default function CodePage({ moduleId, testFile, folder, workspaceRevision
         changes={changes}
         showChanges={showChanges}
         statusExtra={<LanguageServer moduleId={moduleId} testFile={testFile} lookups={lookups} />}
+        breakableLines={breakable.lines}
+        breakpointLines={breakpointLines}
+        onLineNumberClick={(line) => {
+          const key = breakable.keys.get(line);
+          if (key) debug.toggleBreakpoint(key);
+        }}
       />
       {picker && (
         <LocationPicker
