@@ -2,17 +2,34 @@
 // folder above the current one, the current folder, and a preview of what
 // is selected (a folder's entries, or a file's text). `j`/`k` (or the
 // arrows) move, `l` goes into a folder, `h` up out of it, `gg`/`G` to the
-// first and last entry; Enter (or `l`) on a file opens it in the editor,
-// whose `:q` comes back here. Where it is stays in the address, so going
-// back finds it as it was.
-import { useEffect, useMemo, useRef, useState } from "react";
+// first and last entry. Enter (or `l`) on a file edits it: the parent
+// column goes, the folder moves left, and the editor (see Editor) takes the
+// other two thirds, until its `:q`. Where it is stays in the address, so
+// going back finds it as it was; a link names a module (`module`, opening
+// its file) or a file (`file`), and a place in it (`line`, from 0), and
+// opens it in the editor. While the debugger is stopped, it goes to the file
+// where control is, its line marked in the preview or the editor.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, routes } from "./api.js";
+import DebugBar from "./DebugBar.jsx";
+import Editor, { arrivalTarget } from "./Editor.jsx";
 import { useDebugger } from "./useDebugger.js";
 import ViewSwitch from "./ViewSwitch.jsx";
 
 // The most lines of a file the preview shows.
-const PREVIEW_LINES = 400;
+const PREVIEW_LINES = 5000;
+
+// The workspace file (as `files` names it, from the root) that is the
+// absolute `path`: the longest one it ends with.
+export function workspacePath(files, path) {
+  if (!path) return null;
+  let found = null;
+  for (const file of files) {
+    if (path.endsWith(`/${file.path}`) && file.path.length > (found?.length ?? 0)) found = file.path;
+  }
+  return found;
+}
 
 // The folders and files under each folder, from the files' paths: by the
 // folder's path ("" for the root), folders first, each sorted by name.
@@ -44,6 +61,17 @@ const parentOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf(
 function place() {
   const params = new URLSearchParams(window.location.search);
   return { folder: params.get("dir") ?? "", selected: params.get("sel") };
+}
+
+// The file a link names: `file` itself, else the file of `module`, or of
+// the nearest module around it that has one (an inline module's).
+export function linkedPath(files, module, file) {
+  if (file) return file;
+  for (let id = module; id; id = id.includes("::") ? id.slice(0, id.lastIndexOf("::")) : "") {
+    const found = files.find((entry) => entry.module === id);
+    if (found) return found.path;
+  }
+  return null;
 }
 
 function Column({ entries, selected, className, onPick }) {
@@ -79,19 +107,71 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
   const selected = entries.some((entry) => entry.path === chosen) ? chosen : entries[0]?.path ?? null;
   const current = entries.find((entry) => entry.path === selected);
 
+  // Editing the selected file, and where the editor opens in it; its
+  // unsaved edits, which keep it on the file; its Helix actions.
+  const params = useRef(new URLSearchParams(window.location.search));
+  const linked = params.current.has("module") || params.current.has("file");
+  const [editing, setEditing] = useState(() => linked || params.current.get("edit") === "1");
+  const [arrival, setArrival] = useState(() => (linked || params.current.get("edit") === "1" ? arrivalTarget() : undefined));
+  const [dirty, setDirty] = useState(false);
+  const editorActions = useRef(undefined);
+  const [showVariables, setShowVariables] = useState(true);
+  const edit = (entry, at = undefined) => {
+    setPlace({ folder: parentOf(entry.path), selected: entry.path });
+    setArrival(at);
+    setEditing(true);
+  };
+  const quit = useCallback(() => setEditing(false), []);
+  // Another file, while editing: not over unsaved edits.
+  const busy = () => {
+    if (!editing || !dirty) return false;
+    editorActions.current?.notify("unsaved changes; save with :w before leaving this file", true);
+    return true;
+  };
+
+  // A link's file, once the files are known.
+  useEffect(() => {
+    if (!files || !linked) return;
+    const path = linkedPath(files.files, params.current.get("module"), params.current.get("file"));
+    const url = new URL(window.location.href);
+    for (const name of ["module", "file"]) url.searchParams.delete(name);
+    window.history.replaceState(window.history.state, "", url);
+    if (path) setPlace({ folder: parentOf(path), selected: path });
+    else setEditing(false);
+  }, [files]);
+
+  // Where control is, while stopped; each new stop goes there (a link's
+  // place first, if it named one), and the editor to its line.
+  const stop = debug.state.status === "stopped" ? debug.state.stop : null;
+  const here = stop?.frames?.[0];
+  const herePath = useMemo(() => workspacePath(files?.files ?? [], here?.file), [files, here?.file]);
+  const followed = useRef(linked ? "link" : null);
+  useEffect(() => {
+    if (!herePath || followed.current === stop) return;
+    const first = followed.current === "link";
+    followed.current = stop;
+    if (first || (editing && dirty && herePath !== selected)) return;
+    const at = { line: here.line - 1, character: 0 };
+    setPlace({ folder: parentOf(herePath), selected: herePath });
+    if (herePath !== selected) setArrival({ target: { start: at, end: at }, reveal: "center" });
+  }, [herePath, stop]);
+  const hereLine = current?.path === herePath ? here?.line : null;
+
   // Where it is, kept in the address without a new history entry.
   useEffect(() => {
     const url = new URL(window.location.href);
     url.searchParams.set("dir", folder);
     if (selected) url.searchParams.set("sel", selected);
     else url.searchParams.delete("sel");
+    if (editing) url.searchParams.set("edit", "1");
+    else url.searchParams.delete("edit");
     window.history.replaceState(window.history.state, "", url);
-  }, [folder, selected]);
+  }, [folder, selected, editing]);
 
-  // The preview of a file: its first lines.
+  // The preview of a file: its first lines, read again after editing it.
   const [preview, setPreview] = useState(null);
   useEffect(() => {
-    if (current?.kind !== "file") {
+    if (current?.kind !== "file" || editing) {
       setPreview(null);
       return undefined;
     }
@@ -103,7 +183,13 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
     return () => {
       live = false;
     };
-  }, [current?.path, current?.kind]);
+  }, [current?.path, current?.kind, editing]);
+
+  // Its line, in view.
+  const previewRef = useRef(null);
+  useEffect(() => {
+    previewRef.current?.querySelector(".files-here")?.scrollIntoView({ block: "center" });
+  }, [hereLine, preview]);
 
   const open = (entry) => {
     if (!entry) return;
@@ -111,11 +197,8 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
       setPlace({ folder: entry.path, selected: null });
       return;
     }
-    // Back here on `:q`, as it is now.
-    const back = `${window.location.pathname}${window.location.search}`;
-    window.location.assign(entry.module
-      ? routes.code(entry.module, { back })
-      : routes.code("*", { file: entry.path, back }));
+    const at = entry.path === herePath ? { line: here.line - 1, character: 0 } : null;
+    edit(entry, at ? { target: { start: at, end: at }, reveal: "center" } : undefined);
   };
   const select = (path) => setPlace({ folder, selected: path });
   const up = () => {
@@ -123,9 +206,10 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
     setPlace({ folder: parentOf(folder), selected: folder });
   };
 
-  // yazi's keys.
+  // yazi's keys, while not editing.
   const pending = useRef("");
   useEffect(() => {
+    if (editing) return undefined;
     const pressed = (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const at = entries.findIndex((entry) => entry.path === selected);
@@ -163,6 +247,8 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
     name: entry.name, path: `../${entry.name}`, kind: entry.folder ? "folder" : "file",
   }));
   const parent = folder ? tree.get(parentOf(folder)) ?? [] : outside;
+  const editingFile = editing && current?.kind === "file" ? current : null;
+  const editedModule = editingFile?.module;
   return (
     <main className="files-page">
       <header className="topbar graph-toolbar">
@@ -173,29 +259,61 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
       {error && <div className="warning-strip">{error}</div>}
       {!files && !error && <p className="empty-copy files-loading">Listing files…</p>}
       {files && (
-        <div className="files-columns">
-          {folder ? (
+        <div className={editingFile ? "files-columns editing" : "files-columns"}>
+          {!editingFile && (folder ? (
             <Column entries={parent} selected={folder} className="parent" onPick={(entry) => (entry.kind === "folder" ? setPlace({ folder: entry.path, selected: null }) : null)} />
           ) : (
             <Column entries={parent} selected={`../${files.name}`} className="parent outside" />
+          ))}
+          <Column entries={entries} selected={selected} className="current" onPick={(entry) => {
+            if (busy()) return;
+            if (entry.kind === "folder") setPlace({ folder: entry.path, selected: null });
+            else if (editingFile || entry.path === selected) open(entry);
+            else select(entry.path);
+          }} />
+          {editingFile ? (
+            <Editor
+              key={editingFile.path}
+              debug={debug}
+              moduleId={editedModule ?? "*"}
+              testFile={editedModule ? undefined : editingFile.path}
+              path={editingFile.path}
+              workspaceRevision={workspaceRevision}
+              arrival={arrival}
+              onQuit={quit}
+              onDirty={setDirty}
+              actionsRef={editorActions}
+              showVariables={showVariables}
+            />
+          ) : (
+            <div className="files-preview" ref={previewRef}>
+              {current?.kind === "folder" && <Column entries={tree.get(current.path) ?? []} selected={null} className="preview" />}
+              {current?.kind === "file" && preview?.path === current.path && (
+                preview.error ? <p className="empty-copy">{preview.error}</p>
+                  : preview.loading ? <p className="empty-copy">Reading…</p>
+                    : (
+                      <pre className="files-text">
+                        {preview.lines.map((line, index) => (
+                          <span key={index} className={index + 1 === hereLine ? "files-here" : undefined}><span className="files-line">{index + 1}</span>{line}{"\n"}</span>
+                        ))}
+                      </pre>
+                    )
+              )}
+            </div>
           )}
-          <Column entries={entries} selected={selected} className="current" onPick={(entry) => (entry.path === selected ? open(entry) : select(entry.path))} />
-          <div className="files-preview">
-            {current?.kind === "folder" && <Column entries={tree.get(current.path) ?? []} selected={null} className="preview" />}
-            {current?.kind === "file" && preview?.path === current.path && (
-              preview.error ? <p className="empty-copy">{preview.error}</p>
-                : preview.loading ? <p className="empty-copy">Reading…</p>
-                  : (
-                    <pre className="files-text">
-                      {preview.lines.map((line, index) => (
-                        <span key={index}><span className="files-line">{index + 1}</span>{line}{"\n"}</span>
-                      ))}
-                    </pre>
-                  )
-            )}
-          </div>
         </div>
       )}
+      <DebugBar
+        debug={debug}
+        lines={Boolean(editingFile)}
+        showVariables={showVariables}
+        onShowVariables={setShowVariables}
+        onSelectModule={(id) => {
+          const path = linkedPath(files?.files ?? [], id, null);
+          const entry = path && { path, kind: "file" };
+          if (entry && !busy()) edit(entry);
+        }}
+      />
     </main>
   );
 }

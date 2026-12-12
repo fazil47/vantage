@@ -488,5 +488,15 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .files-preview { min-width: 0; overflow: auto; }
 .files-preview .files-column { border-right: 0; }
 .files-text { margin: 0; padding: 0.4rem 0.8rem; font: 12.5px/1.5 "IBM Plex Mono", ui-monospace, monospace; color: var(--text); white-space: pre; }
+.files-here { display: inline-block; min-width: 100%; background: color-mix(in srgb, var(--accent) 18%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
 .files-line { display: inline-block; width: 3.2em; margin-right: 1em; color: var(--text-faint); text-align: right; user-select: none; }
 .files-loading { padding: 1rem; }
+
+/* Editing in the Files view: the folder on the left third, the editor on
+   the other two. */
+.files-columns.editing { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.files-editor { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.files-editor-bar { display: flex; align-items: center; gap: 0.6rem; min-height: 2.2rem; padding: 0.25rem 0.8rem; border-bottom: 1px solid var(--border); background: var(--chrome); }
+.files-editor-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-soft); font: 0.8rem "IBM Plex Mono", ui-monospace, monospace; }
+.files-editor .code-debug-panel { position: absolute; top: 2.9rem; right: 0.75rem; bottom: 2.6rem; }
+.files-page .debug-bar { flex: none; }

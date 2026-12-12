@@ -2,7 +2,7 @@
 // `server/debugger.rs`) folded into one state, and the requests that drive it.
 import { useCallback, useEffect, useReducer } from "react";
 
-import { api, apiUrl } from "./api.js";
+import { api, listen } from "./api.js";
 import { withGpuOwners } from "./debugView.js";
 
 export const initialDebugState = {
@@ -94,15 +94,13 @@ export function useDebugger() {
   const [state, dispatch] = useReducer(debugReducer, initialDebugState);
 
   useEffect(() => {
-    const events = new EventSource(apiUrl("/api/debug/events"));
-    events.onmessage = (message) => {
+    return listen("/api/debug/events", (message) => {
       try {
         dispatch(JSON.parse(message.data));
       } catch {
         // Not an event, such as a keep-alive.
       }
-    };
-    return () => events.close();
+    });
   }, []);
 
   const post = useCallback((path, body) => api(path, { method: "POST", body: JSON.stringify(body) })

@@ -20,6 +20,35 @@ export const token = sessionToken(window.location.search, window.localStorage);
 // The subject of notes about the workspace as a whole, as the server names it.
 export const WORKSPACE = "*";
 
+// The server's events at `path`, each to `onMessage`; returns what stops
+// listening. Closed while the page is hidden away (the browser's back-forward
+// cache keeps a left page, and its streams, which hold some of the six
+// connections a browser opens to a server; held, they stall the next
+// page's requests), and opened again when it is shown.
+export function listen(path, onMessage) {
+  let events = null;
+  const open = () => {
+    events?.close();
+    events = new EventSource(apiUrl(path));
+    events.onmessage = onMessage;
+  };
+  const hidden = () => {
+    events?.close();
+    events = null;
+  };
+  const shown = (event) => {
+    if (event.persisted) open();
+  };
+  open();
+  window.addEventListener("pagehide", hidden);
+  window.addEventListener("pageshow", shown);
+  return () => {
+    hidden();
+    window.removeEventListener("pagehide", hidden);
+    window.removeEventListener("pageshow", shown);
+  };
+}
+
 export function apiUrl(path, values = {}) {
   const url = new URL(path, window.location.origin);
   url.searchParams.set("token", token);
@@ -60,7 +89,9 @@ function href(path, values = {}) {
 export const routes = {
   graph: (values = {}) => href("/", values),
   files: (values = {}) => href("/files", values),
-  code: (module, values = {}) => href(`/code/${encodeURIComponent(module)}`, values),
+  // A module's code (or `file`, one of its files), in the Files view's
+  // editor; `line` from 0.
+  code: (module, values = {}) => href("/files", { module, ...values }),
   note: (module, file) =>
     href(`/notes/${encodeURIComponent(module)}/${encodeURIComponent(file)}`),
   drawing: (module, file, values = {}) =>

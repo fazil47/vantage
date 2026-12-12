@@ -1,9 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 
-import { api, apiUrl, routes, token } from "./api.js";
+import { api, listen, routes, token } from "./api.js";
 import GraphPage from "./GraphPage.jsx";
 
-const CodePage = lazy(() => import("./CodePage.jsx"));
 const NotePage = lazy(() => import("./NotePage.jsx"));
 const DrawingPage = lazy(() => import("./DrawingPage.jsx"));
 const FilesPage = lazy(() => import("./FilesPage.jsx"));
@@ -20,10 +19,12 @@ function route() {
     return { name: "graph" };
   }
   if (segments[0] === "files" && segments.length === 1) return { name: "files" };
+  // Code had a page of its own; links to it open the file in Files.
   if (segments[0] === "code" && segments.length === 2) {
-    // `file` opens one of the module's test files instead of its source.
-    const params = new URLSearchParams(window.location.search);
-    return { name: "code", module: segments[1], file: params.get("file") || undefined };
+    const params = Object.fromEntries(new URLSearchParams(window.location.search));
+    delete params.token;
+    window.history.replaceState(null, "", routes.code(segments[1], params));
+    return { name: "files" };
   }
   if (segments[0] === "notes" && segments.length === 3) {
     return { name: "note", module: segments[1], file: segments[2] };
@@ -65,9 +66,7 @@ export default function App() {
   useEffect(() => {
     if (!token) return undefined;
     loadWorkspace();
-    const events = new EventSource(apiUrl("/api/events"));
-    events.onmessage = loadWorkspace;
-    return () => events.close();
+    return listen("/api/events", loadWorkspace);
   }, [loadWorkspace]);
 
   if (!token) {
@@ -92,13 +91,6 @@ export default function App() {
           folder={folder}
           workspaceRevision={revision}
         />
-      </Suspense>
-    );
-  }
-  if (current.name === "code") {
-    return (
-      <Suspense fallback={<main className="centered-state"><p>Loading code editor…</p></main>}>
-        <CodePage moduleId={current.module} testFile={current.file} folder={folder} workspaceRevision={revision} />
       </Suspense>
     );
   }

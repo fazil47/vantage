@@ -54,7 +54,9 @@ function Output({ state }) {
 }
 
 // `stepping`: the debugger view is showing, whose function the bar steps.
-export default function DebugBar({ debug, onSelectModule, stepping = false }) {
+// `lines`: the editor is showing, which steps a line at a time, and shows
+// the variables (`showVariables`) where it stopped.
+export default function DebugBar({ debug, onSelectModule, stepping = false, lines = false, showVariables = false, onShowVariables }) {
   const { state } = debug;
   const [showOutput, setShowOutput] = useState(false);
   // A failure is explained in the output.
@@ -74,6 +76,14 @@ export default function DebugBar({ debug, onSelectModule, stepping = false }) {
         {stepping && stopped && steppable(state) && (
           <button type="button" onClick={() => debug.stepFrame(state.frame.index)}
             title="Run the function shown to its return; what it changed turns purple">Step</button>
+        )}
+        {lines && stopped && (
+          <>
+            <button type="button" onClick={() => debug.step("over")} title="Run this line, calls and all">Step over</button>
+            <button type="button" onClick={() => debug.step("into")} title="Into the call on this line, if it is the workspace's code">Step into</button>
+            <button type="button" onClick={() => debug.step("out")} title="Run to where this function returns">Step out</button>
+            <button type="button" className={showVariables ? "toggle active" : "toggle"} aria-pressed={showVariables} onClick={() => onShowVariables(!showVariables)}>Variables</button>
+          </>
         )}
         {state.status === "running"
           ? <button type="button" onClick={debug.pause} title="Stop the program wherever it is">Pause</button>
