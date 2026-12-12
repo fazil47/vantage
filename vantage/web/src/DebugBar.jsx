@@ -16,7 +16,7 @@ function changeSummary(stop) {
 function Headline({ state, onSelectModule }) {
   const { status, stop, target, exit, message } = state;
   if (status === "building") return <>Building {target}…</>;
-  if (status === "running") return <>Running {target ?? ""}… Pause stops it wherever it is.</>;
+  if (status === "running") return <>Running {target ?? ""}…</>;
   if (status === "failed") return <>Could not debug {target ?? ""}: {message?.split("\n")[0]}</>;
   if (status === "exited") return <>{target ?? "The program"} exited{exit?.code != null ? ` with code ${exit.code}` : ""}</>;
   if (status !== "stopped" || !stop) return null;
