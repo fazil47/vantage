@@ -90,6 +90,25 @@ describe("instanceGraph's data flows", () => {
   });
 });
 
+describe("instanceGraph's locals", () => {
+  it("hangs a local of a function on no instance from the instance up the stack, by way of it", () => {
+    const { elements } = instanceGraph({
+      instances: [
+        instance("a", "app::Application", ["frame:2"], { address: 8 }),
+        instance("t", "render::Target", ["frame:0"], { address: 64 }),
+      ],
+      frames: [
+        { key: "frame:0", function: "<render::Renderer>::initialize", module: "render", receiver: null },
+        { key: "frame:1", function: "<render::Renderer>::new::<winit::Window>", module: "render", receiver: null },
+        { key: "frame:2", function: "<app::Application as winit::ApplicationHandler>::resumed", module: "app", receiver: 8 },
+      ],
+    });
+    const edge = elements.find((element) => element.data.holds && element.data.target.startsWith("group:render::Target"));
+    expect(edge.data.source).toMatch(/^group:app::Application/);
+    expect(edge.data.via).toEqual(["Renderer::initialize"]);
+  });
+});
+
 describe("typeLabel", () => {
   it("drops paths and generic arguments", () => {
     expect(typeLabel("alloc::vec::Vec<app::Pass>")).toBe("Vec");

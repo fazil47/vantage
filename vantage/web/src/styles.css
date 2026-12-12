@@ -395,6 +395,8 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .instance-edges { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 .instance-edge-line { fill: none; stroke: var(--border-hover); stroke-width: 1.5; opacity: 0.85; }
 .instance-arrow { fill: var(--text-faint); }
+.instance-edge.local .instance-edge-line { stroke-dasharray: 4 3; }
+.instance-edge-hover { fill: none; stroke: transparent; stroke-width: 10; pointer-events: stroke; }
 .instance-edge.call .instance-edge-line { stroke: var(--accent); stroke-width: 2.2; stroke-dasharray: 6 5; }
 .instance-arrow.call { fill: var(--accent); }
 .instance-edge.read .instance-edge-line, .instance-edge.write .instance-edge-line { stroke-width: 2.2; stroke-dasharray: 2 4; stroke-linecap: round; }

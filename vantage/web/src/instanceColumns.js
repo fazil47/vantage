@@ -9,7 +9,7 @@
 // in a box, and between the boxes' columns.
 export const BOX_TOP = 44;
 export const NODE_GAP = 14;
-export const BOX_GAP = 64;
+export const BOX_GAP = 96;
 // Between what a stop adds and what was drawn before.
 export const COLUMN_GAP = 140;
 

@@ -78,7 +78,7 @@ function edgePoint(from, to) {
 
 // How far each kind of line bows, so lines between the same two nodes
 // (what holds what, the call stack, data read and changed) stay apart.
-const BOW = { holds: 0, call: 28, read: -22, write: 22 };
+const BOW = { holds: 0, call: 28, read: -22, write: 22, local: -30 };
 
 export default function InstanceGraph({ stop, picked, onPick, running }) {
   const { elements, here, stack } = useMemo(() => instanceGraph(stop), [stop]);
@@ -206,23 +206,32 @@ export default function InstanceGraph({ stop, picked, onPick, running }) {
           {edges.map((element) => {
             const { id, source, target } = element.data;
             const kind = element.data.call ? "call" : element.data.flow ?? "holds";
+            // A local's line (dashed) arcs a little over what lies between;
+            // its function shows on hover, and in the sidebar.
+            const bow = BOW[element.data.via ? "local" : kind];
             const from = node(source);
             const to = node(target);
             const start = edgePoint(from, to);
             const end = edgePoint(to, from);
             const length = Math.hypot(end.x - start.x, end.y - start.y) || 1;
             const control = {
-              x: (start.x + end.x) / 2 - ((end.y - start.y) / length) * BOW[kind],
-              y: (start.y + end.y) / 2 + ((end.x - start.x) / length) * BOW[kind],
+              x: (start.x + end.x) / 2 - ((end.y - start.y) / length) * bow,
+              y: (start.y + end.y) / 2 + ((end.x - start.x) / length) * bow,
             };
             const path = `M${start.x},${start.y} Q${control.x},${control.y} ${end.x},${end.y}`;
             const middle = { x: (start.x + 2 * control.x + end.x) / 4, y: (start.y + 2 * control.y + end.y) / 4 };
             return (
-              <g key={id} className={`instance-edge ${kind}${picked === id ? " picked" : ""}`}>
+              <g key={id} className={`instance-edge ${kind}${element.data.via ? " local" : ""}${picked === id ? " picked" : ""}`}>
                 {element.data.flow && (
                   <path d={path} className="instance-edge-hit" onPointerDown={(event) => pressed(event, id)} />
                 )}
                 <path d={path} className="instance-edge-line" markerEnd={`url(#instance-arrow-${kind})`} />
+                {/* A local, held by way of a function running on no instance. */}
+                {element.data.via && (
+                  <path d={path} className="instance-edge-hover">
+                    <title>{`A local of ${element.data.via.map((name) => `${name}()`).join(", ")}, called on down from here`}</title>
+                  </path>
+                )}
                 {element.data.call && (
                   <g transform={`translate(${middle.x}, ${middle.y})`}>
                     <rect className="instance-call-badge" x={-4 - 4 * element.data.number.length} y={-9} width={8 + 8 * element.data.number.length} height={18} rx={4} />

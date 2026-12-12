@@ -21,6 +21,16 @@ export function typeLabel(type) {
   return outer.split("::").pop() || type;
 }
 
+// A function's name, short: its type's name and its own
+// (`<renderer_wgpu::RendererWgpu>::initialize` reads
+// `RendererWgpu::initialize`), without generic arguments.
+export function functionName(name) {
+  const method = /<([^<>]+?)(?: as [^<>]+)?>::(\w+)/.exec(name ?? "");
+  if (method) return `${typeLabel(method[1])}::${method[2]}`;
+  const path = (name ?? "").split("<")[0].split("::").filter(Boolean);
+  return path.slice(-2).join("::");
+}
+
 // Whether `functionName` is a method of `type`, by its path, as the language
 // plugin's `method_of` tells: `<app::Graph>::render`, `app::Graph::render`,
 // `<app::Graph as Draw>::draw`.
@@ -128,7 +138,16 @@ export function instanceGraph(stop) {
     const node = receiverOf(frame.function, frame.receiver);
     if (node) frameNode.set(frame.key, node);
   }
-  const nodeOf = (holder) => frameNode.get(holder) ?? (groupOf.has(holder) ? `group:${groupOf.get(holder)}` : null);
+  // A local of a function running on no instance hangs from the nearest
+  // instance up the stack whose method called on down to it, by way of
+  // that function (`via`), so it is not left unconnected.
+  const localHolder = new Map();
+  frames.forEach((frame, index) => {
+    if (frameNode.has(frame.key)) return;
+    const outer = frames.slice(index + 1).find((candidate) => frameNode.has(candidate.key));
+    if (outer) localHolder.set(frame.key, { node: frameNode.get(outer.key), via: functionName(frame.function) });
+  });
+  const nodeOf = (holder) => frameNode.get(holder) ?? localHolder.get(holder)?.node ?? (groupOf.has(holder) ? `group:${groupOf.get(holder)}` : null);
   const functionNode = (used) => receiverOf(used.function, used.receiver);
   // Where data went since the last stop (see `Flows` in the adapter): from
   // the instance read to the function reading it, or from the function to
@@ -194,10 +213,17 @@ export function instanceGraph(stop) {
     const target = `group:${groupOf.get(instance.key)}`;
     for (const holder of instance.holders) {
       const source = nodeOf(holder);
+      const via = localHolder.get(holder)?.via;
       const id = `holds:${source}->${target}`;
-      if (!source || source === target || held.has(id)) continue;
+      if (!source || source === target) continue;
+      if (held.has(id)) {
+        // Another function's local of the same group: named too.
+        const edge = elements.find((element) => element.data.id === id);
+        if (via && !(edge.data.via ?? []).includes(via)) edge.data.via = [...(edge.data.via ?? []), via];
+        continue;
+      }
       held.add(id);
-      elements.push({ data: { id, source, target, holds: true } });
+      elements.push({ data: { id, source, target, holds: true, ...(via ? { via: [via] } : {}) } });
     }
   }
   // The call stack through the instances it runs on, from each caller to
