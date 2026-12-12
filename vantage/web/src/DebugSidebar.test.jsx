@@ -71,3 +71,20 @@ describe("instance rows in a module's table", () => {
     expect(instanceText({ value: "Some(3)" })).toEqual({});
   });
 });
+
+describe("InstanceSidebar", () => {
+  it("shows the frames running on a group's instances, with the variables where control is", async () => {
+    const { InstanceSidebar } = await import("./DebugSidebar.jsx");
+    const stop = {
+      crossing: "function",
+      instances: [{ key: "g", type: "app::Graph", module: "app", name: "update:self", address: 64, holders: [], status: "unchanged", parts: {} }],
+      frames: [{ key: "frame:0", index: 0, function: "<app::Graph>::update", module: "app", file: "/w/app/src/lib.rs", line: 7, receiver: 64 }],
+      values: [{ name: "self", type: "app::Graph *", value: "{}", children: [] }],
+    };
+    const debug = { state: { ...initialDebugState, stop, status: "stopped" }, readValue() {}, readMemory() {}, readBuffer() {}, readTexture() {}, toggleBreakpoint() {} };
+    const html = renderToString(<InstanceSidebar pick="group:app::Graph ⟵ " stop={stop} debug={debug} workspace={{ modules: [] }} />);
+    expect(html).toContain("On the call stack");
+    expect(html).toContain("&lt;Graph&gt;::update");
+    expect(html).toContain("Given to it");
+  });
+});

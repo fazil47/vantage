@@ -10,7 +10,7 @@ import { api, routes } from "./api.js";
 import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
 import { shortFunction } from "./useDebugger.js";
-import { instanceGraph, memberStatus, typeLabel } from "./instanceGraph.js";
+import { instanceGraph, memberStatus, methodOf, typeLabel } from "./instanceGraph.js";
 
 function Section({ title, children }) {
   return (
@@ -83,7 +83,7 @@ function Memory({ memory, value }) {
 // A module's functions, each with its breakpoint: the debugger stops
 // whenever one with a breakpoint is called, from anywhere. Public functions
 // first, then the module's own.
-export function FunctionBreakpoints({ module, debug }) {
+export function FunctionBreakpoints({ module, debug, prefix = "", title = "Functions" }) {
   const [functions, setFunctions] = useState(null);
   useEffect(() => {
     let current = true;
@@ -95,11 +95,12 @@ export function FunctionBreakpoints({ module, debug }) {
     };
   }, [module.id]);
   if (module.language !== "rust") return null;
+  const shown = functions?.filter((function_) => function_.name.startsWith(prefix));
   return (
-    <Section title="Functions">
-      {functions === null ? <p className="empty-copy">Loading…</p> : functions.length === 0 ? <p className="empty-copy">No functions.</p> : (
+    <Section title={title}>
+      {shown === undefined ? <p className="empty-copy">Loading…</p> : shown.length === 0 ? <p className="empty-copy">None in the workspace's code.</p> : (
         <ul className="debug-functions">
-          {functions.map((function_) => {
+          {shown.map((function_) => {
             const key = `${module.id}#${function_.name}`;
             const set = debug.state.breakpoints.has(key);
             return (
@@ -341,7 +342,7 @@ export const instanceKey = (instance) => `@${instance.address.toString(16)}:${in
 // One instance of a group: where it was found, what changed in it since
 // the last stop, its fields, and its breakpoint, which stops whenever one
 // of its type's methods runs on it.
-function Member({ instance, debug }) {
+function Member({ instance, debug, onMemory }) {
   const { stop } = debug.state;
   const set = instance.address != null && debug.state.breakpoints.has(instanceKey(instance));
   const parts = Object.entries(instance.parts ?? {});
@@ -350,7 +351,9 @@ function Member({ instance, debug }) {
   const resources = stop?.gpu?.resources ?? {};
   return (
     <li className={`debug-member ${status}`}>
-      <details open={status === "modified"}>
+      <details open={status === "modified"} onToggle={(event) => {
+        if (event.currentTarget.open && instance.address != null && !debug.state.values[instance.key]) debug.readValue(instance);
+      }}>
         <summary>
           {instance.address != null && (
             <button type="button" className={set ? "breakpoint-dot set" : "breakpoint-dot"} aria-pressed={set}
@@ -390,11 +393,17 @@ function Member({ instance, debug }) {
           </ul>
         )}
         {instance.value && <pre className="debug-picked-value">{instance.value}</pre>}
-        {parts.length > 0 ? (
+        {/* All of it, read when opened: every field, with its bytes. */}
+        {debug.state.values[instance.key] && (
+          debug.state.values[instance.key].error
+            ? <p className="empty-copy">{debug.state.values[instance.key].error}</p>
+            : <Values values={[debug.state.values[instance.key].value]} onMemory={onMemory} empty="" />
+        )}
+        {!debug.state.values[instance.key] && parts.length > 0 && (
           <ul className="debug-parts">
             {parts.map(([path, text]) => <li key={path}><code>{path}</code> <span>{text}</span></li>)}
           </ul>
-        ) : !instance.value && <p className="empty-copy">Its fields are instances of their own, or none could be read.</p>}
+        )}
       </details>
     </li>
   );
@@ -402,34 +411,73 @@ function Member({ instance, debug }) {
 
 // What a node of the instance graph is (a group's instances, or a function
 // that runs on no instance), or what went along one of its arrows.
-export function InstanceSidebar({ pick, stop, debug }) {
+export function InstanceSidebar({ pick, stop, debug, workspace }) {
   const { groups, elements } = useMemo(() => instanceGraph(stop), [stop]);
+  const [memoryOf, setMemoryOf] = useState(null);
+  const onMemory = (value) => {
+    setMemoryOf(value);
+    debug.readMemory(value.address, Math.min(value.size, 512));
+  };
   if (pick?.startsWith("flow-")) {
     const arrow = elements.find((element) => element.data.id === pick);
     return arrow ? <DataFlowSidebar flows={arrow.data.flows} /> : <p className="empty-copy">Nothing went that way since the last stop.</p>;
   }
   if (pick?.startsWith("frame:")) {
-    const frame = (stop.frames ?? []).find((candidate) => `frame:${candidate.function}` === pick);
-    if (!frame) return <p className="empty-copy">Not on the call stack at this stop.</p>;
+    const name = pick.slice("frame:".length);
+    const frame = (stop.frames ?? []).find((candidate) => candidate.function === name);
+    // A function that ran since the last stop, though it is not running now.
+    const ran = (stop.flows ?? []).flatMap((flow) => flow.functions).find((used) => used.function === name);
+    const module = frame?.module ?? ran?.module;
     return (
-      <header className="properties-heading">
-        <div className="eyebrow">Function on the call stack</div>
-        <h2>{shortFunction(frame.function, frame.module)}</h2>
-        <p className="empty-copy">
-          In <code>{frame.module}</code>, <LineLink module={frame.module} line={frame.line}>{frame.file?.split("/").pop()}:{frame.line}</LineLink>.
-          It runs on no instance: what it holds are its own variables.
-        </p>
-      </header>
+      <>
+        <header className="properties-heading">
+          <div className="eyebrow">{frame ? "Function on the call stack" : "Function that ran since the last stop"}</div>
+          <h2>{shortFunction(name, module)}</h2>
+          <p className="debug-value-type">In {module}; it runs on no instance, so what it holds are its own variables.</p>
+        </header>
+        {frame && <Frames frames={[frame]} stop={stop} onMemory={onMemory} />}
+        {memoryOf && debug.state.memory && <Section title="Bytes"><Memory memory={debug.state.memory} value={memoryOf} /></Section>}
+      </>
     );
   }
   const group = groups.get(pick?.slice("group:".length));
-  return group ? <GroupSidebar group={group} stop={stop} debug={debug} /> : <p className="empty-copy">None of these at this stop.</p>;
+  if (!group) return <p className="empty-copy">None of these at this stop.</p>;
+  return (
+    <>
+      <GroupSidebar group={group} stop={stop} debug={debug} onMemory={onMemory} workspace={workspace} />
+      {memoryOf && debug.state.memory && <Section title="Bytes"><Memory memory={debug.state.memory} value={memoryOf} /></Section>}
+    </>
+  );
+}
+
+// Frames of the call stack, numbered from where control is (1), each with
+// its place in the code; the one control is in with its variables.
+function Frames({ frames, stop, onMemory }) {
+  return (
+    <Section title="On the call stack">
+      <ol className="debug-frames">
+        {frames.map((frame) => (
+          <li key={frame.key} className={frame.index === 0 ? "current" : ""}>
+            <span className="debug-frame-number">{(stop.frames ?? []).indexOf(frame) + 1}</span>
+            <LineLink module={frame.module} line={frame.line}><code>{shortFunction(frame.function, frame.module)}</code></LineLink>
+            <span className="debug-value-type">{frame.file?.split("/").pop()}:{frame.line}</span>
+          </li>
+        ))}
+      </ol>
+      {frames.some((frame) => frame.index === (stop.frames ?? [])[0]?.index) && (
+        <>
+          <h4 className="debug-subheading">{stop.crossing === "pause" || stop.crossing === "step" ? "Variables here" : "Given to it"}</h4>
+          <Values values={stop.values} onMemory={onMemory} empty="No variables." />
+        </>
+      )}
+    </Section>
+  );
 }
 
 // A group's instances, with the GPU resources they hold read afresh at
 // each stop: textures as they are (and were, if written), buffers' bytes
 // before and after, if written.
-function GroupSidebar({ group, stop, debug }) {
+function GroupSidebar({ group, stop, debug, onMemory, workspace }) {
   const reads = useMemo(() => {
     const step = stop.gpu?.step ?? {};
     const resources = stop.gpu?.resources ?? {};
@@ -454,6 +502,10 @@ function GroupSidebar({ group, stop, debug }) {
       else debug.readTexture(id, what === "before");
     }
   }, [reads, debug.readBuffer, debug.readTexture]);
+  // The frames running on its instances: their methods on the stack.
+  const running = (stop.frames ?? []).filter((frame) => frame.receiver != null
+    && group.members.some((member) => member.address === frame.receiver && methodOf(frame.function, member.type)));
+  const module = workspace?.modules.find((candidate) => candidate.id === group.module);
   const order = { modified: 0, new: 1, unchanged: 2 };
   const members = [...group.members].sort((a, b) => (order[memberStatus(stop, a)] ?? 3) - (order[memberStatus(stop, b)] ?? 3));
   const held = group.key.split(" ⟵ ")[1];
@@ -464,6 +516,7 @@ function GroupSidebar({ group, stop, debug }) {
         <h2>{typeLabel(group.type)}</h2>
         <p className="debug-value-type">{group.type}{held ? ` · held by ${held.split(" + ").map((holder) => typeLabel(holder.split(" ⟵ ")[0])).join(", ")}` : ""}</p>
       </header>
+      {running.length > 0 && <Frames frames={running} stop={stop} onMemory={onMemory} />}
       {(stop.usedBy?.[group.type] ?? []).length > 0 && (
         <Section title="Used by">
           {/* The systems that say they read or write it (a bevy plugin's
@@ -484,10 +537,11 @@ function GroupSidebar({ group, stop, debug }) {
       )}
       <Section title="Instances">
         <ul className="debug-members">
-          {members.slice(0, MAX_MEMBERS).map((instance) => <Member key={instance.key} instance={instance} debug={debug} />)}
+          {members.slice(0, MAX_MEMBERS).map((instance) => <Member key={instance.key} instance={instance} debug={debug} onMemory={onMemory} />)}
           {members.length > MAX_MEMBERS && <li className="empty-copy">and {members.length - MAX_MEMBERS} more</li>}
         </ul>
       </Section>
+      {module && <FunctionBreakpoints module={module} debug={debug} prefix={`${typeLabel(group.type)}::`} title="Methods" />}
     </>
   );
 }

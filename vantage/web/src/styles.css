@@ -374,6 +374,8 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 
 /* The instance graph and its sidebar. */
 .instance-canvas { z-index: 2; }
+/* While the program runs on: the last stop's instances, faded. */
+.instance-canvas.running canvas { opacity: 0.45; transition: opacity 0.2s; }
 .debug-view-switch { display: inline-flex; gap: 0; }
 .debug-view-switch button { border-radius: 0; }
 .debug-view-switch button:first-child { border-radius: 6px 0 0 6px; }
@@ -394,3 +396,4 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .code-debug-panel h3 { margin: 0 0 0.5rem; font-size: 0.9rem; }
 .button-link { display: inline-flex; align-items: center; padding: 0.48rem 0.78rem; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--button); color: var(--text); text-decoration: none; }
 .button-link:hover { background: var(--button-hover); border-color: var(--border-hover); }
+.debug-subheading { margin: 0.75rem 0 0.35rem; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); }

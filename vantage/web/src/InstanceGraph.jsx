@@ -93,7 +93,7 @@ function style() {
   ];
 }
 
-export default function InstanceGraph({ stop, picked, onPick }) {
+export default function InstanceGraph({ stop, picked, onPick, running }) {
   const containerRef = useRef(null);
   const graphRef = useRef(null);
   const { elements, here } = useMemo(() => instanceGraph(stop), [stop]);
@@ -104,7 +104,13 @@ export default function InstanceGraph({ stop, picked, onPick }) {
       // As the module graph's, so both zoom alike.
       wheelSensitivity: 0.18, boxSelectionEnabled: false,
     });
-    graph.on("tap", "node[group], node[frame], edge[flow]", (event) => onPick(event.target.id()));
+    graph.on("tap", "node[group], node[frame], edge[flow]", (event) => {
+      // Not on to the box around it.
+      event.stopPropagation();
+      onPick(event.target.id());
+    });
+    // A module's box: the module's own sidebar.
+    graph.on("tap", "node[?box]", (event) => onPick(`module:${event.target.data("label")}`));
     graph.on("tap", (event) => {
       if (event.target === graph) onPick(null);
     });
@@ -156,5 +162,5 @@ export default function InstanceGraph({ stop, picked, onPick }) {
     if (picked) graph.getElementById(picked).addClass("picked");
   }, [picked, elements]);
 
-  return <div className="graph-canvas instance-canvas" ref={containerRef} aria-label="Instance graph" />;
+  return <div className={running ? "graph-canvas instance-canvas running" : "graph-canvas instance-canvas"} ref={containerRef} aria-label="Instance graph" />;
 }

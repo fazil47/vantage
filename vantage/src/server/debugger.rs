@@ -54,6 +54,14 @@ pub(super) enum Request {
         address: u64,
         size: u64,
     },
+    /// Read an instance in full: the value of type `type` at `address`,
+    /// answered as a `value` event with `key`.
+    Value {
+        address: u64,
+        #[serde(rename = "type")]
+        kind: String,
+        key: String,
+    },
     /// Read a Metal buffer's bytes, before the last step and now.
     Buffer {
         id: String,
@@ -414,6 +422,9 @@ impl Debugger {
             }
             Request::Memory { address, size } => {
                 json!({ "cmd": "memory", "address": address, "size": size })
+            }
+            Request::Value { address, kind, key } => {
+                json!({ "cmd": "value", "address": address, "type": kind, "key": key })
             }
             Request::Buffer { id } => json!({ "cmd": "buffer", "id": id }),
             Request::Texture {

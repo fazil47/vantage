@@ -18,6 +18,8 @@ export const initialDebugState = {
   // only).
   breakpoints: new Set(),
   memory: null,
+  // Instances read in full at this stop, by their key.
+  values: {},
   // Textures read back at this stop, by the recorder's id.
   textures: {},
   // Buffers' bytes read at this stop, before the step and now, by id.
@@ -47,7 +49,7 @@ export function debugReducer(state, event) {
       if (event.crossing === "step" && state.stop) {
         return { ...state, status: "stopped", stop: { ...state.stop, ...event, flows: [] }, memory: null };
       }
-      return { ...state, status: "stopped", stop: event, memory: null, textures: {}, buffers: {}, owners: withGpuOwners(state.owners, event) };
+      return { ...state, status: "stopped", stop: event, memory: null, values: {}, textures: {}, buffers: {}, owners: withGpuOwners(state.owners, event) };
     case "texture":
       // What a texture held before the step, beside what it holds now.
       return { ...state, textures: { ...state.textures, [event.thumbnail ? `${event.id} thumbnail` : event.before ? `${event.id} before` : event.id]: event } };
@@ -55,6 +57,8 @@ export function debugReducer(state, event) {
       return { ...state, buffers: { ...state.buffers, [event.id]: event } };
     case "memory":
       return { ...state, memory: event };
+    case "value":
+      return { ...state, values: { ...state.values, [event.key]: event } };
     case "exited":
       return { ...state, status: "exited", stop: null, exit: { code: event.code, output: event.output ?? "" } };
     case "failed":
@@ -93,6 +97,7 @@ export function useDebugger() {
     // A line on from a stop: "over" calls, "into" them, or "out" of the function.
     step: useCallback((kind) => post("/api/debug/command", { cmd: "step", kind }), [post]),
     stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),
+    readValue: useCallback((instance) => post("/api/debug/command", { cmd: "value", address: instance.address, type: instance.type, key: instance.key }), [post]),
     readMemory: useCallback((address, size) => post("/api/debug/command", { cmd: "memory", address, size }), [post]),
     readBuffer: useCallback((id) => post("/api/debug/command", { cmd: "buffer", id }), [post]),
     readTexture: useCallback((id, before = false, thumbnail = 0) => post("/api/debug/command", { cmd: "texture", id, before, thumbnail }), [post]),

@@ -39,7 +39,7 @@ function functionLabel(name) {
 // Whether `functionName` is a method of `type`, by its path, as the language
 // plugin's `method_of` tells: `<app::Graph>::render`, `app::Graph::render`,
 // `<app::Graph as Draw>::draw`.
-function methodOf(functionName, type) {
+export function methodOf(functionName, type) {
   const path = (type ?? "").split("<")[0].trim();
   const name = functionName ?? "";
   return [`${path}::`, `<${path}>::`, `<${path} as `, `<${path}<`].some((prefix) => name.startsWith(prefix));

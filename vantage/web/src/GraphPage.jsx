@@ -8,7 +8,7 @@ import DebugBar from "./DebugBar.jsx";
 import { tablesByNode } from "./ModuleTable.jsx";
 import { debugNode } from "./debugView.js";
 import Properties from "./Properties.jsx";
-import { DataFlowSidebar, flowSummary, InstanceSidebar } from "./DebugSidebar.jsx";
+import DebugSidebar, { DataFlowSidebar, flowSummary, InstanceSidebar } from "./DebugSidebar.jsx";
 import InstanceGraph from "./InstanceGraph.jsx";
 import { graphGestures } from "./graphGestures.js";
 import { shortFunction, useDebugger } from "./useDebugger.js";
@@ -377,7 +377,9 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   // At a stop, the program's instances, or the modules (see InstanceGraph).
   const [view, setView] = useState("instances");
   const [instancePick, setInstancePick] = useState(null);
-  const showInstances = debug.state.status === "stopped" && Boolean(stop) && view === "instances";
+  // The instances stay shown while the program runs on, as the last stop
+  // left them (dimmed), so the view never changes but when switched.
+  const showInstances = debugging && Boolean(stop) && view === "instances";
 
 
   // Focus changes are browser history entries, so back steps out of them.
@@ -666,7 +668,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
           </form>
         )}
         <div className="graph-canvas" ref={containerRef} aria-label="Module dependency graph" />
-        {showInstances && <InstanceGraph stop={stop} picked={instancePick} onPick={setInstancePick} />}
+        {showInstances && <InstanceGraph stop={stop} picked={instancePick} onPick={setInstancePick} running={debug.state.status !== "stopped"} />}
         {boxes.map((box) => (
           <div
             key={box.id}
@@ -684,7 +686,11 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
         {showInstances ? instancePick && (
           <aside className="properties" aria-label="Instance">
             <button className="properties-close" type="button" aria-label="Close" onClick={() => setInstancePick(null)}>×</button>
-            <InstanceSidebar pick={instancePick} stop={stop} debug={debug} />
+            {instancePick.startsWith("module:") ? (
+              workspace.modules.some((module) => module.id === instancePick.slice("module:".length))
+                ? <DebugSidebar key={instancePick} module={workspace.modules.find((module) => module.id === instancePick.slice("module:".length))} workspace={workspace} debug={debug} />
+                : <p className="empty-copy">{instancePick.slice("module:".length)} is a library, not one of the workspace's modules.</p>
+            ) : <InstanceSidebar pick={instancePick} stop={stop} debug={debug} workspace={workspace} />}
           </aside>
         ) : flowPick ? (
           <aside className="properties" aria-label="Data flow">
@@ -704,7 +710,12 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
           />
         )}
       </div>
-      <DebugBar debug={debug} view={view} onView={setView} onSelectModule={(id) => { setView("modules"); focusOn(debugNode(workspace, id) ?? id); }} />
+      <DebugBar debug={debug} view={view} onView={setView} onSelectModule={(id) => {
+        // In the view shown: the module's sidebar over the instances, or
+        // the module focused in the graph.
+        if (showInstances) setInstancePick(`module:${id}`);
+        else focusOn(debugNode(workspace, id) ?? id);
+      }} />
     </main>
   );
 }

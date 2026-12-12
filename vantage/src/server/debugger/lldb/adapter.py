@@ -32,6 +32,7 @@ Commands:
   {"cmd": "continue"}  to the next breakpoint
   {"cmd": "pause"}     stops the program wherever it is
   {"cmd": "memory", "address", "size"}
+  {"cmd": "value", "address", "type", "key"}  an instance read in full
   {"cmd": "buffer", "id"}  a buffer's bytes, at the last stop and now
   {"cmd": "texture", "id", "before"}  a texture's pixels, or what it held
                        before it was first written since the last stop
@@ -1121,6 +1122,16 @@ class Session:
             "values": variables(frame, locals=True),
         })
 
+    def value(self, address, type_name, key):
+        """An instance read in full, as the views show a value (`render`):
+        the value of type `type_name` at `address`."""
+        kind = self.target.FindFirstType(type_name)
+        if not kind.IsValid():
+            send({"event": "value", "key": key, "error": f"lldb does not know the type {type_name}"})
+            return
+        value = self.target.CreateValueFromAddress(type_name.split("::")[-1], lldb.SBAddress(int(address), self.target), kind)
+        send({"event": "value", "key": key, "value": render(value)})
+
     def memory(self, address, size):
         size = max(0, min(int(size), MAX_MEMORY))
         error = lldb.SBError()
@@ -1194,6 +1205,8 @@ def main():
                 session.run_to_crossing()
             elif kind == "memory":
                 session.memory(command["address"], command["size"])
+            elif kind == "value":
+                session.value(command["address"], command["type"], command.get("key"))
             elif kind == "step":
                 session.step(command.get("kind", "over"))
             elif kind == "stop":
