@@ -91,6 +91,9 @@ pub(super) struct Debugger {
     /// that instance, at that address, of that type. Instances' are this
     /// run's only; the others are kept between runs.
     breakpoints: StdMutex<BTreeSet<String>>,
+    /// The run's last stop at a breakpoint or pause, which a step's place
+    /// goes over for a page opening later (see `latest_stop`).
+    last_stop: StdMutex<Option<Value>>,
     /// The code regions of the latest run, to find functions by.
     regions: StdMutex<Vec<CodeRegion>>,
     /// Where breakpoints are kept between servers: every workspace's, by
@@ -128,6 +131,7 @@ impl Debugger {
             latest: StdMutex::new(json!({ "event": "idle" })),
             breakpoints: StdMutex::new(breakpoints),
             regions: StdMutex::new(Vec::new()),
+            last_stop: StdMutex::new(None),
             runs: std::sync::atomic::AtomicU64::new(0),
             folder: StdMutex::new(None),
         }
@@ -175,9 +179,39 @@ impl Debugger {
             Some("idle" | "building" | "started" | "stopped" | "running" | "exited" | "failed")
         );
         if shown {
-            *self.latest.lock().expect("debugger state") = event.clone();
+            let latest = self.latest_stop(&event);
+            *self.latest.lock().expect("debugger state") = latest;
         }
         let _ = self.events.send(event);
+    }
+
+    /// What a page opening after `event` starts from: the event itself,
+    /// but for a step, which says only where it ended, the last full stop
+    /// with the step's place over it, as pages that saw both show it.
+    fn latest_stop(&self, event: &Value) -> Value {
+        let mut last = self.last_stop.lock().expect("debugger last stop");
+        match (event["event"].as_str(), event["crossing"].as_str()) {
+            (Some("stopped"), Some("step")) => match last.as_ref() {
+                Some(Value::Object(full)) => {
+                    let mut merged = full.clone();
+                    if let Value::Object(step) = event {
+                        merged.extend(step.clone());
+                    }
+                    merged.insert("flows".to_owned(), json!([]));
+                    Value::Object(merged)
+                }
+                _ => event.clone(),
+            },
+            (Some("stopped"), _) => {
+                *last = Some(event.clone());
+                event.clone()
+            }
+            (Some("running" | "started"), _) => event.clone(),
+            _ => {
+                *last = None;
+                event.clone()
+            }
+        }
     }
 
     pub(super) async fn set_breakpoints(&self, keys: BTreeSet<String>) -> anyhow::Result<()> {
@@ -467,6 +501,19 @@ fn tail(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_opening_after_a_step_sees_the_last_stops_instances() {
+        let debugger = Debugger::new(PathBuf::from("/a"), None);
+        debugger.publish(json!({ "event": "stopped", "crossing": "line", "instances": [1], "flows": [2], "stack": ["at"] }));
+        debugger.publish(json!({ "event": "running" }));
+        debugger.publish(json!({ "event": "stopped", "crossing": "step", "stack": ["on"] }));
+        let (latest, _) = debugger.subscribe();
+        assert_eq!(latest["instances"], json!([1]));
+        assert_eq!(latest["stack"], json!(["on"]));
+        assert_eq!(latest["crossing"], json!("step"));
+        assert_eq!(latest["flows"], json!([]));
+    }
 
     #[test]
     fn tells_a_line_breakpoint_from_a_functions() {
