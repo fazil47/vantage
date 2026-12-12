@@ -10,7 +10,7 @@ import { api, routes } from "./api.js";
 import { debugNode } from "./debugView.js";
 import { shownModule } from "./graph.js";
 import { shortFunction } from "./useDebugger.js";
-import { instanceGraph, memberStatus, methodOf, typeLabel } from "./instanceGraph.js";
+import { instanceGraph, instanceName, memberStatus, methodOf, typeLabel } from "./instanceGraph.js";
 
 function Section({ title, children }) {
   return (
@@ -200,10 +200,11 @@ export default function DebugSidebar({ module, workspace, debug }) {
 // breakpoint; a texture's images or a buffer's changed bytes, before and
 // after. Textures are read afresh at each stop, as thumbnails (changed ones
 // first), and the picked one in full.
-function ValuesTable({ rows, debug, onMemory }) {
+function ValuesTable({ rows, debug, onMemory, open = null }) {
   const { state } = debug;
   const { stop } = state;
-  const [picked, setPicked] = useState(null);
+  // The row picked, from the start the one `open` names.
+  const [picked, setPicked] = useState(open ? { key: open } : null);
   const gpu = stop?.gpu;
   const resources = gpu?.resources ?? {};
   const kind = (id) => resources[id]?.kind;
@@ -360,7 +361,7 @@ export const instanceKey = (instance) => `@${instance.address.toString(16)}:${in
 
 // What a node of the instance graph is (a group's instances, or a function
 // that runs on no instance), or what went along one of its arrows.
-export function InstanceSidebar({ pick, stop, debug, workspace }) {
+export function InstanceSidebar({ pick, stop, debug, workspace, onPick }) {
   const { groups, elements } = useMemo(() => instanceGraph(stop), [stop]);
   const [memoryOf, setMemoryOf] = useState(null);
   const onMemory = (value) => {
@@ -375,7 +376,7 @@ export function InstanceSidebar({ pick, stop, debug, workspace }) {
   if (!group) return <p className="empty-copy">None of these at this stop.</p>;
   return (
     <>
-      <GroupSidebar group={group} stop={stop} debug={debug} onMemory={onMemory} workspace={workspace} />
+      <GroupSidebar key={group.key} group={group} groups={groups} stop={stop} debug={debug} onMemory={onMemory} workspace={workspace} onPick={onPick} />
       {memoryOf && debug.state.memory && <Section title="Bytes"><Memory memory={debug.state.memory} value={memoryOf} /></Section>}
     </>
   );
@@ -408,20 +409,50 @@ function Frames({ frames, stop, onMemory }) {
 // A group's instances, with the GPU resources they hold read afresh at
 // each stop: textures as they are (and were, if written), buffers' bytes
 // before and after, if written.
-function GroupSidebar({ group, stop, debug, onMemory, workspace }) {
+// Whether another group has `group`'s type, so its name alone is ambiguous.
+const sameType = (groups, group) => [...groups.values()].some((other) => other !== group && other.type === group.type);
+
+// Where an instance was found, as a row of the table names it.
+function readableName(instance) {
+  const { name, function: owner } = instanceName(instance);
+  return owner ? `${name} (in ${owner})` : name;
+}
+
+// A group of the instance graph, or a frame holding one (a function's
+// local), as a link to its node, or as words.
+function Holder({ holder, groups, stop, onPick }) {
+  const group = groups.get(holder);
+  if (group) {
+    return (
+      <button type="button" className="debug-link" onClick={() => onPick?.(`group:${holder}`)}>
+        {typeLabel(group.type)}
+        {/* One of several of its type: which, by where it was found. */}
+        {group.members.length > 1 ? ` ×${group.members.length}` : sameType(groups, group) ? ` · ${readableName(group.members[0])}` : ""}
+      </button>
+    );
+  }
+  const frame = (stop.frames ?? []).find((candidate) => candidate.key === holder);
+  return <span className="debug-value-type">{frame ? `a local of ${shortFunction(frame.function, frame.module)}` : "the program's code"}</span>;
+}
+
+function GroupSidebar({ group, groups, stop, debug, onMemory, workspace, onPick }) {
   // The frames running on its instances: their methods on the stack.
   const running = (stop.frames ?? []).filter((frame) => frame.receiver != null
     && group.members.some((member) => member.address === frame.receiver && methodOf(frame.function, member.type)));
   const module = workspace?.modules.find((candidate) => candidate.id === group.module);
   const order = { modified: 0, new: 1, unchanged: 2 };
   const members = [...group.members].sort((a, b) => (order[memberStatus(stop, a)] ?? 3) - (order[memberStatus(stop, b)] ?? 3));
-  const held = group.key.split(" ⟵ ")[1];
   return (
     <>
       <header className="properties-heading">
         <div className="eyebrow">{group.members.length === 1 ? "Instance" : `${group.members.length} instances`}</div>
         <h2>{typeLabel(group.type)}</h2>
-        <p className="debug-value-type">{group.type}{held ? ` · held by ${held.split(" + ").map((holder) => typeLabel(holder.split(" ⟵ ")[0])).join(", ")}` : ""}</p>
+        <p className="debug-value-type">{group.type}</p>
+        <p className="debug-held">
+          {group.holders.length ? <>Held by {group.holders.map((holder, index) => (
+            <span key={holder}>{index > 0 && ", "}<Holder holder={holder} groups={groups} stop={stop} onPick={onPick} /></span>
+          ))}</> : "Held by nothing the debugger saw"}
+        </p>
       </header>
       {running.length > 0 && <Frames frames={running} stop={stop} onMemory={onMemory} />}
       {(stop.usedBy?.[group.type] ?? []).length > 0 && (
@@ -443,8 +474,15 @@ function GroupSidebar({ group, stop, debug, onMemory, workspace }) {
         </Section>
       )}
       <Section title="Values and resources">
-        <ValuesTable rows={instanceRows(stop, members)} debug={debug} onMemory={onMemory} />
+        <ValuesTable rows={instanceRows(stop, members)} debug={debug} onMemory={onMemory} open={members.length === 1 ? members[0].key : null} />
       </Section>
+      {group.holds.length > 0 && (
+        <Section title="Holds">
+          <ul className="debug-holds">
+            {group.holds.map((held) => <li key={held}><Holder holder={held} groups={groups} stop={stop} onPick={onPick} /></li>)}
+          </ul>
+        </Section>
+      )}
       {module && <FunctionBreakpoints module={module} debug={debug} prefix={`${typeLabel(group.type)}::`} title="Methods" />}
     </>
   );

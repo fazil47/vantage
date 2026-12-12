@@ -5,12 +5,12 @@
 // since the last stop. Clicking a node shows its instances; an arrow, what
 // went along it; a box, its module.
 //
-// Drawn by the page itself, not a graph library, so nothing drawn ever
-// moves: a node keeps the place it got when it first appeared, and what a
-// stop adds goes in a column to the right (see `columnPlaces`). The view
-// moves only as it is panned and zoomed: a drag on the background, with
-// shift held, or with the middle button pans; the wheel zooms, shift held
-// or not.
+// Drawn by the page itself, not a graph library, so nothing moves but by
+// the viewer: a node keeps the place it got when it first appeared (or was
+// dragged to), and what a stop adds goes to the right of what is drawn (see
+// `columnPlaces`). Dragging a node moves it, a box its nodes; dragging the
+// background, with shift held, or with the middle button pans the view;
+// the wheel zooms it, shift held or not.
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { COLUMN_GAP, columnPlaces } from "./instanceColumns.js";
@@ -92,7 +92,8 @@ export default function InstanceGraph({ stop, picked, onPick, running }) {
   const boxes = new Map();
   for (const element of nodes) {
     const spot = places.current.get(element.data.id);
-    const bounds = boxes.get(spot.box) ?? { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity, label: labels.get(element.data.parent) };
+    const bounds = boxes.get(spot.box) ?? { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity, label: labels.get(element.data.parent), members: [] };
+    bounds.members.push(element.data.id);
     bounds.x1 = Math.min(bounds.x1, spot.x - spot.w / 2);
     bounds.y1 = Math.min(bounds.y1, spot.y - spot.h / 2);
     bounds.x2 = Math.max(bounds.x2, spot.x + spot.w / 2);
@@ -130,13 +131,16 @@ export default function InstanceGraph({ stop, picked, onPick, running }) {
   }, []);
 
   // A press: a pan if on the background, with shift, or with the middle
-  // button; a click if it hardly moved.
+  // button; else a move of the nodes it is on (`carries`, a node's or a
+  // box's); a click if it hardly moved.
   const press = useRef(null);
-  const pressed = (event, target) => {
+  const [, setMoved] = useState(0);
+  const pressed = (event, target, carries = []) => {
     if (event.button !== 0 && event.button !== 1) return;
     if (event.button === 1) event.preventDefault();
     const pans = event.button === 1 || event.shiftKey || target === null;
-    press.current = { x: event.clientX, y: event.clientY, moved: false, pans, target, start: viewRef.current };
+    const from = new Map(carries.map((id) => [id, { ...places.current.get(id) }]));
+    press.current = { x: event.clientX, y: event.clientY, moved: false, pans, target, from, start: viewRef.current };
     containerRef.current.setPointerCapture(event.pointerId);
     event.stopPropagation();
   };
@@ -146,7 +150,18 @@ export default function InstanceGraph({ stop, picked, onPick, running }) {
     const dx = event.clientX - current.x;
     const dy = event.clientY - current.y;
     if (Math.abs(dx) > CLICK_SLOP || Math.abs(dy) > CLICK_SLOP) current.moved = true;
-    if (current.pans && current.moved) setView({ ...current.start, x: current.start.x + dx, y: current.start.y + dy });
+    if (!current.moved) return;
+    if (current.pans) {
+      setView({ ...current.start, x: current.start.x + dx, y: current.start.y + dy });
+      return;
+    }
+    // Where it is dragged to is its place from now on.
+    const zoom = viewRef.current.zoom;
+    for (const [id, was] of current.from) {
+      const spot = places.current.get(id);
+      if (spot) Object.assign(spot, { x: was.x + dx / zoom, y: was.y + dy / zoom });
+    }
+    setMoved((count) => count + 1);
   };
   const released = () => {
     const current = press.current;
@@ -177,10 +192,8 @@ export default function InstanceGraph({ stop, picked, onPick, running }) {
               width: Math.max(bounds.x2 - bounds.x1 + 2 * BOX_PADDING, boxLabelWidth(bounds.label)),
               height: bounds.y2 - bounds.y1 + 2 * BOX_PADDING + BOX_LABEL,
             }}
-            onPointerDown={(event) => pressed(event, `module:${bounds.label}`)}
-          >
-            <span className="instance-box-label">{bounds.label}</span>
-          </div>
+            onPointerDown={(event) => pressed(event, `module:${bounds.label}`, bounds.members)}
+          />
         ))}
         <svg className="instance-edges" aria-hidden="true">
           <defs>
@@ -220,6 +233,16 @@ export default function InstanceGraph({ stop, picked, onPick, running }) {
             );
           })}
         </svg>
+        {/* The boxes' names, over the lines that cross them. */}
+        {[...boxes.entries()].map(([id, bounds]) => (
+          <span
+            key={id}
+            className="instance-box-label"
+            style={{ left: bounds.x1 - BOX_PADDING, top: bounds.y1 - BOX_PADDING - BOX_LABEL + 3, width: Math.max(bounds.x2 - bounds.x1 + 2 * BOX_PADDING, boxLabelWidth(bounds.label)) }}
+          >
+            <span>{bounds.label}</span>
+          </span>
+        ))}
         {nodes.map((element) => {
           const { id, label, status, container } = element.data;
           const spot = node(id);
@@ -229,7 +252,7 @@ export default function InstanceGraph({ stop, picked, onPick, running }) {
               key={id}
               className={classes.filter(Boolean).join(" ")}
               style={{ left: spot.x - spot.w / 2, top: spot.y - spot.h / 2, width: spot.w, height: spot.h }}
-              onPointerDown={(event) => pressed(event, id)}
+              onPointerDown={(event) => pressed(event, id, [id])}
             >
               {label}
             </div>

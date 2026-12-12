@@ -5,6 +5,15 @@
 // library) defining their type; with the call stack drawn through the
 // instances its methods run on.
 
+// Where an instance was found, as people read it: its path from the
+// variable it was reached from (`world[11v0].RenderPassTarget`), and the
+// function whose variable that is (`update`).
+export function instanceName(instance) {
+  const at = instance.name.indexOf(":");
+  if (at < 0) return { name: instance.name, function: null };
+  return { name: instance.name.slice(at + 1), function: instance.name.slice(0, at) };
+}
+
 // The type's name without its path and generic arguments:
 // `alloc::vec::Vec<app::Pass>` reads `Vec`, `app::render::Pass` reads `Pass`.
 export function typeLabel(type) {
@@ -92,8 +101,19 @@ export function instanceGraph(stop) {
   const groups = new Map();
   for (const instance of instances) {
     const key = groupOf.get(instance.key);
-    if (!groups.has(key)) groups.set(key, { key, type: instance.type, module: instance.module, container: instance.container, members: [] });
-    groups.get(key).members.push(instance);
+    if (!groups.has(key)) groups.set(key, { key, type: instance.type, module: instance.module, container: instance.container, members: [], holders: [], holds: [] });
+    const group = groups.get(key);
+    group.members.push(instance);
+    // What holds it: other groups by key, or frames (a function's locals).
+    for (const holder of instance.holders) {
+      const held = groupOf.get(holder) ?? holder;
+      if (held !== key && !group.holders.includes(held)) group.holders.push(held);
+    }
+  }
+  for (const group of groups.values()) {
+    for (const holder of group.holders) {
+      if (groups.has(holder) && !groups.get(holder).holds.includes(group.key)) groups.get(holder).holds.push(group.key);
+    }
   }
   // Only instances are drawn: a frame is drawn on the instance its method
   // runs on, if it is one; a function running on none (a system, `main`)

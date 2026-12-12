@@ -254,8 +254,15 @@ class Values:
             if kind.IsPointerType() or kind.IsReferenceType():
                 target = value.Dereference()
                 if target.IsValid() and target.GetLoadAddress() not in (0, lldb.LLDB_INVALID_ADDRESS):
-                    # Borrowed, it is not held by what borrows it.
-                    waiting.append((target, path, depth, False, holder if owning else None, False))
+                    # Borrowed, it is not held by what borrows it. What a
+                    # frame's own variable points to (its `self`, what it
+                    # was given) is read next, before the rest: if time
+                    # runs out, these are what a stop most needs.
+                    item = (target, path, depth, False, holder if owning else None, False)
+                    if local and depth == 0:
+                        waiting.appendleft(item)
+                    else:
+                        waiting.append(item)
                 continue
             address = value.GetLoadAddress()
             type_name = value.GetTypeName() or ""

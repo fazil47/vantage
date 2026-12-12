@@ -361,10 +361,12 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .debug-band.unchanged header { color: var(--text-muted); }
 .debug-band.deleted header { color: var(--git-removed); }
 .debug-band-rows { min-height: 0; max-height: 240px; overflow-y: auto; }
-.debug-row { display: grid; grid-template-columns: 40% 60%; width: 100%; padding: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+/* A row: its name, then its value under it, each the sidebar's width. */
+.debug-row { display: grid; grid-template-columns: 1fr; width: 100%; padding: 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .debug-row:hover, .debug-row.selected { background: var(--selected); }
-/* Room under the text for the scrollbar, which macOS draws over it. */
-.debug-cell { min-width: 0; overflow-x: auto; white-space: nowrap; padding: 3px 8px 10px; scrollbar-width: thin; }
+/* Long names and values wrap, in a sidebar this narrow, not scroll. */
+.debug-cell { min-width: 0; padding: 4px 8px; overflow-wrap: anywhere; }
+.debug-cell + .debug-cell { padding-top: 0; color: var(--text-muted); }
 .debug-band.new .debug-cell:first-child { color: var(--git-added); }
 .debug-band.modified .debug-cell:first-child { color: var(--git-modified); }
 .debug-band.deleted .debug-cell { color: var(--git-removed); text-decoration: line-through; }
@@ -379,9 +381,10 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .instance-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 /* While the program runs on: the last stop's instances, faded. */
 .instance-canvas.running .instance-world { opacity: 0.45; transition: opacity 0.2s; }
-.instance-box { position: absolute; background: color-mix(in srgb, var(--surface) 60%, transparent); border: 1px solid var(--border-strong); border-radius: 8px; }
-.instance-box-label { position: absolute; top: 3px; left: 0; right: 0; overflow: hidden; color: var(--text-faint); font: 11px "IBM Plex Mono", ui-monospace, monospace; text-align: center; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; }
-.instance-node { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid var(--border-hover); border-radius: 7px; background: var(--button); color: var(--text); font: 600 12px "IBM Plex Mono", ui-monospace, monospace; white-space: nowrap; cursor: pointer; }
+.instance-box { position: absolute; cursor: grab; background: color-mix(in srgb, var(--surface) 60%, transparent); border: 1px solid var(--border-strong); border-radius: 8px; }
+.instance-box-label { position: absolute; color: var(--text-faint); font: 11px "IBM Plex Mono", ui-monospace, monospace; text-align: center; white-space: nowrap; pointer-events: none; }
+.instance-box-label span { padding: 0 4px; border-radius: 3px; background: var(--bg); }
+.instance-node { position: absolute; display: flex; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid var(--border-hover); border-radius: 7px; background: var(--button); color: var(--text); font: 600 12px "IBM Plex Mono", ui-monospace, monospace; white-space: nowrap; cursor: grab; }
 .instance-node.container { background: var(--surface-hover); }
 .instance-node.new { border: 2px solid var(--git-added); background: var(--git-added-bg); }
 .instance-node.changed { border: 2px solid var(--git-modified); background: var(--git-modified-bg); }
@@ -424,3 +427,6 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .button-link { display: inline-flex; align-items: center; padding: 0.48rem 0.78rem; border: 1px solid var(--border-strong); border-radius: 7px; background: var(--button); color: var(--text); text-decoration: none; }
 .button-link:hover { background: var(--button-hover); border-color: var(--border-hover); }
 .debug-subheading { margin: 0.75rem 0 0.35rem; font-size: 0.78rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); }
+.debug-held { margin: 0.35rem 0 0; font-size: 0.85rem; }
+.debug-held .debug-link, .debug-holds .debug-link { margin: 0 0.1rem; }
+.debug-holds { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }

@@ -3,6 +3,7 @@
 // unchanged, and deleted, a row each, name and value.
 
 import { debugNode } from "./debugView.js";
+import { instanceName } from "./instanceGraph.js";
 import { resourceName, resourceSize, TextureImage } from "./GpuView.jsx";
 
 // How large a texture's thumbnail is read, on its longer side, and how
@@ -83,7 +84,11 @@ export function gpuRow(gpu, id) {
 // The rows of some instances (a node of the instance graph's): each
 // instance, and each GPU resource one of them holds.
 export function instanceRows(stop, instances) {
-  const rows = instances.map((row) => ({ ...row, kind: "value", ...instanceText(row) }));
+  const rows = instances.map((row) => {
+    // By where it was found, and in which function's variable.
+    const { name, function: owner } = instanceName(row);
+    return { ...row, kind: "value", ...instanceText(row), name: owner ? `${name} (in ${owner})` : name };
+  });
   const resources = stop?.gpu?.resources ?? {};
   for (const id of new Set(instances.flatMap((instance) => instance.gpu ?? []))) {
     if (resources[id] && !resources[id].hidden) rows.push(gpuRow(stop.gpu, id));

@@ -695,7 +695,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
               workspace.modules.some((module) => module.id === instancePick.slice("module:".length))
                 ? <DebugSidebar key={instancePick} module={workspace.modules.find((module) => module.id === instancePick.slice("module:".length))} workspace={workspace} debug={debug} />
                 : <p className="empty-copy">{instancePick.slice("module:".length)} is a library, not one of the workspace's modules.</p>
-            ) : <InstanceSidebar pick={instancePick} stop={stop} debug={debug} workspace={workspace} />}
+            ) : <InstanceSidebar pick={instancePick} stop={stop} debug={debug} workspace={workspace} onPick={setInstancePick} />}
           </aside>
         ) : flowPick ? (
           <aside className="properties" aria-label="Data flow">

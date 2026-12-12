@@ -88,6 +88,7 @@ describe("InstanceSidebar", () => {
     expect(html).toContain("Given to it");
     // Its instances' values and resources, as a table.
     expect(html).toContain("Values and resources");
-    expect(html).toContain("update:self");
+    expect(html).toContain("self (in update)");
+    expect(html).not.toContain("frame:");
   });
 });
