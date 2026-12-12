@@ -14,7 +14,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, routes } from "./api.js";
 import DebugBar from "./DebugBar.jsx";
 import Editor, { arrivalTarget } from "./Editor.jsx";
-import { useBreakpointHit, useDebugger } from "./useDebugger.js";
+import { Values } from "./DebugSidebar.jsx";
+import { shortFunction, useBreakpointHit, useDebugger } from "./useDebugger.js";
 import ViewSwitch from "./ViewSwitch.jsx";
 
 // The most lines of a file the preview shows.
@@ -254,6 +255,22 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
   }));
   const parent = folder ? tree.get(parentOf(folder)) ?? [] : outside;
   const editingFile = editing && current?.kind === "file" ? current : null;
+  // The folder's share of the width while editing, dragged at its edge.
+  const [left, setLeft] = useState(0.25);
+  const columnsRef = useRef(null);
+  const resize = (event) => {
+    event.preventDefault();
+    const width = columnsRef.current.getBoundingClientRect().width;
+    const from = left;
+    const x = event.clientX;
+    const move = (next) => setLeft(Math.max(0.12, Math.min(0.6, from + (next.clientX - x) / width)));
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
   const editedModule = editingFile?.module;
   return (
     <main className="files-page">
@@ -265,7 +282,8 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
       {error && <div className="warning-strip">{error}</div>}
       {!files && !error && <p className="empty-copy files-loading">Listing files…</p>}
       {files && (
-        <div className={editingFile ? "files-columns editing" : "files-columns"}>
+        <div ref={columnsRef} className={editingFile ? "files-columns editing" : "files-columns"}
+          style={editingFile ? { gridTemplateColumns: `minmax(0, ${left}fr) 5px minmax(0, ${1 - left}fr)` } : undefined}>
           {!editingFile && (folder ? (
             <Column entries={parent} selected={folder} className="parent" onPick={(entry) => (entry.kind === "folder" ? setPlace({ folder: entry.path, selected: null }) : null)} />
           ) : (
@@ -277,6 +295,7 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
             else if (editingFile || entry.path === selected) open(entry);
             else select(entry.path);
           }} />
+          {editingFile && <div className="files-splitter" onPointerDown={resize} role="separator" aria-orientation="vertical" aria-label="Resize the folder" />}
           {editingFile ? (
             <Editor
               key={editingFile.path}
@@ -311,6 +330,12 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
       <DebugBar
         debug={debug}
         lines={Boolean(editingFile)}
+        drawer={editingFile && stop ? (
+          <>
+            <h3>{stop.stack?.[0] ? shortFunction(stop.stack[0].function, stop.stack[0].module) : "Variables"}</h3>
+            <Values values={stop.values} onMemory={() => {}} empty="No variables here." />
+          </>
+        ) : null}
         onSelectModule={(id, frame) => {
           // Where control is: its file, at its line.
           const path = (frame?.file && workspacePath(files?.files ?? [], frame.file)) || linkedPath(files?.files ?? [], id, null);

@@ -494,7 +494,14 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 
 /* Editing in the Files view: the folder on the left third, the editor on
    the other two. */
-.files-columns.editing { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+.files-splitter { cursor: col-resize; background: var(--border); }
+.files-splitter:hover { background: var(--accent); }
+.files-columns.editing .files-column.current { border-right: 0; }
+/* The debug bar's drawer, opened by the arrow on its edge. */
+.debug-drawer { flex: none; overflow: auto; padding: 0.6rem 0.9rem; border-top: 1px solid var(--border-strong); background: var(--surface); }
+.debug-drawer h3 { margin: 0 0 0.5rem; font-size: 0.9rem; }
+.debug-drawer-handle { position: absolute; top: 0; left: 50%; transform: translate(-50%, -55%); z-index: 2; width: 2.4rem; height: 1.1rem; padding: 0; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text-muted); font-size: 0.8rem; line-height: 1; cursor: ns-resize; touch-action: none; }
+.debug-drawer-handle:hover { color: var(--text); border-color: var(--border-hover); }
 .files-editor { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .files-editor-bar { display: flex; align-items: center; gap: 0.6rem; min-height: 2.2rem; padding: 0.25rem 0.8rem; border-bottom: 1px solid var(--border); background: var(--chrome); }
 .files-editor-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-soft); font: 0.8rem "IBM Plex Mono", ui-monospace, monospace; }
