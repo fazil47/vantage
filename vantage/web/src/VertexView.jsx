@@ -200,7 +200,8 @@ function MeshCanvas({ mesh, attributes }) {
     const start = { x: event.clientX, y: event.clientY, ...turn };
     const move = (moved) => setTurn({
       yaw: start.yaw + (moved.clientX - start.x) / 100,
-      pitch: Math.max(-Math.PI / 2, Math.min(Math.PI / 2, start.pitch + (moved.clientY - start.y) / 100)),
+      // Free all the way round, so it can be turned over.
+      pitch: start.pitch + (moved.clientY - start.y) / 100,
     });
     const up = () => {
       window.removeEventListener("pointermove", move);
