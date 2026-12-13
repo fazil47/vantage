@@ -294,7 +294,7 @@ class Gpu:
         if not buffers:
             return None
         draw = {
-            "pipeline": pipeline.get("label") or pipeline["id"],
+            "pipeline": pipeline.get("label") or pipeline["id"], "pipelineId": pipeline["id"],
             "primitive": PRIMITIVES.get(call.get("primitive"), "triangle"),
             "count": call.get("count", 0), "instances": call.get("instances", 1), "buffers": buffers,
         }
@@ -465,7 +465,12 @@ class Gpu:
         if resource is None:
             vantage.send({"event": "buffer", "id": id, "error": "no such buffer"})
             return
-        draws = self.draws.get(id, [])
+        # With what plugins for the libraries drawing know of their
+        # positions (`positions`: which way y points, in what space).
+        draws = [
+            dict(draw, positions=self.pipelines.get(draw["pipelineId"], {}).get("positions"))
+            for draw in self.draws.get(id, []) if draw
+        ]
         if resource.get("length", 0) > MAX_READ_BYTES:
             vantage.send({"event": "buffer", "id": id, "draws": draws, "error": f"too large to show ({resource['length']} bytes)"})
             return

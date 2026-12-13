@@ -74,10 +74,12 @@ export default function VertexView({ id, buffers, readBuffer }) {
         : (
           <>
             <span className="debug-value-type">
+              {group.draws[0].positions && `Positions in ${group.draws[0].positions.space}, y down (${group.draws[0].positions.by}) · `}
               {mesh.vertices.length} vertices · {triangles || mesh.primitives.length} {triangles ? "triangles" : group.draws[0].primitive + "s"} in {group.draws.length} {group.draws.length === 1 ? "draw" : "draws"}
               {submitted && ", as the buffers will be once submitted"}
             </span>
-            <MeshCanvas mesh={mesh} attributes={attributes.filter((attribute) => attribute.on)} />
+            <MeshCanvas key={group.pipeline} mesh={mesh} attributes={attributes.filter((attribute) => attribute.on)}
+              yDown={Boolean(group.draws[0].positions?.yDown)} />
           </>
         )}
     </div>
@@ -86,10 +88,11 @@ export default function VertexView({ id, buffers, readBuffer }) {
 
 const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-function MeshCanvas({ mesh, attributes }) {
+function MeshCanvas({ mesh, attributes, yDown }) {
   const canvas = useRef(null);
-  // How it is turned, in radians: about the vertical axis, then the horizontal.
-  const [turn, setTurn] = useState({ yaw: 0, pitch: 0 });
+  // How it is turned, in radians: about the vertical axis, then the
+  // horizontal; positions whose y points down start turned over.
+  const [turn, setTurn] = useState({ yaw: 0, pitch: yDown ? Math.PI : 0 });
   const positions = attributes.filter((attribute) => attribute.as === "position");
   const vectors = attributes.filter((attribute) => attribute.as === "vector");
   const colour = attributes.find((attribute) => attribute.as === "colour");

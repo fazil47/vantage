@@ -1,7 +1,7 @@
 //! The debugger's Rust language plugin: builds a crate's test or program
 //! with cargo and runs it under the lldb adapter (see `lldb`), with
 //! `rust/language.py` to read Rust through lldb and the plugins for Rust
-//! libraries (wgpu, bevy).
+//! libraries (wgpu, bevy, egui).
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -16,9 +16,10 @@ use crate::analysis::{
 
 const LANGUAGE: &str = include_str!("rust/language.py");
 /// The plugins for Rust libraries, by name (see `Plugin` in the adapter).
-const PLUGINS: [(&str, &str); 2] = [
+const PLUGINS: [(&str, &str); 3] = [
     ("wgpu", include_str!("rust/wgpu.py")),
     ("bevy", include_str!("rust/bevy.py")),
+    ("egui", include_str!("rust/egui.py")),
 ];
 
 /// What to run: one test of a crate, or a crate's program.
