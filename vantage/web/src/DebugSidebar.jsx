@@ -1,4 +1,4 @@
-// The debugger view's sidebar (see FunctionView): the function shown, or
+// The function view's sidebar (see FunctionView): the function shown, or
 // what of it is picked, with its values, bytes, and GPU resources.
 import { useEffect, useMemo, useState } from "react";
 
@@ -78,7 +78,7 @@ function Memory({ memory, value }) {
   );
 }
 
-// Where something of the debugger view comes from in the workspace: for a
+// Where something of the function view comes from in the workspace: for a
 // data structure, the module defining its type and the definition; for a
 // GPU resource, the module and line whose code made it. Null for what the
 // workspace's code did not define or make (a library's type, say).
@@ -111,19 +111,19 @@ function LineLink({ module, line, children }) {
   return <a className="code-link" href={routes.code(module, { line: line - 1 })}>{children}</a>;
 }
 
-// What a node of the debugger view is (see FunctionView): a data structure
-// the function was given (what its code uses of it, at which lines; all of
-// it; what a step changed in it, before and after), what a step returned,
-// or a GPU resource a step made or wrote; or, for the function itself,
-// where it is and what it was given.
-export function FunctionSidebar({ pick, debug, workspace }) {
-  const { frame, stepped, stop } = debug.state;
+// What a node of the function view is (see FunctionView): an input (what
+// its code uses of it, at which lines; its value; what a step changed in
+// what it leads to, before and after), the output (what a step returned),
+// or a side effect, a GPU resource a step made, wrote or destroyed; or, for
+// the function itself, where it is and, stopped in it, what it was given.
+export function FunctionSidebar({ pick, debug, workspace, frame, subject, signature }) {
+  const { stepped, stop } = debug.state;
   const [memoryOf, setMemoryOf] = useState(null);
   const onMemory = (value) => {
     setMemoryOf(value);
     debug.readMemory(value.address, Math.min(value.size, 512));
   };
-  const node = useMemo(() => functionNodes(frame, stepped).find((candidate) => candidate.key === pick), [frame, stepped, pick]);
+  const node = useMemo(() => functionNodes(frame, stepped, signature).find((candidate) => candidate.key === pick), [frame, stepped, signature, pick]);
   const gpu = stepped?.gpu;
   // A GPU resource's images or bytes, read when picked.
   useEffect(() => {
@@ -135,7 +135,22 @@ export function FunctionSidebar({ pick, debug, workspace }) {
       debug.readTexture(image, true);
     } else debug.readBuffer(node.id);
   }, [node?.key, stepped]);
-  if (!frame) return null;
+  if (!frame && !subject) return null;
+  if (!frame && pick === "function") {
+    // A function picked in the modules, from its signature.
+    return (
+      <header className="properties-heading">
+        <div className="eyebrow">Function</div>
+        <h2>{subject.name}</h2>
+        <p className="debug-value-type">
+          In {subject.module}{signature && <>, <LineLink module={subject.module} line={signature.line + 1}>line {signature.line + 1}</LineLink></>}
+        </p>
+        <div className="debug-actions">
+          <a className="button-link" href={routes.code(subject.module, signature ? { line: signature.line } : {})}>Open in code</a>
+        </div>
+      </header>
+    );
+  }
   if (pick === "function" && frame.schedule) {
     // A bevy schedule (its `Schedule::run`), as its plugin tells it.
     const label = frame.schedule.label;
@@ -187,23 +202,24 @@ export function FunctionSidebar({ pick, debug, workspace }) {
   }
   // What was picked is not in this function's view (another function is
   // shown, or the step left it out): the function, then.
-  if (!node) return <FunctionSidebar pick="function" debug={debug} workspace={workspace} />;
-  const sides = { input: "Lent to it", inout: "It can change it", output: "Its output" };
+  if (!node) return <FunctionSidebar pick="function" debug={debug} workspace={workspace} frame={frame} subject={subject} signature={signature} />;
+  const sides = { input: "Input", output: "Output", effect: "Side effect" };
+  const module = frame?.module ?? subject?.module;
   return (
     <>
       <header className="properties-heading">
-        <div className="eyebrow">{node.kind === "gpu" ? "GPU resource" : node.kind === "returned" ? "Returned" : sides[node.side]}</div>
+        <div className="eyebrow">{node.kind === "gpu" ? `Side effect · GPU resource ${{ created: "made", removed: "destroyed" }[node.status] ?? "changed"}` : sides[node.side]}</div>
         <h2>{node.label}</h2>
-        {node.type && <p className="debug-value-type">{node.type}</p>}
+        {node.kind === "input" && <p className="debug-value-type">{node.detail}</p>}
+        {node.type && node.type !== node.detail && node.type !== node.label && <p className="debug-value-type">{node.type}</p>}
         {originOf(node, workspace, gpu) && <Origin origin={originOf(node, workspace, gpu)} />}
-        {node.kind === "structure" && <p className="debug-held">As <code>{node.path}</code> in {shortFunction(frame.function, frame.module)}</p>}
       </header>
       {node.uses?.length > 0 && (
         <Section title="Used by its code">
           <ul className="debug-functions">
             {node.uses.map((use) => (
               <li key={`${use.path} ${use.line}`}>
-                <LineLink module={frame.module} line={use.line}><code>{use.path}</code></LineLink>
+                <LineLink module={module} line={use.line}><code>{use.path}</code></LineLink>
                 <span className="debug-value-type">{use.assigned ? "assigned" : "used"} · line {use.line}</span>
               </li>
             ))}
@@ -231,7 +247,7 @@ export function FunctionSidebar({ pick, debug, workspace }) {
           </p>
         </Section>
       )}
-      {node.kind === "gpu" && gpu && node.detail !== "drawn when submitted" && (
+      {node.kind === "gpu" && gpu && node.detail !== "drawn when submitted" && node.status !== "removed" && (
         <Section title={node.detail === "written when submitted" ? "Now, and once submitted" : "Before and after the step"}>
           {gpu.resources?.[node.id]?.kind === "texture"
             ? <ul className="gpu-textures"><GpuTexture id={node.id} gpu={gpu} textures={debug.state.textures} changed={node.detail !== "made"} /></ul>
@@ -243,9 +259,14 @@ export function FunctionSidebar({ pick, debug, workspace }) {
           <VertexView id={node.id} buffers={debug.state.buffers} readBuffer={debug.readBuffer} />
         </Section>
       )}
-      {node.value && (
-        <Section title={stepped && stepped.index === frame.index ? "Now" : "All of it"}>
-          <Values values={[{ ...node.value, name: node.path ?? node.label }]} onMemory={onMemory} empty="" />
+      {node.kind === "input" && frame && (
+        <Section title={stepped && stepped.index === frame.index ? "When the step began" : "Now"}>
+          <Values values={node.values} onMemory={onMemory} empty="Not read: lldb does not see this parameter here." />
+        </Section>
+      )}
+      {node.kind === "output" && node.value && (
+        <Section title="What it returned">
+          <Values values={[{ ...node.value, name: "returned" }]} onMemory={onMemory} empty="" />
         </Section>
       )}
       {memoryOf && debug.state.memory && <Section title="Bytes"><Memory memory={debug.state.memory} value={memoryOf} /></Section>}

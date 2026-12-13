@@ -8,7 +8,7 @@ import DebugBar from "./DebugBar.jsx";
 import { debugNode } from "./debugView.js";
 import Properties from "./Properties.jsx";
 import { FunctionSidebar } from "./DebugSidebar.jsx";
-import FunctionView from "./FunctionView.jsx";
+import FunctionView, { staticName, useSignature } from "./FunctionView.jsx";
 import ViewSwitch from "./ViewSwitch.jsx";
 import { graphGestures } from "./graphGestures.js";
 import { useBreakpointHit, useDebugger } from "./useDebugger.js";
@@ -316,25 +316,58 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   const debug = useDebugger();
   const { breakpoints, stop } = debug.state;
   const debugging = debug.state.status !== "idle";
-  // The modules, or while debugging the debugger view (see FunctionView),
-  // as the top bar's switch picks; kept in the address.
-  const [view, setViewState] = useState(() => new URLSearchParams(window.location.search).get("view") ?? "debugger");
+  // The modules or the function view (see FunctionView), as the top bar's
+  // switch picks, and the function picked in the modules to show there
+  // (`module#name`, as a breakpoint names it); kept in the address.
+  const [view, setViewState] = useState(() => {
+    const named = new URLSearchParams(window.location.search).get("view");
+    return named === "debugger" ? "function" : named ?? "modules";
+  });
+  const [pickedFunction, setPickedFunctionState] = useState(() => new URLSearchParams(window.location.search).get("function"));
+  const remember = (name, value) => {
+    const url = new URL(window.location.href);
+    if (value) url.searchParams.set(name, value);
+    else url.searchParams.delete(name);
+    window.history.replaceState(window.history.state, "", url);
+  };
   const setView = useCallback((next) => {
     setViewState(next);
-    const url = new URL(window.location.href);
-    url.searchParams.set("view", next);
-    window.history.replaceState(window.history.state, "", url);
+    remember("view", next);
+  }, []);
+  const setPickedFunction = useCallback((key) => {
+    setPickedFunctionState(key);
+    remember("function", key);
+  }, []);
+  const openFunction = useCallback((key) => {
+    setPickedFunction(key);
+    setView("function");
   }, []);
   const [instancePick, setInstancePick] = useState(null);
-  // Another function shown (a frame of the stack picked, a new stop): its
-  // sidebar starts at the function.
-  useEffect(() => setInstancePick(null), [debug.state.frame?.index, debug.state.frame?.function]);
-  // The instances stay shown while the program runs on, as the last stop
-  // left them (dimmed), so the view never changes but when switched.
-  const showInstances = debugging && Boolean(stop) && view === "debugger";
-  // A breakpoint hit shows it in the debugger view; the session's end, the
+  // The stack's frame shown, while stopped (the stop stays shown, dimmed,
+  // while the program runs on), unless another function was picked.
+  const { frame } = debug.state;
+  const frameKey = frame && !frame.schedule ? `${frame.module}#${staticName(frame.function)}` : null;
+  const liveFrame = debugging && stop && frame && (!pickedFunction || pickedFunction === frameKey) ? frame : null;
+  const subject = liveFrame
+    ? (frameKey ? { module: frame.module, name: staticName(frame.function) } : null)
+    : pickedFunction ? { module: pickedFunction.split("#")[0], name: pickedFunction.split("#").slice(1).join("#") } : null;
+  const signature = useSignature(subject?.module, subject?.name);
+  // Another function shown (a frame of the stack picked, a new stop, one
+  // picked in the modules): its sidebar starts at the function.
+  useEffect(() => setInstancePick(null), [frame?.index, frame?.function, pickedFunction]);
+  const showFunction = view === "function";
+  // A frame of the stack picked: shown, in place of a function picked.
+  const showFrame = (index) => {
+    if (index === "returned") debug.showReturned();
+    else debug.showFrame(index);
+    setPickedFunction(null);
+  };
+  // A breakpoint hit shows it in the function view; the session's end, the
   // modules.
-  useBreakpointHit(debug.state, () => setView("debugger"));
+  useBreakpointHit(debug.state, () => {
+    setPickedFunction(null);
+    setView("function");
+  });
   const wasDebugging = useRef(debugging);
   useEffect(() => {
     if (wasDebugging.current && !debugging) setView("modules");
@@ -544,7 +577,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     <main className="graph-page">
       <header className="topbar graph-toolbar">
         <a className="brand" href={routes.graph()}>{folder}</a>
-        <ViewSwitch current={showInstances ? "debugger" : "modules"} debugging={debugging} onSelect={setView} />
+        <ViewSwitch current={showFunction ? "function" : "modules"} onSelect={setView} />
         {comparison && <span className="comparison" title="What the change colours compare">changes: <code>{comparison}</code></span>}
         <button className={focus === WORKSPACE ? "toggle toolbar-end active" : "toggle toolbar-end"} type="button" aria-pressed={focus === WORKSPACE} onClick={() => focusOn(focus === WORKSPACE ? null : WORKSPACE)}>Notes</button>
       </header>
@@ -571,7 +604,10 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
           </form>
         )}
         <div className="graph-canvas" ref={containerRef} aria-label="Module dependency graph" />
-        {showInstances && <FunctionView debug={debug} picked={instancePick} onPick={setInstancePick} running={debug.state.status !== "stopped"} />}
+        {showFunction && (
+          <FunctionView debug={debug} frame={liveFrame} subject={subject} signature={signature} picked={instancePick}
+            onPick={setInstancePick} onFrame={showFrame} running={Boolean(liveFrame) && debug.state.status !== "stopped"} />
+        )}
         {boxes.map((box) => (
           <div
             key={box.id}
@@ -588,13 +624,14 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             {workspace.programs?.includes(box.label) && <span className="box-program" title="A program"><svg viewBox="0 0 7 8" aria-hidden="true"><path d="M0 0 7 4 0 8z" /></svg>program</span>}
           </div>
         ))}
-        {showInstances ? (
+        {showFunction ? (subject || liveFrame) && (
           // The function, until something else of the view is picked.
           <aside className="properties" aria-label="Instance">
             {instancePick && instancePick !== "function" && (
               <button className="properties-close" type="button" aria-label="Back to the function" onClick={() => setInstancePick(null)}>×</button>
             )}
-            <FunctionSidebar key={instancePick ?? "function"} pick={instancePick ?? "function"} debug={debug} workspace={workspace} />
+            <FunctionSidebar key={instancePick ?? "function"} pick={instancePick ?? "function"} debug={debug} workspace={workspace}
+              frame={liveFrame} subject={subject} signature={signature} />
           </aside>
         ) : focus && (
           <Properties
@@ -605,16 +642,17 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
             workspace={workspace}
             notes={notes}
             debug={debug}
+            onOpenFunction={openFunction}
             onClose={() => focusOn(null)}
           />
         )}
       </div>
-      <DebugBar debug={debug} stepping={showInstances} onSelectModule={(id) => {
-        // In the debugger view, the function control is in; in the
+      <DebugBar debug={debug} stepping={showFunction && Boolean(liveFrame)} onSelectModule={(id) => {
+        // In the function view, the function control is in; in the
         // modules, its module, focused.
-        if (showInstances) {
+        if (showFunction) {
           const top = stop?.frames?.[0];
-          if (top) debug.showFrame(top.index);
+          if (top) showFrame(top.index);
           setInstancePick(null);
         } else focusOn(debugNode(workspace, id) ?? id);
       }} />

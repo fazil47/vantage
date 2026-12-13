@@ -1,13 +1,14 @@
-// The debugger view: one function of the stack in the centre, with the data
-// structures it was given around it (see `FrameView` in the lldb adapter):
-// on the left those only lent to it, above those it can change, on the
-// right what it outputs (and, after a step, the GPU resources the step made
-// or wrote), and below, after a step, what it returned. Blue lines run into it from what its
-// code uses; a step to its return turns a structure it changed purple, the
-// line running out to it. The stack's frames are listed in a corner; one
-// picked becomes the centre, and Step runs it to its return.
+// The function view: one function in the centre, its inputs (its
+// parameters) on the left with grey arrows into it, its output on the
+// right, and below it its side effects (the GPU resources a step made or
+// wrote). Shown for a function picked in the modules, from its signature;
+// stopped in it, with its values, and after a step (Step function, which
+// runs it to its return) what changed turns orange, what was made green.
+// While stopped, the stack's frames are listed in a corner; one picked
+// becomes the centre.
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { api } from "./api.js";
 import { resourceName } from "./GpuView.jsx";
 import { BevyTag } from "./BevyIcon.jsx";
 import { frameName, typeLabel } from "./debugNames.js";
@@ -15,37 +16,68 @@ import { frameName, typeLabel } from "./debugNames.js";
 const NODE_HEIGHT = 42;
 const NODE_GAP = 14;
 const FUNCTION_HEIGHT = 56;
-// How far the side columns are from the function, and the rows above and
+// How far the side columns are from the function, and the side effects
 // below it.
 const SIDE_GAP = 200;
 const BELOW_GAP = 150;
+const EFFECTS_PER_ROW = 4;
 const width = (text) => Math.ceil(7.3 * text.length) + 28;
 const WHEEL_ZOOM = 0.00166;
 const PINCH_ZOOM = 0.01;
 const CLICK_SLOP = 4;
 
-// The view's nodes: the frame's structures (as the step left them, after
-// one), what a step returned, and the GPU resources it made or wrote.
-export function functionNodes(frame, stepped) {
-  const shown = stepped && stepped.index === frame?.index ? stepped : null;
-  const nodes = (shown?.nodes ?? frame?.nodes ?? []).map((node) => ({
-    ...node, kind: "structure", label: typeLabel(node.type), detail: node.path,
-  }));
-  if (shown?.returned) {
-    nodes.push({ key: "returned", kind: "returned", side: "returned", label: typeLabel(shown.returned.type) || "returned", detail: "returned", value: shown.returned, changed: true });
+// The function's name as the analysis names it (see `/api/debug/functions`):
+// `Type::method` for a method (`<app::Graph as Run>::render` is
+// `Graph::render`), else its own name, without generic arguments.
+export function staticName(name) {
+  const method = /<([^<>]+?)(?: as [^<>]+)?>::(\w+)/.exec(name ?? "");
+  if (method) return `${typeLabel(method[1])}::${method[2]}`;
+  return (name ?? "").split("<")[0].split("::").filter(Boolean).pop() ?? "";
+}
+
+// The view's nodes: the function's inputs (its parameters, as its
+// signature writes them), its output, and below it, after a step, its side
+// effects (the GPU resources the step made or wrote). Stopped in it
+// (`frame`), each input has its value, and after a step (`stepped`) is
+// changed if what it leads to changed; the output has what it returned.
+export function functionNodes(frame, stepped, signature) {
+  const shown = stepped && frame && stepped.index === frame.index ? stepped : null;
+  const structures = shown?.nodes ?? frame?.nodes ?? [];
+  const parameters = frame?.parameters ?? [];
+  const inputs = signature?.inputs ?? parameters.map((parameter) => ({ name: parameter.name, type: parameter.type }));
+  const nodes = inputs.map((input) => {
+    // The names a parameter binds: its own, or a pattern's (`(a, b)`).
+    const names = new Set((input.name.match(/[A-Za-z_]\w*/g) ?? []).filter((name) => name !== "mut" && name !== "ref"));
+    const own = structures.filter((node) => names.has(node.path.split(".")[0]));
+    const values = parameters.filter((parameter) => names.has(parameter.name)).map((parameter) => ({ ...parameter.value, name: parameter.name }));
+    const changes = own.flatMap((node) => node.changes ?? []);
+    return {
+      key: `input:${input.name}`, kind: "input", side: "input", label: input.name.replace(/^mut /, ""),
+      detail: signature ? input.type : typeLabel(input.type), type: values[0]?.type ?? input.type,
+      values, structures: own, uses: own.flatMap((node) => node.uses ?? []), changes, changed: changes.length > 0,
+    };
+  });
+  const returned = shown?.returned;
+  if (signature?.output || returned) {
+    nodes.push({
+      key: "output", kind: "output", side: "output", label: signature?.output ?? typeLabel(returned.type),
+      detail: returned ? "returned" : "returns", type: returned?.type ?? signature.output, value: returned, changed: Boolean(returned),
+    });
   }
   const gpu = shown?.gpu;
   if (gpu?.step) {
-    const step = { created: [], modified: [], pending: [], ...gpu.step };
-    for (const id of new Set([...step.created, ...step.modified, ...step.pending])) {
+    const step = { created: [], modified: [], pending: [], destroyed: [], ...gpu.step };
+    for (const id of new Set([...step.created, ...step.modified, ...step.pending, ...step.destroyed])) {
       const resource = gpu.resources?.[id];
       if (!resource || resource.hidden) continue;
+      const created = step.created.includes(id);
+      const destroyed = step.destroyed.includes(id);
       nodes.push({
-        key: `gpu:${id}`, kind: "gpu", id, side: "output", label: resourceName(gpu.resources, id),
-        detail: step.created.includes(id) ? "made"
+        key: `gpu:${id}`, kind: "gpu", id, side: "effect", label: resourceName(gpu.resources, id),
+        detail: destroyed ? "destroyed" : created ? "made"
           : step.pending.includes(id) ? (resource.kind === "texture" ? "drawn when submitted" : "written when submitted")
           : "written",
-        changed: true,
+        status: destroyed ? "removed" : created ? "created" : "changed",
       });
     }
   }
@@ -84,9 +116,11 @@ export function functionPlaces(nodes, functionWidth) {
       x += widths[index] + 40;
     });
   };
-  // What it can change, above it; what it returned, below it.
-  row(nodes.filter((node) => node.side === "inout"), -(FUNCTION_HEIGHT / 2 + BELOW_GAP));
-  row(nodes.filter((node) => node.side === "returned"), FUNCTION_HEIGHT / 2 + BELOW_GAP);
+  // Its side effects, below it, a few to a row.
+  const effects = nodes.filter((node) => node.side === "effect");
+  for (let start = 0; start < effects.length; start += EFFECTS_PER_ROW) {
+    row(effects.slice(start, start + EFFECTS_PER_ROW), FUNCTION_HEIGHT / 2 + BELOW_GAP + (start / EFFECTS_PER_ROW) * (NODE_HEIGHT + NODE_GAP));
+  }
   return places;
 }
 
@@ -104,12 +138,34 @@ function curve(from, to) {
   return `M${start.x},${start.y} C${middle.x},${middle.y} ${middle2.x},${middle2.y} ${end.x},${end.y}`;
 }
 
-export default function FunctionView({ debug, picked, onPick, running }) {
-  const { frame, stepped, stop } = debug.state;
+// A module's functions with their signatures (see `/api/debug/functions`),
+// and of them the one named `name`: null until read, or if none is.
+export function useSignature(module, name) {
+  const [read, setRead] = useState(null);
+  useEffect(() => {
+    if (!module) return undefined;
+    let current = true;
+    api("/api/debug/functions", {}, { module }).catch(() => []).then((list) => current && setRead({ module, list }));
+    return () => { current = false; };
+  }, [module]);
+  return read && read.module === module ? read.list.find((candidate) => candidate.name === name) ?? null : null;
+}
+
+// The function view: one function in the centre, its inputs on the left
+// with grey arrows into it, its output on the right, and below it, after
+// a step, its side effects. `frame` is the stack's frame shown while
+// stopped in it (null for a function picked in the modules, shown from
+// its signature alone, `subject`); a step turns what it changed orange,
+// what it made green.
+export default function FunctionView({ debug, frame, subject, signature, picked, onPick, onFrame, running }) {
+  const { stepped, stop } = debug.state;
   const shownIndex = frame?.index;
-  const nodes = useMemo(() => functionNodes(frame, stepped), [frame, stepped]);
-  const name = frame ? frameName(frame) : "";
-  const functionWidth = Math.max(160, width(name));
+  const nodes = useMemo(() => functionNodes(frame, stepped, signature), [frame, stepped, signature]);
+  const name = frame ? frameName(frame) : subject?.name ?? "";
+  const place = frame
+    ? (frame.schedule ? "schedule" : `${frame.file?.split("/").pop()}:${frame.line}`)
+    : `${subject?.module.split("::").pop() ?? ""}${signature ? `, line ${signature.line + 1}` : ""}`;
+  const functionWidth = Math.max(160, width(name), width(place) - 20);
   const places = useMemo(() => functionPlaces(nodes, functionWidth), [nodes, functionWidth]);
 
   // The view: the function at the middle of the canvas at first, then
@@ -120,8 +176,12 @@ export default function FunctionView({ debug, picked, onPick, running }) {
   viewRef.current = view;
   useEffect(() => {
     const bounds = containerRef.current?.getBoundingClientRect();
-    if (bounds) setView({ x: bounds.width / 2, y: bounds.height / 2 - 20, zoom: 1 });
-  }, [frame?.index, frame?.function]);
+    if (!bounds) return;
+    // Centred in what the sidebar leaves uncovered.
+    const sidebar = document.querySelector(".properties")?.getBoundingClientRect();
+    const covered = sidebar ? Math.max(0, bounds.right - sidebar.left) : 0;
+    setView({ x: (bounds.width - covered) / 2, y: bounds.height / 2 - 20, zoom: 1 });
+  }, [frame?.index, frame?.function, subject?.module, subject?.name]);
   useEffect(() => {
     const container = containerRef.current;
     const wheeled = (event) => {
@@ -166,24 +226,24 @@ export default function FunctionView({ debug, picked, onPick, running }) {
 
   const centre = { x: 0, y: 0, w: functionWidth, h: FUNCTION_HEIGHT };
   const { returned } = debug.state;
-  const showingReturned = Boolean(returned) && stepped === returned.stepped;
+  const showingReturned = Boolean(frame) && Boolean(returned) && stepped === returned.stepped;
   const frames = stop?.frames ?? [];
   return (
     <div
       ref={containerRef}
       className={running ? "graph-canvas function-canvas running" : "graph-canvas function-canvas"}
-      aria-label="Debugger"
+      aria-label="Function"
       onPointerDown={(event) => pressed(event, null)}
       onPointerMove={moved}
       onPointerUp={released}
       onPointerCancel={() => { press.current = null; }}
       onAuxClick={(event) => event.preventDefault()}
     >
-      {view && frame && (
+      {view && (frame || subject) && (
         <div className="function-world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}>
           <svg className="function-lines" aria-hidden="true">
             <defs>
-              {["read", "write"].map((kind) => (
+              {["plain", "changed"].map((kind) => (
                 <marker key={kind} id={`function-arrow-${kind}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
                   <path d="M0,0 L10,5 L0,10 z" className={`function-arrow ${kind}`} />
                 </marker>
@@ -191,14 +251,11 @@ export default function FunctionView({ debug, picked, onPick, running }) {
             </defs>
             {nodes.map((node) => {
               const place = places.get(node.key);
-              if (!place) return null;
-              // Changed by the step: a purple line out to it, in place of
-              // the blue one in; output before a step: no line yet.
-              if (node.changed) {
-                return <path key={node.key} d={curve(centre, place)} className="function-line write" markerEnd="url(#function-arrow-write)" />;
-              }
-              if (node.side === "output") return null;
-              return <path key={node.key} d={curve(place, centre)} className="function-line read" markerEnd="url(#function-arrow-read)" />;
+              // Side effects have no arrows.
+              if (!place || node.side === "effect") return null;
+              const kind = node.changed ? "changed" : "plain";
+              const [from, to] = node.side === "input" ? [place, centre] : [centre, place];
+              return <path key={node.key} d={curve(from, to)} className={`function-line ${kind}`} markerEnd={`url(#function-arrow-${kind})`} />;
             })}
           </svg>
           <div
@@ -207,12 +264,12 @@ export default function FunctionView({ debug, picked, onPick, running }) {
             onPointerDown={(event) => pressed(event, "function")}
           >
             <span>{name}</span>
-            <span className="function-centre-place">{frame.schedule ? "schedule" : `${frame.file?.split("/").pop()}:${frame.line}`}</span>
+            <span className="function-centre-place">{place}</span>
           </div>
           {nodes.map((node) => {
             const place = places.get(node.key);
             if (!place) return null;
-            const classes = ["function-node", node.side, node.changed ? "changed" : "", picked === node.key ? "picked" : ""];
+            const classes = ["function-node", node.side, node.changed ? "changed" : "", node.status ?? "", picked === node.key ? "picked" : ""];
             return (
               <div
                 key={node.key}
@@ -227,14 +284,14 @@ export default function FunctionView({ debug, picked, onPick, running }) {
           })}
         </div>
       )}
-      <nav className="function-stack" aria-label="Call stack" onPointerDown={(event) => event.stopPropagation()}>
+      {frames.length > 0 && <nav className="function-stack" aria-label="Call stack" onPointerDown={(event) => event.stopPropagation()}>
         <h3>Call stack</h3>
         <ol>
           {/* Stepped to its return: listed above the stack, marked, until
               the program runs on. */}
           {returned && (
             <li className={showingReturned ? "returned current" : "returned"}>
-              <button type="button" onClick={debug.showReturned} title="Returned: no longer on the stack">
+              <button type="button" onClick={() => onFrame("returned")} title="Returned: no longer on the stack">
                 <span className="debug-frame-number">↩</span>
                 <code>{frameName(returned.frame)}</code>
               </button>
@@ -242,7 +299,7 @@ export default function FunctionView({ debug, picked, onPick, running }) {
           )}
           {frames.map((entry, position) => (
             <li key={entry.index} className={!showingReturned && entry.index === shownIndex ? "current" : ""}>
-              <button type="button" onClick={() => debug.showFrame(entry.index)} title={`${entry.module} · ${entry.file?.split("/").pop()}:${entry.line}`}>
+              <button type="button" onClick={() => onFrame(entry.index)} title={`${entry.module} · ${entry.file?.split("/").pop()}:${entry.line}`}>
                 <span className="debug-frame-number">{position + 1}</span>
                 <code>{frameName(entry)}</code>
                 {entry.schedule && <BevyTag>schedule</BevyTag>}
@@ -250,8 +307,10 @@ export default function FunctionView({ debug, picked, onPick, running }) {
             </li>
           ))}
         </ol>
-      </nav>
-      {!frame && <p className="function-empty">Stopped outside the workspace's code: no function of yours to show.</p>}
+      </nav>}
+      {!frame && !subject && (
+        <p className="function-empty">{stop ? "Stopped outside the workspace's code: no function of yours to show." : "Pick a function in Modules to show it here."}</p>
+      )}
     </div>
   );
 }

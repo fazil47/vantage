@@ -263,7 +263,7 @@ function Tests({ module, debug }) {
 
 // A module: its documentation, interface and tests, its and its submodules'
 // files, and its notes.
-function ModuleProperties({ module, workspace, notes, debug }) {
+function ModuleProperties({ module, workspace, notes, debug, onOpenFunction }) {
   const members = workspace.modules.filter((other) => other.id === module.id || other.id.startsWith(`${module.id}::`));
   return (
     <>
@@ -276,10 +276,10 @@ function ModuleProperties({ module, workspace, notes, debug }) {
           ? <Markdown module={module.id}>{module.docs}</Markdown>
           : <p className="empty-copy">No module documentation.</p>}
       </Section>
-      <Section title="Interface"><Interface module={module} debug={debug} /></Section>
+      <Section title="Interface"><Interface module={module} debug={debug} onOpenFunction={onOpenFunction} /></Section>
       {systemsOf(module, debug.state.schedules).length > 0 && (
         <Section title="Systems">
-          <Systems module={module} debug={debug} systems={systemsOf(module, debug.state.schedules)} />
+          <Systems module={module} debug={debug} systems={systemsOf(module, debug.state.schedules)} onOpenFunction={onOpenFunction} />
         </Section>
       )}
       <Tests module={module} debug={debug} />
@@ -292,7 +292,7 @@ function ModuleProperties({ module, workspace, notes, debug }) {
 // The sidebar showing what is focused: the workspace as a whole (`whole`, named
 // by its `folder`), a module of the workspace (`moduleId`), or a crate or
 // package (`group`, by name).
-export default function Properties({ whole, folder, moduleId, group, workspace, notes, debug, onClose }) {
+export default function Properties({ whole, folder, moduleId, group, workspace, notes, debug, onOpenFunction, onClose }) {
   const module = workspace.modules.find((candidate) => candidate.id === moduleId);
   if (!whole && !module && !group) return null;
   return (
@@ -302,7 +302,7 @@ export default function Properties({ whole, folder, moduleId, group, workspace, 
         ? <WorkspaceProperties folder={folder} notes={notes} />
         : group
           ? <GroupProperties key={group} name={group} workspace={workspace} notes={notes} debug={debug} />
-          : <ModuleProperties key={module.id} module={module} workspace={workspace} notes={notes} debug={debug} />}
+          : <ModuleProperties key={module.id} module={module} workspace={workspace} notes={notes} debug={debug} onOpenFunction={onOpenFunction} />}
     </aside>
   );
 }

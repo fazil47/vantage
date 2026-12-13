@@ -445,15 +445,17 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .function-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 .function-lines { position: absolute; top: 0; left: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 .function-line { fill: none; stroke-width: 2.2; }
-.function-line.read { stroke: var(--flow-read); }
-.function-line.write { stroke: var(--flow-write); stroke-width: 2.6; }
-.function-arrow.read { fill: var(--flow-read); }
-.function-arrow.write { fill: var(--flow-write); }
+.function-line.plain { stroke: var(--border-hover); }
+.function-line.changed { stroke: var(--git-modified); stroke-width: 2.6; }
+.function-arrow.plain { fill: var(--border-hover); }
+.function-arrow.changed { fill: var(--git-modified); }
 .function-centre { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; border: 2px solid var(--accent); border-radius: 10px; background: var(--surface); color: var(--text-strong, var(--text)); font: 700 13px "IBM Plex Mono", ui-monospace, monospace; cursor: pointer; }
 .function-centre-place { color: var(--text-faint); font-size: 11px; font-weight: 400; }
 .function-node { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid var(--border-hover); border-radius: 7px; background: var(--button); color: var(--text); font: 600 12px "IBM Plex Mono", ui-monospace, monospace; white-space: nowrap; cursor: pointer; }
 .function-node-detail { color: var(--text-faint); font-size: 10.5px; font-weight: 400; }
-.function-node.changed { border: 2px solid var(--flow-write); }
+.function-node.changed { border: 2px solid var(--git-modified); }
+.function-node.created { border: 2px solid var(--git-added); }
+.function-node.removed { border: 2px solid var(--git-removed); }
 .function-node.picked { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 22%, transparent); }
 .function-stack { position: absolute; top: 0.75rem; left: 0.75rem; z-index: 3; max-width: min(320px, 40%); max-height: 45%; overflow: auto; padding: 0.6rem 0.7rem; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 10px; }
 .function-stack h3 { margin: 0 0 0.4rem; font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }

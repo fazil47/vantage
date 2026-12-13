@@ -78,7 +78,7 @@ function dragFrom(event, onDrag, onClick) {
   window.addEventListener("pointerup", up);
 }
 
-// `stepping`: the debugger view is showing, whose function the bar steps.
+// `stepping`: the function view is showing a frame, whose function the bar steps.
 // `lines`: the editor is showing, which steps a line at a time. `drawer`,
 // what the bar opens upwards to show (an arrow on its edge opens it, and
 // dragged, resizes it).
@@ -120,7 +120,7 @@ export default function DebugBar({ debug, onSelectModule, stepping = false, line
         <button type="button" className={showOutput ? "toggle active" : "toggle"} aria-pressed={showOutput} onClick={() => setShowOutput(!showOutput)}>Output</button>
         {stepping && stopped && steppable(state) && (
           <button type="button" onClick={() => debug.stepFrame(state.frame.index)}
-            title="Run the function shown to its return, stopping only at breakpoints the module view shows; what it changed turns purple">Step function</button>
+            title="Run the function shown to its return, stopping only at breakpoints the module view shows; what it changed turns orange, what it made green">Step function</button>
         )}
         {lines && stopped && (
           <>

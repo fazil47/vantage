@@ -1,4 +1,4 @@
-// Names as the debugger view shows them: a type's and a function's,
+// Names as the function view shows them: a type's and a function's,
 // without paths and generic arguments.
 
 // The type's name without its path and generic arguments:

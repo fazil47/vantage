@@ -51,14 +51,28 @@ pub(crate) fn function_reads(file: &Path) -> Vec<FunctionReads> {
 
 /// A function of a Rust file, for setting a breakpoint on it: its name
 /// (`Type::method` for a method, as the analysis names items), where its
-/// signature is, first and last line (from 1), and whether code outside its
-/// module can call it.
+/// signature is, first and last line (from 1), whether code outside its
+/// module can call it, and its parameters and return type as its code
+/// writes them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct FunctionDefinition {
     pub(crate) name: String,
     pub(crate) file: PathBuf,
     pub(crate) lines: (usize, usize),
     pub(crate) public: bool,
+    pub(crate) inputs: Vec<Parameter>,
+    /// None for a function returning `()`.
+    pub(crate) output: Option<String>,
+}
+
+/// A parameter of a function: its name (`self` for the receiver; the
+/// pattern as written for one that destructures) and its type (`&mut self`
+/// for the receiver).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Parameter {
+    pub(crate) name: String,
+    #[serde(rename = "type")]
+    pub(crate) kind: String,
 }
 
 /// Every function of the Rust file `file`, methods and nested ones included.
@@ -71,6 +85,7 @@ pub(crate) fn function_definitions(file: &Path) -> Vec<FunctionDefinition> {
     };
     let mut definitions = Definitions {
         file,
+        text: &text,
         owner: None,
         public_impl: false,
         found: Vec::new(),
@@ -82,6 +97,7 @@ pub(crate) fn function_definitions(file: &Path) -> Vec<FunctionDefinition> {
 
 struct Definitions<'a> {
     file: &'a Path,
+    text: &'a str,
     /// The type of the impl block being read, and whether it implements a
     /// trait (whose methods are as public as the trait).
     owner: Option<String>,
@@ -103,8 +119,46 @@ impl Definitions<'_> {
                 body.brace_token.span.open().start().line,
             ),
             public: self.public_impl || !matches!(visibility, syn::Visibility::Inherited),
+            inputs: signature
+                .inputs
+                .iter()
+                .map(|input| match input {
+                    syn::FnArg::Receiver(receiver) => Parameter {
+                        name: "self".to_owned(),
+                        kind: source_text(self.text, receiver.span()),
+                    },
+                    syn::FnArg::Typed(typed) => Parameter {
+                        name: source_text(self.text, typed.pat.span()),
+                        kind: source_text(self.text, typed.ty.span()),
+                    },
+                })
+                .collect(),
+            output: match &signature.output {
+                syn::ReturnType::Default => None,
+                syn::ReturnType::Type(_, kind) => Some(source_text(self.text, kind.span())),
+            },
         });
     }
+}
+
+/// The code `span` covers in `text`, its runs of white space made one space.
+fn source_text(text: &str, span: proc_macro2::Span) -> String {
+    let (start, end) = (span.start(), span.end());
+    let offset = |line: usize, column: usize| {
+        text.split_inclusive('\n')
+            .take(line - 1)
+            .map(str::len)
+            .sum::<usize>()
+            + text
+                .split_inclusive('\n')
+                .nth(line - 1)
+                .map_or(0, |row| row.chars().take(column).map(char::len_utf8).sum())
+    };
+    text.get(offset(start.line, start.column)..offset(end.line, end.column))
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl<'ast> Visit<'ast> for Definitions<'_> {
@@ -447,6 +501,33 @@ mod tests {
                 ("Graph::default".to_owned(), 8, true),
             ]
         );
+    }
+
+    #[test]
+    fn gives_each_functions_parameters_and_return_type_as_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("lib.rs");
+        std::fs::write(
+            &file,
+            "struct Graph;\nimpl Graph {\n    fn render(&mut self, ui: Res<'_, Ui>,\n        (a, b): (u32,\n u32)) -> Option<&str> { None }\n}\nfn draw() {}\n",
+        )
+        .unwrap();
+        let found = function_definitions(&file);
+        let inputs = found[0]
+            .inputs
+            .iter()
+            .map(|input| (input.name.as_str(), input.kind.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            inputs,
+            [
+                ("self", "&mut self"),
+                ("ui", "Res<'_, Ui>"),
+                ("(a, b)", "(u32, u32)")
+            ]
+        );
+        assert_eq!(found[0].output.as_deref(), Some("Option<&str>"));
+        assert_eq!(found[1].output, None);
     }
 
     #[test]

@@ -1,14 +1,13 @@
-// The views of the workspace, in the top bar: the module graph, the files
-// (see FilesPage), and, while a program is being debugged, the debugger
-// view. A view on the same page switches in place (`onSelect`); the others
-// are links.
+// The views of the workspace, in the top bar: the module graph, the
+// function view (see FunctionView), and the files (see FilesPage). A view
+// on the same page switches in place (`onSelect`); the others are links.
 import { routes } from "./api.js";
 
-export default function ViewSwitch({ current, debugging, onSelect }) {
+export default function ViewSwitch({ current, onSelect }) {
   const views = [
     ["modules", "Modules", routes.graph({ view: "modules" })],
+    ["function", "Function", routes.graph({ view: "function" })],
     ["files", "Files", routes.files()],
-    ...(debugging ? [["debugger", "Debugger", routes.graph({ view: "debugger" })]] : []),
   ];
   return (
     <nav className="view-switch" aria-label="Views">

@@ -20,7 +20,7 @@ export const initialDebugState = {
   memory: null,
   // Instances read in full at this stop, by their key.
   values: {},
-  // The debugger view: the frame of the stack it shows (see `FrameView` in
+  // The function view: the frame of the stack it shows (see `FrameView` in
   // the adapter), and the last step of a frame to its return, shown until
   // something else happens; `keepStep` lets the stop a step ends with
   // leave it shown.
@@ -158,7 +158,7 @@ export function useDebugger() {
     pause: useCallback(() => post("/api/debug/command", { cmd: "pause" }), [post]),
     // A line on from a stop: "over" calls, "into" them, or "out" of the function.
     step: useCallback((kind) => post("/api/debug/command", { cmd: "step", kind }), [post]),
-    // The debugger view of frame `index` of the stack, and running that
+    // The function view of frame `index` of the stack, and running that
     // frame to its return.
     showFrame: useCallback((index) => post("/api/debug/command", { cmd: "frame", index }), [post]),
     stepFrame: useCallback((index) => post("/api/debug/command", { cmd: "stepframe", index }), [post]),

@@ -142,11 +142,11 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
     return true;
   };
 
-  // A breakpoint hit shows it in the debugger view, unless that would lose
+  // A breakpoint hit shows it in the function view, unless that would lose
   // unsaved edits.
   useBreakpointHit(debug.state, () => {
     if (editing && dirty) return;
-    window.location.assign(routes.graph({ view: "debugger" }));
+    window.location.assign(routes.graph({ view: "function" }));
   });
 
   // A link's file, once the files are known.
@@ -347,7 +347,7 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
     <main className="files-page">
       <header className="topbar graph-toolbar">
         <a className="brand" href={routes.graph()}>{workspaceFolder}</a>
-        <ViewSwitch current="files" debugging={debug.state.status !== "idle"} />
+        <ViewSwitch current="files" />
         <span className="files-path">{folder ? `${workspaceFolder}/${folder}` : workspaceFolder}</span>
       </header>
       {error && <div className="warning-strip">{error}</div>}

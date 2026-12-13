@@ -573,6 +573,8 @@ struct DebugFunction {
     /// Where its signature starts, from 0, for the code view.
     line: usize,
     public: bool,
+    inputs: Vec<crate::analysis::Parameter>,
+    output: Option<String>,
 }
 
 /// A module's functions, to set breakpoints on, its public ones first.
@@ -588,6 +590,8 @@ async fn debug_functions(
             name: function.name,
             line: function.lines.0 - 1,
             public: function.public,
+            inputs: function.inputs,
+            output: function.output,
         })
         .collect();
     Ok(Json(functions))

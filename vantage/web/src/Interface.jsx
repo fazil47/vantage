@@ -10,11 +10,22 @@ export function CodeLink({ module, file, line, children }) {
   return <a className="code-link" href={routes.code(module.id, { file, line: line - 1 })}>{children}</a>;
 }
 
+// A function of a module (`key`, `module#name`), opening it in the function
+// view (`onOpen`); without one, a link to its code.
+function FunctionLink({ module, line, functionKey, onOpen, children }) {
+  if (!onOpen) return <CodeLink module={module} line={line}>{children}</CodeLink>;
+  return (
+    <a className="code-link" href={routes.graph({ view: "function", function: functionKey })}
+      onClick={(event) => { event.preventDefault(); onOpen(functionKey); }}>{children}</a>
+  );
+}
+
 // What a module makes visible outside itself, as declared; in Rust, each
-// function with the dot that sets a breakpoint in it, and each bevy schedule
+// function with the dot that sets a breakpoint in it (clicked, it opens in
+// the function view; see `onOpenFunction`), and each bevy schedule
 // (a struct labelling one) with the dot that stops as it runs, and the
 // systems it ran, once seen running.
-export default function Interface({ module, debug }) {
+export default function Interface({ module, debug, onOpenFunction }) {
   const breakable = module.language === "rust";
   // What it makes visible: not its private systems (see `Systems`).
   const items = module.items.filter((item) => item.visibility);
@@ -32,7 +43,9 @@ export default function Interface({ module, debug }) {
                     title={item.schedule ? (set ? "Breaks as this schedule runs" : "Break as this schedule runs") : set ? "Breaks whenever it is called" : "Break whenever it is called"}
                     onClick={() => debug.toggleBreakpoint(key)} />
                 ) : <i aria-hidden="true" />)}
-                <CodeLink module={module} line={item.line}><code>{item.visibility} {item.kind} {item.name}</code>{item.schedule && <BevyTag>schedule</BevyTag>}</CodeLink>
+                {breakable && item.kind === "fn"
+                  ? <FunctionLink module={module} line={item.line} functionKey={key} onOpen={onOpenFunction}><code>{item.visibility} {item.kind} {item.name}</code></FunctionLink>
+                  : <CodeLink module={module} line={item.line}><code>{item.visibility} {item.kind} {item.name}</code>{item.schedule && <BevyTag>schedule</BevyTag>}</CodeLink>}
                 {item.summary && <span>{item.summary}</span>}
                 {systems?.length > 0 && (
                   <ol className="schedule-systems">
@@ -67,7 +80,7 @@ export function systemsOf(module, schedules) {
 }
 
 // Those systems, each with the dot that sets a breakpoint in it.
-export function Systems({ module, debug, systems }) {
+export function Systems({ module, debug, systems, onOpenFunction }) {
   return (
     <ul className="code-list interface-list">
       {systems.map((system) => {
@@ -79,9 +92,7 @@ export function Systems({ module, debug, systems }) {
               aria-label={`${set ? "Remove the breakpoint on" : "Break in"} ${system.name}`}
               title={set ? "Breaks whenever it runs" : "Break whenever it runs"}
               onClick={() => debug.toggleBreakpoint(key)} />
-            {system.line
-              ? <CodeLink module={module} line={system.line}><code>fn {system.name}</code><BevyTag>system</BevyTag></CodeLink>
-              : <code>fn {system.name}<BevyTag>system</BevyTag></code>}
+            <FunctionLink module={module} line={system.line} functionKey={key} onOpen={onOpenFunction}><code>fn {system.name}</code><BevyTag>system</BevyTag></FunctionLink>
             {system.schedule && <span>Run by {typeLabel(system.schedule)}{accessText(system) ? `; ${accessText(system)}` : ""}</span>}
           </li>
         );

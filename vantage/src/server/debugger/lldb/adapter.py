@@ -476,6 +476,20 @@ class FrameView:
             parameter = parameters.GetValueAtIndex(index)
             name = parameter.GetName() or ""
             self.explore(parameter, name, name in mutable_parameters, 0, found)
+            # A reference leading to none of the workspace's structures: what
+            # it refers to, so a step can tell whether it changed that.
+            if any(node["path"] == name or node["path"].startswith(name + ".") for node in found.values()):
+                continue
+            kind = parameter.GetType()
+            target = parameter.Dereference() if kind.IsPointerType() or kind.IsReferenceType() else None
+            if target is not None and target.IsValid() and language.readable(target.GetType()) \
+                    and target.GetLoadAddress() not in (0, lldb.LLDB_INVALID_ADDRESS):
+                type_name = target.GetTypeName() or ""
+                found[f"{target.GetLoadAddress():x}:{type_name}"] = {
+                    "key": f"{target.GetLoadAddress():x}:{type_name}", "type": type_name, "module": None, "path": name,
+                    "value": target, "address": target.GetLoadAddress(),
+                    "side": "inout" if name in mutable_parameters else "input", "uses": [],
+                }
         # What its code uses of each: the uses whose path leads into it.
         for use in facts.get("uses", []):
             path = ".".join(use["path"])
@@ -547,7 +561,17 @@ class FrameView:
             "event": "frame", "index": index, "function": frame.GetFunctionName(),
             "module": self.session.module_of(frame), "file": entry.GetFileSpec().fullpath, "line": entry.GetLine(),
             "nodes": [self.shown(node, value=render(node["value"])) for node in nodes.values()],
+            "parameters": self.parameters(frame),
         }, **self.session.described(thread, index), event="frame")
+
+    @staticmethod
+    def parameters(frame):
+        """The frame's parameters, in order, each with its value."""
+        parameters = frame.GetVariables(True, False, False, True)
+        return [
+            {"name": value.GetName() or "", "type": value.GetTypeName() or "", "value": render(value)}
+            for value in (parameters.GetValueAtIndex(index) for index in range(parameters.GetSize()))
+        ]
 
     def step(self, thread, index):
         """Runs the frame at `index` to its return, and tells what its
