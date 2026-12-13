@@ -38,15 +38,18 @@ export function staticName(name) {
 
 // The view's nodes: the function's inputs (its parameters, as its
 // signature writes them), its output, and below it, after a step, its side
-// effects: what it did to the world (resources inserted or removed,
-// components added to or removed from entities), and the GPU resources it
-// made, wrote or destroyed. Stopped in it
+// effects: what it did to the world (resources inserted, removed or
+// changed, components added to, removed from or changed on entities), and
+// the GPU resources it made, wrote or destroyed. Stopped in it
 // (`frame`), each input has its value, and after a step (`stepped`) is
 // changed if what it leads to changed; the output has what it returned.
 export function functionNodes(frame, stepped, signature) {
   const shown = stepped && frame && stepped.index === frame.index ? stepped : null;
   const structures = shown?.nodes ?? frame?.nodes ?? [];
   const parameters = frame?.parameters ?? [];
+  // What a plugin says the step changed in place (bevy's change ticks), by
+  // type: told on the input it came through, else as a side effect.
+  const written = new Set((shown?.world?.effects ?? []).filter((effect) => effect.status === "changed").map((effect) => effect.type));
   const inputs = signature?.inputs ?? parameters.map((parameter) => ({ name: parameter.name, type: parameter.type }));
   const nodes = inputs.map((input) => {
     // The names a parameter binds: its own, or a pattern's (`(a, b)`).
@@ -54,10 +57,12 @@ export function functionNodes(frame, stepped, signature) {
     const own = structures.filter((node) => names.has(node.path.split(".")[0]));
     const values = parameters.filter((parameter) => names.has(parameter.name)).map((parameter) => ({ ...parameter.value, name: parameter.name }));
     const changes = own.flatMap((node) => node.changes ?? []);
+    const writes = own.filter((node) => written.has(node.type)).map((node) => node.type);
     return {
       key: `input:${input.name}`, kind: "input", side: "input", label: input.name.replace(/^mut /, ""), names: [...names],
       detail: signature ? input.type : typeLabel(input.type), type: values[0]?.type ?? input.type,
-      values, structures: own, uses: own.flatMap((node) => node.uses ?? []), changes, changed: changes.length > 0,
+      values, structures: own, uses: own.flatMap((node) => node.uses ?? []), changes, writes,
+      changed: changes.length > 0 || writes.length > 0,
     };
   });
   // Stepped to its return, it made its output, read or not.
@@ -69,10 +74,13 @@ export function functionNodes(frame, stepped, signature) {
       detail: done ? "returned" : "returns", type: returned?.type ?? signature.output, value: returned, changed: done,
     });
   }
-  // What it did to the world (a plugin's: bevy's), by component type.
+  // What it did to the world (a plugin's: bevy's), by component type; not
+  // a change through an input, which its arrow shows (a system's `ResMut<T>`).
+  const throughInputs = new Set(structures.map((node) => node.type));
   for (const effect of shown?.world?.effects ?? []) {
+    if (effect.status === "changed" && throughInputs.has(effect.type)) continue;
     nodes.push({
-      key: `world:${effect.type}`, kind: "world", side: "effect", label: typeLabel(effect.type),
+      key: `world:${effect.type}:${effect.status}`, kind: "world", side: "effect", label: typeLabel(effect.type),
       detail: effect.detail, type: effect.type, status: effect.status,
     });
   }

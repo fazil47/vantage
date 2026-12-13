@@ -282,6 +282,14 @@ export function FunctionSidebar({ pick, debug, workspace, frame, subject, signat
           </ul>
         </Section>
       )}
+      {node.writes?.length > 0 && (
+        <Section title="Written by the step">
+          <p className="empty-copy">
+            bevy recorded a write to {node.writes.map((type, index) => <span key={type}>{index > 0 && ", "}<code>{typeLabel(type)}</code></span>)} through
+            it (its change detection: a mutable borrow){node.changes?.length ? "." : ", though its value reads the same."}
+          </p>
+        </Section>
+      )}
       {node.changes?.length > 0 && (
         <Section title="Changed by the step">
           <ul className="debug-flows">

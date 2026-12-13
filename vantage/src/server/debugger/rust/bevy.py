@@ -9,7 +9,11 @@ when its label is that one.
 A step of a function (to its return) tells what it did to the world, as
 side effects: resources inserted or removed, and components added to or
 removed from entities (spawning and despawning them included), from each
-component's count of entities before and after. A system's `Commands` do
+component's count of entities before and after; and resources and
+components changed in place, from bevy's change ticks: a value whose
+changed tick the step rewrote was changed during it (by bevy's measure:
+written through a `ResMut` or `&mut`, whether or not its value differs;
+one written again with the tick it already had cannot be told apart). A system's `Commands` do
 nothing yet: what they queue is applied when its schedule applies its
 systems' deferred work, so a step of the schedule shows it.
 
@@ -58,6 +62,16 @@ def elements(vector):
     """A `Vec` as its elements, as Rust's formatters list them."""
     listed = vector.GetSyntheticValue()
     return listed if listed.IsValid() else vector
+
+
+def pointer(value):
+    """The address a pointer wrapper (`NonNull`, `ThinArrayPtr`) holds."""
+    value = value.GetNonSyntheticValue()
+    for _ in range(8):
+        if value.GetType().IsPointerType() or not value.GetNumChildren():
+            break
+        value = value.GetChildAtIndex(0).GetNonSyntheticValue()
+    return value.GetValueAsUnsigned()
 
 
 def tuple_field(value):
@@ -331,7 +345,53 @@ class Plugin:
                 counts[number] = counts.get(number, 0) + entities
             if marker in ids:
                 resources.update(number for number in ids if number != marker)
-        return {"world": tuple_field(child(world, "id")).GetValueAsUnsigned(), "counts": counts, "resources": resources}
+        return {"world": tuple_field(child(world, "id")).GetValueAsUnsigned(), "counts": counts, "resources": resources,
+                "ticks": self.ticks(world)}
+
+    def words(self, address, count, size):
+        """`count` little-endian unsigned numbers of `size` bytes at `address`."""
+        if not address or not count or not size:
+            return []
+        error = lldb.SBError()
+        raw = self.session.process.ReadMemory(address, count * size, error) or b""
+        return [int.from_bytes(raw[at:at + size], "little") for at in range(0, len(raw), size)]
+
+    def entities(self, vector):
+        """A `Vec` of entities (or of their indices) as numbers, raw."""
+        size = vector.GetType().GetTemplateArgumentType(0).GetByteSize()
+        return self.words(pointer(child(vector, "buf")), child(vector, "len").GetValueAsUnsigned(), size)
+
+    def ticks(self, world):
+        """When each value of each component (resources included) was last
+        changed, by (component id, entity): from each table's columns, its
+        rows its entities, and each sparse set's."""
+        found = {}
+
+        def column(number, value, entities):
+            changed = self.words(pointer(child(value, "changed_ticks")), len(entities), 4)
+            for entity, tick in zip(entities, changed):
+                found[(number, entity)] = tick
+
+        tables = elements(child(world, "storages", "tables", "tables"))
+        for index in range(min(tables.GetNumChildren(), MAX_ARCHETYPES)):
+            table = tables.GetChildAtIndex(index)
+            entities = self.entities(child(table, "entities"))
+            columns = child(table, "columns")
+            ids = self.words(child(columns, "indices", "data_ptr").GetValueAsUnsigned(),
+                             min(child(columns, "indices", "length").GetValueAsUnsigned(), MAX_COMPONENTS), 8)
+            first = child(columns, "dense", "data_ptr")
+            kind = first.GetType().GetPointeeType()
+            for at, number in enumerate(ids):
+                value = self.target.CreateValueFromAddress(
+                    "column", lldb.SBAddress(first.GetValueAsUnsigned() + at * kind.GetByteSize(), self.target), kind)
+                column(number, value, entities)
+        sets = child(world, "storages", "sparse_sets", "sets")
+        ids = elements(child(sets, "indices"))
+        dense = elements(child(sets, "dense"))
+        for at in range(min(dense.GetNumChildren(), ids.GetNumChildren(), MAX_COMPONENTS)):
+            store = dense.GetChildAtIndex(at)
+            column(tuple_field(ids.GetChildAtIndex(at)).GetValueAsUnsigned(), child(store, "dense"), self.entities(child(store, "entities")))
+        return found
 
     def stepping(self, thread, index):
         """What each world the step can change holds as it begins: those
@@ -376,7 +436,9 @@ class Plugin:
         event["world"] = {"effects": effects}
 
     def effects(self, before, after):
-        """What changed from census `before` to `after` of one world."""
+        """What changed from census `before` to `after` of one world: what
+        was added and removed, then what was changed in place (a value
+        there before and after, its changed tick rewritten)."""
         names = self.names.get(after["world"], {})
         effects = []
         for number in sorted(set(before["counts"]) | set(after["counts"])):
@@ -391,6 +453,18 @@ class Plugin:
                 count = abs(now - was)
                 detail = f"{'added to' if now > was else 'removed from'} {count} {'entity' if count == 1 else 'entities'}"
             effects.append({"type": name or f"component {number}", "detail": detail, "status": "created" if now > was else "removed"})
+        rewritten = {}
+        for key, tick in after["ticks"].items():
+            if key in before["ticks"] and before["ticks"][key] != tick:
+                rewritten[key[0]] = rewritten.get(key[0], 0) + 1
+        resources = before["resources"] | after["resources"]
+        if rewritten:
+            for number, count in sorted(rewritten.items()):
+                name = names.get(number)
+                if name == IS_RESOURCE:
+                    continue
+                detail = "resource changed" if number in resources else f"changed on {count} {'entity' if count == 1 else 'entities'}"
+                effects.append({"type": name or f"component {number}", "detail": detail, "status": "changed"})
         return effects
 
     def world_id(self, system):

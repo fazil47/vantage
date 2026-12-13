@@ -59,16 +59,22 @@ describe("the debugger view", () => {
   it("shows a step's result on the frame it stepped: inputs changed, what it returned, its side effects below", async () => {
     const { functionNodes, functionPlaces } = await import("./FunctionView.jsx");
     const stepped = {
-      index: 0, nodes: [{ ...frame.nodes[1], changed: true, changes: [{ path: "commands.queue", before: "0", after: "1" }] }],
+      index: 0, nodes: [frame.nodes[0], { ...frame.nodes[1], changed: true, changes: [{ path: "commands.queue", before: "0", after: "1" }] }, frame.nodes[2]],
       returned: { name: "", type: "core::result::Result<(), Box<dyn Error>>", value: "Ok(())" },
       gpu: { resources: { t: { kind: "texture", label: "Surface texture" }, b: { kind: "buffer", label: "Vertices" } }, step: { created: ["b"], modified: ["t"], pending: [] } },
-      world: { effects: [{ type: "app::UiPassDone", detail: "resource inserted", status: "created" }, { type: "app::Particle", detail: "removed from 3 entities", status: "removed" }] },
+      world: { effects: [
+        { type: "app::UiPassDone", detail: "resource inserted", status: "created" }, { type: "app::Particle", detail: "removed from 3 entities", status: "removed" },
+        { type: "app::Score", detail: "resource changed", status: "changed" },
+        // Through an input: its arrow shows it.
+        { type: "bevy_ecs::system::commands::Commands", detail: "resource changed", status: "changed" },
+        { type: "renderer_wgpu::resources::RenderDevice", detail: "resource changed", status: "changed" },
+      ] },
     };
     const nodes = functionNodes(frame, stepped, signature);
     expect(nodes.map((node) => [node.label, node.side, Boolean(node.changed), node.status])).toEqual([
-      ["input", "input", false, undefined], ["commands", "input", true, undefined], ["self", "input", false, undefined],
+      ["input", "input", true, undefined], ["commands", "input", true, undefined], ["self", "input", false, undefined],
       ["Result<(), Box<dyn Error>>", "output", true, undefined],
-      ["UiPassDone", "effect", false, "created"], ["Particle", "effect", false, "removed"],
+      ["UiPassDone", "effect", false, "created"], ["Particle", "effect", false, "removed"], ["Score", "effect", false, "changed"],
       ["Vertices", "effect", false, "created"], ["Surface texture", "effect", false, "changed"],
     ]);
     expect(functionPlaces(nodes, 200).get("gpu:t").y).toBeGreaterThan(0);
