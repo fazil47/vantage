@@ -9,6 +9,7 @@ import { functionNodes } from "./FunctionView.jsx";
 import { accessText, functionName, typeLabel } from "./debugNames.js";
 import { BevyTag } from "./BevyIcon.jsx";
 import VertexView from "./VertexView.jsx";
+import { conditionText, kindOf, opsFor, pathsIn, takesValue } from "./conditions.js";
 
 function Section({ title, children }) {
   return (
@@ -106,6 +107,58 @@ function Origin({ origin }) {
   );
 }
 
+// The conditions on function `functionKey`'s breakpoint that are on input
+// `node`, and a form to add one: a place in the input picked from its
+// tree (its value's, stopped in the function; else the input alone), how
+// to compare it, and with what.
+function BreakWhen({ node, functionKey, debug }) {
+  const all = debug.state.conditions[functionKey] ?? [];
+  const paths = node.values?.length
+    ? node.values.flatMap((value) => pathsIn(value, value.name))
+    : [{ path: [node.label], type: node.detail, kind: kindOf(node.detail) }];
+  const roots = new Set(paths.map((place) => place.path[0]));
+  const mine = all.filter((condition) => roots.has(condition.path[0]));
+  const [at, setAt] = useState(0);
+  const [op, setOp] = useState("");
+  const [value, setValue] = useState("");
+  const place = paths[Math.min(at, paths.length - 1)];
+  const ops = opsFor(place?.kind);
+  const shownOp = ops.some(([candidate]) => candidate === op) ? op : ops[0][0];
+  const add = (event) => {
+    event.preventDefault();
+    debug.setConditions(functionKey, [...all, { path: place.path, op: shownOp, value: takesValue(shownOp) ? value : "" }]);
+    setValue("");
+  };
+  return (
+    <Section title="Break when">
+      {mine.length > 0 && (
+        <ul className="condition-list">
+          {mine.map((condition) => (
+            <li key={conditionText(condition)}>
+              <code>{conditionText(condition)}</code>
+              <button type="button" className="debug-link" aria-label={`Remove ${conditionText(condition)}`}
+                onClick={() => debug.setConditions(functionKey, all.filter((other) => other !== condition))}>remove</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="condition-form" onSubmit={add}>
+        <select aria-label="Where" value={Math.min(at, paths.length - 1)} onChange={(event) => setAt(Number(event.target.value))}>
+          {paths.map((candidate, index) => <option key={candidate.path.join(".")} value={index}>{candidate.path.join(".")}</option>)}
+        </select>
+        <select aria-label="How" value={shownOp} onChange={(event) => setOp(event.target.value)}>
+          {ops.map(([candidate, words]) => <option key={candidate} value={candidate}>{words}</option>)}
+        </select>
+        {takesValue(shownOp) && <input aria-label="Value" required value={value} onChange={(event) => setValue(event.target.value)} />}
+        <button type="submit">Add</button>
+      </form>
+      {!debug.state.breakpoints.has(functionKey) && <p className="empty-copy">Its breakpoint is off: adding a condition sets it.</p>}
+      {mine.length > 1 && <p className="empty-copy">It stops only when all of them hold.</p>}
+      {!node.values?.length && <p className="empty-copy">Stopped in it, its fields can be picked too.</p>}
+    </Section>
+  );
+}
+
 // A link to a line of a module's code.
 function LineLink({ module, line, children }) {
   return <a className="code-link" href={routes.code(module, { line: line - 1 })}>{children}</a>;
@@ -117,6 +170,7 @@ function LineLink({ module, line, children }) {
 // or a side effect, a GPU resource a step made, wrote or destroyed; or, for
 // the function itself, where it is and, stopped in it, what it was given.
 export function FunctionSidebar({ pick, debug, workspace, frame, subject, signature }) {
+  const functionKey = subject ? `${subject.module}#${subject.name}` : null;
   const { stepped, stop } = debug.state;
   const [memoryOf, setMemoryOf] = useState(null);
   const onMemory = (value) => {
@@ -214,6 +268,7 @@ export function FunctionSidebar({ pick, debug, workspace, frame, subject, signat
         {node.type && node.type !== node.detail && node.type !== node.label && <p className="debug-value-type">{node.type}</p>}
         {originOf(node, workspace, gpu) && <Origin origin={originOf(node, workspace, gpu)} />}
       </header>
+      {node.kind === "input" && functionKey && <BreakWhen node={node} functionKey={functionKey} debug={debug} />}
       {node.uses?.length > 0 && (
         <Section title="Used by its code">
           <ul className="debug-functions">

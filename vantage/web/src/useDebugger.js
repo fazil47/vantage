@@ -17,6 +17,8 @@ export const initialDebugState = {
   // `@address:type` (stop when a method runs on that instance, this run
   // only).
   breakpoints: new Set(),
+  // The conditions on function breakpoints, by key (see `conditions.js`).
+  conditions: {},
   memory: null,
   // Instances read in full at this stop, by their key.
   values: {},
@@ -49,6 +51,8 @@ export function debugReducer(state, event) {
   switch (event.event) {
     case "breakpoints":
       return { ...state, breakpoints: new Set(event.breakpoints) };
+    case "conditions":
+      return { ...state, conditions: event.conditions ?? {} };
     case "idle":
       return { ...state, status: "idle" };
     case "building":
@@ -175,6 +179,15 @@ export function useDebugger() {
       else keys.add(key);
       api("/api/debug/breakpoints", { method: "PUT", body: JSON.stringify({ breakpoints: [...keys] }) })
         .catch((error) => dispatch({ event: "error", message: error.message }));
+    }, [state.breakpoints]),
+    // The conditions on function `key`'s breakpoint, set with it on.
+    setConditions: useCallback((key, conditions) => {
+      api("/api/debug/conditions", { method: "PUT", body: JSON.stringify({ key, conditions }) })
+        .catch((error) => dispatch({ event: "error", message: error.message }));
+      if (conditions.length > 0 && !state.breakpoints.has(key)) {
+        api("/api/debug/breakpoints", { method: "PUT", body: JSON.stringify({ breakpoints: [...state.breakpoints, key] }) })
+          .catch((error) => dispatch({ event: "error", message: error.message }));
+      }
     }, [state.breakpoints]),
   };
 }

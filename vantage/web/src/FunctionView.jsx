@@ -12,6 +12,7 @@ import { api } from "./api.js";
 import { resourceName } from "./GpuView.jsx";
 import { BevyTag } from "./BevyIcon.jsx";
 import { frameName, typeLabel } from "./debugNames.js";
+import { chipText, conditionText } from "./conditions.js";
 
 const NODE_HEIGHT = 42;
 const NODE_GAP = 14;
@@ -52,7 +53,7 @@ export function functionNodes(frame, stepped, signature) {
     const values = parameters.filter((parameter) => names.has(parameter.name)).map((parameter) => ({ ...parameter.value, name: parameter.name }));
     const changes = own.flatMap((node) => node.changes ?? []);
     return {
-      key: `input:${input.name}`, kind: "input", side: "input", label: input.name.replace(/^mut /, ""),
+      key: `input:${input.name}`, kind: "input", side: "input", label: input.name.replace(/^mut /, ""), names: [...names],
       detail: signature ? input.type : typeLabel(input.type), type: values[0]?.type ?? input.type,
       values, structures: own, uses: own.flatMap((node) => node.uses ?? []), changes, changed: changes.length > 0,
     };
@@ -161,6 +162,8 @@ export default function FunctionView({ debug, frame, subject, signature, picked,
   const { stepped, stop } = debug.state;
   const shownIndex = frame?.index;
   const nodes = useMemo(() => functionNodes(frame, stepped, signature), [frame, stepped, signature]);
+  // The conditions on its breakpoint, each shown on its input's arrow.
+  const conditions = (subject && debug.state.conditions?.[`${subject.module}#${subject.name}`]) ?? [];
   const name = frame ? frameName(frame) : subject?.name ?? "";
   const place = frame
     ? (frame.schedule ? "schedule" : `${frame.file?.split("/").pop()}:${frame.line}`)
@@ -266,6 +269,17 @@ export default function FunctionView({ debug, frame, subject, signature, picked,
             <span>{name}</span>
             <span className="function-centre-place">{place}</span>
           </div>
+          {nodes.map((node) => {
+            const place = places.get(node.key);
+            const own = node.side === "input" ? conditions.filter((condition) => node.names.includes(condition.path[0])) : [];
+            if (!place || !own.length) return null;
+            return (
+              <div key={`conditions:${node.key}`} className="function-conditions"
+                style={{ left: (place.x + place.w / 2 - functionWidth / 2) / 2, top: place.y / 2 }}>
+                {own.map((condition) => <code key={conditionText(condition)} title={conditionText(condition)}>{chipText(condition)}</code>)}
+              </div>
+            );
+          })}
           {nodes.map((node) => {
             const place = places.get(node.key);
             if (!place) return null;

@@ -24,12 +24,14 @@ Commands:
   {"cmd": "start", "program", "args", "cwd", "regions", "skip", "output",
    "functions", "function_breakpoints"}
   {"cmd": "breakpoints", "function_breakpoints":
-   [{"file", "lines"}], "step_function_breakpoints": [{"file", "lines"}]
+   [{"file", "lines", "conditions"?: [{"path", "op", "value"}]}]
+   (with conditions, it stops only when all hold; see `holds`),
+   "step_function_breakpoints": [{"file", "lines"}]
    (those of them the module view shows: a step_frame stops only there),
    "line_breakpoints": [{"file", "line"}],
    "schedule_breakpoints": [...]}  (for a plugin: bevy's schedules' labels)
   {"cmd": "step", "kind": "over" | "into" | "out"}  a line, from a stop
-  {"cmd": "frame", "index"}  the debugger view of a frame of the stack
+  {"cmd": "frame", "index"}  the function view of a frame of the stack
   {"cmd": "step_frame", "index"}  runs that frame to its return, and tells
                        what its data structures were and are
   {"cmd": "continue"}  to the next breakpoint
@@ -888,6 +890,12 @@ class Session:
         # Those the module view shows: the only ones a step of a function
         # in the debugger view stops at (see `why_stop`).
         self.step_functions = self.placed(command.get("step_function_breakpoints", []))
+        # The conditions on function breakpoints, by breakpoint number: one
+        # with some stops only when all of them hold (see `holds`).
+        self.conditions = {}
+        for place in command.get("function_breakpoints", []):
+            for number in self.placed([place]) if place.get("conditions") else ():
+                self.conditions[number] = place["conditions"]
         # Set by `enable`, on the thread running the program, as lldb wants.
         self.wanted_lines = {(os.path.realpath(place["file"]), place["line"]) for place in command.get("line_breakpoints", [])}
         self.wants = command
@@ -930,9 +938,64 @@ class Session:
         if not shown_only and any(number in self.lines.values() for number in numbers):
             return "line"
         functions = self.step_functions if shown_only else self.wanted_functions
-        if any(number in functions for number in numbers):
+        hit = [number for number in numbers if number in functions]
+        # Each one's conditions read, so `changed` sees every call.
+        if any([self.holds(number, thread.GetFrameAtIndex(0)) for number in hit]):
             return "function"
         return None
+
+    def holds(self, number, frame):
+        """Whether the conditions on function breakpoint `number` all hold
+        in `frame`, the function's, entered."""
+        return all([self.condition(number, condition, frame) for condition in getattr(self, "conditions", {}).get(number, [])])
+
+    def condition(self, number, condition, frame):
+        """Whether `condition` holds in `frame`: the value at its path (a
+        parameter, then fields by the names the page shows them by),
+        compared as its `op` says with its `value`."""
+        path, op, wanted = condition.get("path") or [""], condition.get("op", ""), str(condition.get("value", ""))
+        parameters = frame.GetVariables(True, False, False, True)
+        value = next((parameter for parameter in (parameters.GetValueAtIndex(index) for index in range(parameters.GetSize()))
+                      if parameter.GetName() == path[0]), lldb.SBValue())
+        for name in path[1:]:
+            if not value.IsValid():
+                break
+            value = next((child for child in (value.GetChildAtIndex(index) for index in range(value.GetNumChildren(MAX_CHILDREN)))
+                          if child.GetName() == name), lldb.SBValue())
+        if not value.IsValid():
+            return False
+        if op == "changed":
+            seen = getattr(self, "seen", None)
+            if seen is None:
+                seen = self.seen = {}
+            now = json.dumps(render(value), sort_keys=True)
+            before = seen.get((number, tuple(path)))
+            seen[(number, tuple(path))] = now
+            return before is not None and before != now
+        text = value.GetSummary() or value.GetValue() or ""
+        if op in ("==", "!=", "<", "<=", ">", ">="):
+            try:
+                number_now, number_wanted = float(value.GetValue()), float(wanted)
+            except (TypeError, ValueError):
+                return False
+            return {"==": number_now == number_wanted, "!=": number_now != number_wanted, "<": number_now < number_wanted,
+                    "<=": number_now <= number_wanted, ">": number_now > number_wanted, ">=": number_now >= number_wanted}[op]
+        if op in ("true", "false"):
+            return text == op
+        if op == "equals":
+            return text in (wanted, f'"{wanted}"')
+        if op == "contains":
+            return wanted in text
+        if op in ("len ==", "len <", "len >", "empty"):
+            count = value.GetNumChildren()
+            if op == "empty":
+                return count == 0
+            try:
+                limit = int(wanted)
+            except ValueError:
+                return False
+            return {"len ==": count == limit, "len <": count < limit, "len >": count > limit}[op]
+        return False
 
     def module_of(self, frame):
         entry = frame.GetLineEntry()

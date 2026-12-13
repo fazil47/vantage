@@ -18,7 +18,7 @@ use std::process::Stdio;
 use std::sync::Mutex as StdMutex;
 
 use anyhow::{Context, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -107,6 +107,11 @@ pub(super) struct Debugger {
     /// and `module#schedule:Label`, to stop as the schedule labelled by its
     /// type `Label` runs (bevy's, which its plugin places).
     breakpoints: StdMutex<BTreeSet<String>>,
+    /// The conditions of function breakpoints, by key: a function's
+    /// breakpoint with some stops only when all of them hold. Kept beside
+    /// the breakpoints (see `conditions_file`), and kept for a key while its
+    /// breakpoint is off, for when it is set again.
+    conditions: StdMutex<Conditions>,
     /// The run's last stop at a breakpoint or pause, which a step's place
     /// goes over for a page opening later (see `latest_stop`).
     last_stop: StdMutex<Option<Value>>,
@@ -156,7 +161,16 @@ impl Debugger {
                     .collect()
             })
             .unwrap_or_default();
+        let conditions = saved
+            .as_deref()
+            .map(|path| {
+                saved_conditions(&conditions_file(path))
+                    .remove(&workspace_key(&root))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
         Self {
+            conditions: StdMutex::new(conditions),
             saved,
             root,
             session: Mutex::new(None),
@@ -287,6 +301,46 @@ impl Debugger {
         }
     }
 
+    pub(super) fn conditions(&self) -> Conditions {
+        self.conditions
+            .lock()
+            .expect("debugger conditions")
+            .clone()
+    }
+
+    /// Sets the conditions of the function breakpoint `key` (none: it
+    /// stops on every call), keeps them for the next server, and tells the
+    /// page and a running program.
+    pub(super) async fn set_conditions(
+        &self,
+        key: String,
+        conditions: Vec<Condition>,
+    ) -> anyhow::Result<()> {
+        let all = {
+            let mut all = self.conditions.lock().expect("debugger conditions");
+            if conditions.is_empty() {
+                all.remove(&key);
+            } else {
+                all.insert(key, conditions);
+            }
+            all.clone()
+        };
+        self.publish(json!({ "event": "conditions", "conditions": all }));
+        if let Some(path) = &self.saved {
+            let path = conditions_file(path);
+            let mut saved = saved_conditions(&path);
+            saved.insert(workspace_key(&self.root), all);
+            saved.retain(|_, conditions| !conditions.is_empty());
+            super::storage::atomic_write(&path, &serde_json::to_string_pretty(&saved)?)?;
+        }
+        if let Some(session) = self.session.lock().await.as_mut() {
+            let mut command = self.adapter_breakpoints();
+            command["cmd"] = json!("breakpoints");
+            send(session, command).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn set_breakpoints(&self, keys: BTreeSet<String>) -> anyhow::Result<()> {
         *self.breakpoints.lock().expect("debugger breakpoints") = keys.clone();
         self.publish(json!({ "event": "breakpoints", "breakpoints": keys }));
@@ -332,7 +386,20 @@ impl Debugger {
             .copied()
             .collect::<Vec<_>>();
         let step_functions = rust::function_places(&regions, &step_functions);
-        let functions = rust::function_places(&regions, &functions);
+        // Each function's places with the conditions on its breakpoint.
+        let conditions = self.conditions();
+        let functions = functions
+            .iter()
+            .flat_map(|key| {
+                let mut places = rust::function_places(&regions, std::slice::from_ref(key));
+                if let Some(conditions) = conditions.get(&format!("{}#{}", key.0, key.1)) {
+                    for place in &mut places {
+                        place["conditions"] = json!(conditions);
+                    }
+                }
+                places
+            })
+            .collect::<Vec<_>>();
         let lines = lines
             .into_iter()
             .filter_map(|(module, name)| {
@@ -542,6 +609,36 @@ pub(super) fn functions(regions: &[CodeRegion], module: &str) -> Vec<FunctionDef
     rust::functions(regions, module)
 }
 
+/// A condition on a function breakpoint: where in the function's
+/// parameters (`["input", "device"]`, the names the page shows the values'
+/// fields by), how it is compared (`==`, `!=`, `<`, `<=`, `>`, `>=`,
+/// `true`, `false`, `equals`, `contains`, `len ==`, `len <`, `len >`,
+/// `empty`, `changed`; see the adapter's `holds`), and with what.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Condition {
+    pub(super) path: Vec<String>,
+    pub(super) op: String,
+    #[serde(default)]
+    pub(super) value: String,
+}
+
+/// The conditions of each function breakpoint, by key.
+pub(super) type Conditions = std::collections::BTreeMap<String, Vec<Condition>>;
+
+/// Where the conditions are kept: beside the breakpoints' file.
+fn conditions_file(breakpoints: &Path) -> PathBuf {
+    breakpoints.with_file_name("conditions.json")
+}
+
+/// Every workspace's saved conditions, by folder; none if the file is
+/// missing or unreadable.
+fn saved_conditions(path: &Path) -> std::collections::BTreeMap<String, Conditions> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
 /// Every workspace's saved breakpoints, by folder; none if the file is
 /// missing or unreadable.
 fn saved_breakpoints(path: &Path) -> std::collections::BTreeMap<String, BTreeSet<String>> {
@@ -636,6 +733,32 @@ mod tests {
         assert_eq!(line_number("L12"), Some(12));
         assert_eq!(line_number("Graph::render"), None);
         assert_eq!(line_number("Load"), None);
+    }
+
+    #[tokio::test]
+    async fn keeps_a_breakpoints_conditions_for_the_next_server_and_hands_them_to_the_adapter() {
+        let folder = tempfile::tempdir().unwrap();
+        let saved = folder.path().join("breakpoints.json");
+        let condition = Condition {
+            path: vec!["input".to_owned(), "count".to_owned()],
+            op: ">".to_owned(),
+            value: "3".to_owned(),
+        };
+        let debugger = Debugger::new(PathBuf::from("/a"), Some(saved.clone()));
+        debugger
+            .set_conditions("app#draw".to_owned(), vec![condition.clone()])
+            .await
+            .unwrap();
+        let again = Debugger::new(PathBuf::from("/a"), Some(saved.clone()));
+        assert_eq!(again.conditions()["app#draw"], [condition]);
+        assert!(
+            Debugger::new(PathBuf::from("/b"), Some(saved))
+                .conditions()
+                .is_empty()
+        );
+        // None: it stops on every call again.
+        again.set_conditions("app#draw".to_owned(), Vec::new()).await.unwrap();
+        assert!(again.conditions().is_empty());
     }
 
     #[tokio::test]

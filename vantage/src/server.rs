@@ -376,6 +376,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/debug/start", post(debug_start))
         .route("/api/debug/command", post(debug_command))
         .route("/api/debug/breakpoints", put(debug_breakpoints))
+        .route("/api/debug/conditions", put(debug_conditions))
         .route("/api/debug/functions", get(debug_functions))
         .route("/api/files", get(list_files))
         .route("/api/search", post(search))
@@ -558,6 +559,29 @@ async fn debug_breakpoints(
         .set_breakpoints(body.breakpoints)
         .await
         .map_err(|error| ApiError::internal("setting breakpoints", error))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+struct DebugConditions {
+    /// A function breakpoint's key, `module#name`.
+    key: String,
+    conditions: Vec<debugger::Condition>,
+}
+
+/// Sets the conditions on a function's breakpoint: it stops only when all
+/// of them hold.
+async fn debug_conditions(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AuthQuery>,
+    Json(body): Json<DebugConditions>,
+) -> ApiResult<StatusCode> {
+    state.authorize(&query.token)?;
+    state
+        .debugger
+        .set_conditions(body.key, body.conditions)
+        .await
+        .map_err(|error| ApiError::internal("setting conditions", error))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -887,8 +911,8 @@ async fn debug_output(
     Ok(state.debugger.output())
 }
 
-/// The debugger's events as JSON: first where the program is and the
-/// breakpoints, then everything that happens.
+/// The debugger's events as JSON: first the breakpoints and their
+/// conditions and where the program is, then everything that happens.
 async fn debug_events(
     State(state): State<Arc<AppState>>,
     Query(query): Query<AuthQuery>,
@@ -897,7 +921,9 @@ async fn debug_events(
     let (latest, receiver) = state.debugger.subscribe();
     let breakpoints =
         serde_json::json!({ "event": "breakpoints", "breakpoints": state.debugger.breakpoints() });
-    let first = tokio_stream::iter(std::iter::once(breakpoints).chain(latest));
+    let conditions =
+        serde_json::json!({ "event": "conditions", "conditions": state.debugger.conditions() });
+    let first = tokio_stream::iter([breakpoints, conditions].into_iter().chain(latest));
     let stream = first
         .chain(BroadcastStream::new(receiver).filter_map(Result::ok))
         .map(|event| Ok(Event::default().data(event.to_string())));
