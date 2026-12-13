@@ -1,8 +1,8 @@
 // The debugger view: one function of the stack in the centre, with the data
 // structures it was given around it (see `FrameView` in the lldb adapter):
-// on the left those only lent to it, below those it can change, on the
-// right what it outputs (and, after a step, what it returned and the GPU
-// resources the step made or wrote). Blue lines run into it from what its
+// on the left those only lent to it, above those it can change, on the
+// right what it outputs (and, after a step, the GPU resources the step made
+// or wrote), and below, after a step, what it returned. Blue lines run into it from what its
 // code uses; a step to its return turns a structure it changed purple, the
 // line running out to it. The stack's frames are listed in a corner; one
 // picked becomes the centre, and Step runs it to its return.
@@ -15,7 +15,8 @@ import { frameName, typeLabel } from "./debugNames.js";
 const NODE_HEIGHT = 42;
 const NODE_GAP = 14;
 const FUNCTION_HEIGHT = 56;
-// How far the side columns are from the function, and the row below it.
+// How far the side columns are from the function, and the rows above and
+// below it.
 const SIDE_GAP = 200;
 const BELOW_GAP = 150;
 const width = (text) => Math.ceil(7.3 * text.length) + 28;
@@ -31,7 +32,7 @@ export function functionNodes(frame, stepped) {
     ...node, kind: "structure", label: typeLabel(node.type), detail: node.path,
   }));
   if (shown?.returned) {
-    nodes.push({ key: "returned", kind: "returned", side: "output", label: typeLabel(shown.returned.type) || "returned", detail: "returned", value: shown.returned, changed: true });
+    nodes.push({ key: "returned", kind: "returned", side: "returned", label: typeLabel(shown.returned.type) || "returned", detail: "returned", value: shown.returned, changed: true });
   }
   const gpu = shown?.gpu;
   if (gpu?.step) {
@@ -71,14 +72,19 @@ export function functionPlaces(nodes, functionWidth) {
   };
   column(nodes.filter((node) => node.side === "input"), "left");
   column(nodes.filter((node) => node.side === "output"), "right");
-  const below = nodes.filter((node) => node.side === "inout");
-  const widths = below.map((node) => Math.max(width(node.label), width(node.detail ?? "") - 10));
-  const total = widths.reduce((sum, w) => sum + w, 0) + Math.max(0, below.length - 1) * 40;
-  let x = -total / 2;
-  below.forEach((node, index) => {
-    places.set(node.key, { x: x + widths[index] / 2, y: FUNCTION_HEIGHT / 2 + BELOW_GAP, w: widths[index], h: NODE_HEIGHT });
-    x += widths[index] + 40;
-  });
+  // A row centred on the function, at height `y`.
+  const row = (members, y) => {
+    const widths = members.map((node) => Math.max(width(node.label), width(node.detail ?? "") - 10));
+    const total = widths.reduce((sum, w) => sum + w, 0) + Math.max(0, members.length - 1) * 40;
+    let x = -total / 2;
+    members.forEach((node, index) => {
+      places.set(node.key, { x: x + widths[index] / 2, y, w: widths[index], h: NODE_HEIGHT });
+      x += widths[index] + 40;
+    });
+  };
+  // What it can change, above it; what it returned, below it.
+  row(nodes.filter((node) => node.side === "inout"), -(FUNCTION_HEIGHT / 2 + BELOW_GAP));
+  row(nodes.filter((node) => node.side === "returned"), FUNCTION_HEIGHT / 2 + BELOW_GAP);
   return places;
 }
 

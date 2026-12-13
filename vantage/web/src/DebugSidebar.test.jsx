@@ -34,13 +34,13 @@ describe("the debugger view", () => {
     ],
   };
 
-  it("puts what is only lent on the left, what it can change below, and its output on the right", async () => {
+  it("puts what is only lent on the left, what it can change above, and its output on the right", async () => {
     const { functionNodes, functionPlaces } = await import("./FunctionView.jsx");
     const nodes = functionNodes(frame, null);
     const places = functionPlaces(nodes, 200);
     expect(places.get("a").x).toBeLessThan(0);
     expect(places.get("b").x).toBeGreaterThan(0);
-    expect(places.get("c").y).toBeGreaterThan(0);
+    expect(places.get("c").y).toBeLessThan(0);
     expect(nodes.map((node) => node.label)).toEqual(["RenderDevice", "Commands", "Graph"]);
   });
 
@@ -53,8 +53,11 @@ describe("the debugger view", () => {
     };
     const nodes = functionNodes(frame, stepped);
     expect(nodes.map((node) => [node.label, node.side, Boolean(node.changed)])).toEqual([
-      ["Commands", "output", true], ["Result", "output", true], ["Surface texture", "output", true],
+      ["Commands", "output", true], ["Result", "returned", true], ["Surface texture", "output", true],
     ]);
+    // What it returned goes below it.
+    const { functionPlaces } = await import("./FunctionView.jsx");
+    expect(functionPlaces(nodes, 200).get("returned").y).toBeGreaterThan(0);
     // Another frame than the one stepped shows its own structures.
     expect(functionNodes({ ...frame, index: 3 }, stepped)).toHaveLength(3);
   });
