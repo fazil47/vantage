@@ -120,7 +120,7 @@ export default function DebugBar({ debug, onSelectModule, stepping = false, line
         <button type="button" className={showOutput ? "toggle active" : "toggle"} aria-pressed={showOutput} onClick={() => setShowOutput(!showOutput)}>Output</button>
         {stepping && stopped && steppable(state) && (
           <button type="button" onClick={() => debug.stepFrame(state.frame.index)}
-            title="Run the function shown to its return; what it changed turns purple">Step</button>
+            title="Run the function shown to its return, stopping only at breakpoints the module view shows; what it changed turns purple">Step function</button>
         )}
         {/* After a step of a system: on until its commands are applied. */}
         {stepping && stopped && state.stepped?.system && !state.stepped.applied && !state.stepped.interrupted && (

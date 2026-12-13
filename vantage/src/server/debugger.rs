@@ -117,6 +117,11 @@ pub(super) struct Debugger {
     /// as `frame`): shown, though the function has left the stack, until
     /// the program runs on, so a page opening later shows it too.
     last_step: StdMutex<Option<Value>>,
+    /// The breakpoint keys the module view can set (its visible functions,
+    /// systems, schedules): the debugger view's step of a function stops
+    /// only at those, not at what the editor alone sets (a line's, a
+    /// private function's).
+    shown: StdMutex<BTreeSet<String>>,
     /// The latest `schedule` event of each schedule seen this run (a
     /// plugin's: its systems), by label, for pages opening later.
     schedules: StdMutex<std::collections::BTreeMap<String, Value>>,
@@ -164,6 +169,7 @@ impl Debugger {
             regions: StdMutex::new(Vec::new()),
             last_stop: StdMutex::new(None),
             last_step: StdMutex::new(None),
+            shown: StdMutex::new(BTreeSet::new()),
             schedules: StdMutex::new(std::collections::BTreeMap::new()),
             runs: std::sync::atomic::AtomicU64::new(0),
             folder: StdMutex::new(None),
@@ -318,6 +324,13 @@ impl Debugger {
         let (lines, functions): (Vec<_>, Vec<_>) = places
             .into_iter()
             .partition(|(_, name)| line_number(name).is_some());
+        let shown = self.shown.lock().expect("debugger shown breakpoints").clone();
+        let step_functions = functions
+            .iter()
+            .filter(|(module, name)| shown.contains(&format!("{module}#{name}")))
+            .copied()
+            .collect::<Vec<_>>();
+        let step_functions = rust::function_places(&regions, &step_functions);
         let functions = rust::function_places(&regions, &functions);
         let lines = lines
             .into_iter()
@@ -328,6 +341,7 @@ impl Debugger {
             .collect::<Vec<_>>();
         json!({
             "function_breakpoints": functions,
+            "step_function_breakpoints": step_functions,
             "line_breakpoints": lines,
             "schedule_breakpoints": schedules,
         })
@@ -339,9 +353,11 @@ impl Debugger {
         self: &std::sync::Arc<Self>,
         target: Target,
         regions: Vec<CodeRegion>,
+        shown: BTreeSet<String>,
     ) -> anyhow::Result<()> {
         self.stop().await;
         *self.regions.lock().expect("debugger regions") = regions.clone();
+        *self.shown.lock().expect("debugger shown breakpoints") = shown;
         let label = target.label();
         self.publish(json!({ "event": "building", "target": label }));
         let folder = tempfile::tempdir()?;

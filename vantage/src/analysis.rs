@@ -216,6 +216,27 @@ impl Workspace {
         self.programs.contains(name)
     }
 
+    /// The breakpoints the module view can set, by their keys (see the
+    /// debugger's): each Rust module's visible functions and bevy systems,
+    /// and its bevy schedules.
+    pub(crate) fn module_view_breakpoints(&self) -> BTreeSet<String> {
+        self.modules
+            .iter()
+            .filter(|module| module.language == model::Language::Rust)
+            .flat_map(|module| {
+                module.items.iter().filter_map(move |item| {
+                    if item.schedule {
+                        Some(format!("{}#schedule:{}", module.id, item.name))
+                    } else if item.kind == "fn" && (!item.visibility.is_empty() || item.system) {
+                        Some(format!("{}#{}", module.id, item.name))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect()
+    }
+
     /// Where each Rust module's code is (see `CodeRegion`), to tell which
     /// module a line of the running program belongs to.
     pub(crate) fn code_regions(&self) -> Vec<CodeRegion> {

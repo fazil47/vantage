@@ -516,11 +516,12 @@ async fn debug_start(
         }
     };
     let regions = model.workspace.code_regions();
+    let shown = model.workspace.module_view_breakpoints();
     drop(model);
     // Building can take a while; its progress and outcome arrive as events.
     let debugger = state.debugger.clone();
     tokio::spawn(async move {
-        let _ = debugger.start(target, regions).await;
+        let _ = debugger.start(target, regions, shown).await;
     });
     Ok(StatusCode::ACCEPTED)
 }

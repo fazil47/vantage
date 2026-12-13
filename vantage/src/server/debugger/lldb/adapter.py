@@ -24,7 +24,8 @@ Commands:
   {"cmd": "start", "program", "args", "cwd", "regions", "skip", "output",
    "functions", "function_breakpoints"}
   {"cmd": "breakpoints", "function_breakpoints":
-   [{"file", "lines"}],
+   [{"file", "lines"}], "step_function_breakpoints": [{"file", "lines"}]
+   (those of them the module view shows: a step_frame stops only there),
    "line_breakpoints": [{"file", "line"}],
    "schedule_breakpoints": [...]}  (for a plugin: bevy's schedules' labels)
   {"cmd": "step", "kind": "over" | "into" | "out"}  a line, from a stop
@@ -580,7 +581,7 @@ class FrameView:
                 continue
             if thread.GetStopReason() == lldb.eStopReasonPlanComplete:
                 break
-            why = session.why_stop(thread)
+            why = session.why_stop(thread, shown_only=True)
             if why is not None:
                 interrupted = why
                 break
@@ -667,7 +668,7 @@ class FrameView:
                     break
                 if reason == lldb.eStopReasonBreakpoint and session.plugin_stop(thread):
                     continue
-                why = session.why_stop(thread)
+                why = session.why_stop(thread, shown_only=True)
                 if why is not None:
                     interrupted = why
                     break
@@ -941,17 +942,26 @@ class Session:
     def want(self, command):
         """The breakpoints the page set (see the commands): which function
         breakpoints stop, and the lines."""
-        self.wanted_functions = set()
-        for number, function in self.functions.items():
-            for place in command.get("function_breakpoints", []):
-                first, last = place["lines"]
-                if os.path.realpath(place["file"]) == function["file"] and first <= function["line"] <= last:
-                    self.wanted_functions.add(number)
+        self.wanted_functions = self.placed(command.get("function_breakpoints", []))
+        # Those the module view shows: the only ones a step of a function
+        # in the debugger view stops at (see `why_stop`).
+        self.step_functions = self.placed(command.get("step_function_breakpoints", []))
         # Set by `enable`, on the thread running the program, as lldb wants.
         self.wanted_lines = {(os.path.realpath(place["file"]), place["line"]) for place in command.get("line_breakpoints", [])}
         self.wants = command
         for plugin in getattr(self, "plugins", []):
             plugin_call(plugin, "want", command)
+
+    def placed(self, places):
+        """The function breakpoints (their numbers) in `places`: functions'
+        files and line ranges."""
+        found = set()
+        for number, function in self.functions.items():
+            for place in places:
+                first, last = place["lines"]
+                if os.path.realpath(place["file"]) == function["file"] and first <= function["line"] <= last:
+                    found.add(number)
+        return found
 
     def enable(self):
         for breakpoints in self.breakpoints.values():
@@ -965,17 +975,20 @@ class Session:
         for place in self.wanted_lines - set(self.lines):
             self.lines[place] = self.target.BreakpointCreateByLocation(place[0], place[1]).GetID()
 
-    def why_stop(self, thread):
+    def why_stop(self, thread, shown_only=False):
         """Why a stop at the workspace's breakpoints is one to report: a
         line's breakpoint (`line`) or a function's (`function`); None if it
-        is no stop of either."""
+        is no stop of either. `shown_only`, for a step of a function in the
+        debugger view: only the module view's breakpoints count, not lines'
+        or private functions' the editor set, which the step runs past."""
         reason = thread.GetStopReason()
         numbers = []
         if reason == lldb.eStopReasonBreakpoint:
             numbers = [thread.GetStopReasonDataAtIndex(index) for index in range(0, thread.GetStopReasonDataCount(), 2)]
-        if any(number in self.lines.values() for number in numbers):
+        if not shown_only and any(number in self.lines.values() for number in numbers):
             return "line"
-        if any(number in self.wanted_functions for number in numbers):
+        functions = self.step_functions if shown_only else self.wanted_functions
+        if any(number in functions for number in numbers):
             return "function"
         return None
 
