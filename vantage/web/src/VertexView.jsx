@@ -58,7 +58,8 @@ export default function VertexView({ id, buffers, readBuffer }) {
             <label>
               <input type="checkbox" checked={attribute.on} disabled={!attribute.format.type}
                 onChange={(event) => set(attribute.location, { on: event.target.checked })} />
-              <code>@location({attribute.location})</code> <span className="debug-value-type">{attribute.format.name}{attribute.perInstance ? " · per instance" : ""}</span>
+              {attribute.name && <code>{attribute.name}</code>}
+              <span className="debug-value-type">@location({attribute.location})</span> <span className="debug-value-type">{attribute.format.name}{attribute.perInstance ? " · per instance" : ""}</span>
             </label>
             <select value={attribute.as} disabled={!attribute.on} onChange={(event) => set(attribute.location, { as: event.target.value })}>
               <option value="position">position</option>

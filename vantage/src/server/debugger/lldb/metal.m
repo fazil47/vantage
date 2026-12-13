@@ -351,6 +351,64 @@ static void hookResource(id object) {
 // --- Device ----------------------------------------------------------------
 
 
+// The names Metal source gives each vertex function's inputs: by location
+// (`name [[attribute(n)]]`, in the struct `<function>Input`), and, where
+// the function reads its vertex buffers itself (as naga writes them for
+// wgpu, `name = unpack…(vb_<buffer>_elem.data[<offset>], …)`), by buffer
+// index and byte offset (`<buffer>:<offset>`). By library and function
+// name, then by function once one is made.
+static NSMutableDictionary<NSString *, NSDictionary *> *libraryInputs = nil;
+static NSMutableDictionary<NSString *, NSDictionary *> *inputNames = nil;
+
+static NSDictionary *inputsInSource(NSString *source) {
+    NSMutableDictionary *functions = [NSMutableDictionary dictionary];
+    NSRange all = NSMakeRange(0, source.length);
+    NSRegularExpression *structs = [NSRegularExpression regularExpressionWithPattern:@"struct\\s+(\\w+?)Input\\s*\\{([^}]*)\\}" options:0 error:nil];
+    NSRegularExpression *fields = [NSRegularExpression regularExpressionWithPattern:@"(\\w+)\\s*\\[\\[\\s*attribute\\(\\s*(\\d+)\\s*\\)\\s*\\]\\]" options:0 error:nil];
+    for (NSTextCheckingResult *found in [structs matchesInString:source options:0 range:all]) {
+        NSString *body = [source substringWithRange:[found rangeAtIndex:2]];
+        NSMutableDictionary *names = [NSMutableDictionary dictionary];
+        for (NSTextCheckingResult *field in [fields matchesInString:body options:0 range:NSMakeRange(0, body.length)]) {
+            names[[@"loc:" stringByAppendingString:[body substringWithRange:[field rangeAtIndex:2]]]] = [body substringWithRange:[field rangeAtIndex:1]];
+        }
+        if (names.count) functions[[source substringWithRange:[found rangeAtIndex:1]]] = names;
+    }
+    NSRegularExpression *vertices = [NSRegularExpression regularExpressionWithPattern:@"vertex\\s+\\w+\\s+(\\w+)\\s*\\(" options:0 error:nil];
+    NSRegularExpression *pulls = [NSRegularExpression regularExpressionWithPattern:@"(\\w+)\\s*=\\s*unpack\\w*\\(\\s*vb_(\\d+)_elem\\.data\\[(\\d+)\\]" options:0 error:nil];
+    NSArray<NSTextCheckingResult *> *entries = [vertices matchesInString:source options:0 range:all];
+    for (NSUInteger at = 0; at < entries.count; at++) {
+        NSUInteger from = entries[at].range.location;
+        NSUInteger to = at + 1 < entries.count ? entries[at + 1].range.location : source.length;
+        NSString *function = [source substringWithRange:[entries[at] rangeAtIndex:1]];
+        NSMutableDictionary *names = [functions[function] mutableCopy] ?: [NSMutableDictionary dictionary];
+        for (NSTextCheckingResult *pull in [pulls matchesInString:source options:0 range:NSMakeRange(from, to - from)]) {
+            NSString *key = [NSString stringWithFormat:@"%@:%@", [source substringWithRange:[pull rangeAtIndex:2]], [source substringWithRange:[pull rangeAtIndex:3]]];
+            names[key] = [source substringWithRange:[pull rangeAtIndex:1]];
+        }
+        if (names.count) functions[function] = names;
+    }
+    return functions;
+}
+
+static void hookLibrary(id library) {
+    Class cls = object_getClass(library);
+    id (^named)(id, NSString *, id) = ^id(id self, NSString *name, id function) {
+        if (function) {
+            @synchronized(inputNames) {
+                NSDictionary *names = libraryInputs[ref(self)][name];
+                if (names) inputNames[ref(function)] = names;
+            }
+        }
+        return function;
+    };
+    hook(cls, @selector(newFunctionWithName:), ^id(id self, NSString *name) {
+        return named(self, name, ((id (*)(id, SEL, NSString *))original(self, @selector(newFunctionWithName:)))(self, @selector(newFunctionWithName:), name));
+    });
+    hook(cls, @selector(newFunctionWithName:constantValues:error:), ^id(id self, NSString *name, id values, NSError **error) {
+        return named(self, name, ((id (*)(id, SEL, NSString *, id, NSError **))original(self, @selector(newFunctionWithName:constantValues:error:)))(self, @selector(newFunctionWithName:constantValues:error:), name, values, error));
+    });
+}
+
 // A render pipeline's vertex layout: each attribute's format (an
 // MTLVertexFormat), offset and buffer index, and each buffer's stride and
 // step function; nil if it reads no vertex buffers.
@@ -359,10 +417,21 @@ static NSDictionary *describePipeline(id state, MTLRenderPipelineDescriptor *des
     if (!vertices) return nil;
     NSMutableArray *attributes = [NSMutableArray array];
     NSMutableDictionary *layouts = [NSMutableDictionary dictionary];
+    // The vertex function's names for its inputs, by location: Metal's
+    // reflection has them for some functions, the shader's source for others.
+    NSMutableDictionary<NSString *, NSString *> *names = [NSMutableDictionary dictionary];
+    @synchronized(inputNames) {
+        [names addEntriesFromDictionary:inputNames[ref(descriptor.vertexFunction)] ?: @{}];
+    }
+    for (MTLVertexAttribute *input in descriptor.vertexFunction.vertexAttributes ?: @[]) {
+        if (input.name) names[[NSString stringWithFormat:@"loc:%lu", (unsigned long)input.attributeIndex]] = input.name;
+    }
     for (NSUInteger index = 0; index < 31; index++) {
         MTLVertexAttributeDescriptor *attribute = vertices.attributes[index];
         if (attribute.format == MTLVertexFormatInvalid) continue;
-        [attributes addObject:@{@"location": @(index), @"format": @(attribute.format), @"offset": @(attribute.offset), @"buffer": @(attribute.bufferIndex)}];
+        [attributes addObject:@{@"location": @(index), @"format": @(attribute.format), @"offset": @(attribute.offset), @"buffer": @(attribute.bufferIndex),
+                                @"name": names[[NSString stringWithFormat:@"loc:%lu", (unsigned long)index]]
+                                    ?: names[[NSString stringWithFormat:@"%lu:%lu", (unsigned long)attribute.bufferIndex, (unsigned long)attribute.offset]] ?: @""}];
         MTLVertexBufferLayoutDescriptor *layout = vertices.layouts[attribute.bufferIndex];
         layouts[[NSString stringWithFormat:@"%lu", (unsigned long)attribute.bufferIndex]] =
             @{@"stride": @(layout.stride), @"step": @(layout.stepFunction)};
@@ -373,6 +442,16 @@ static NSDictionary *describePipeline(id state, MTLRenderPipelineDescriptor *des
 
 static void hookDevice(id<MTLDevice> device) {
     Class cls = object_getClass(device);
+    hook(cls, @selector(newLibraryWithSource:options:error:), ^id(id self, NSString *source, id options, NSError **error) {
+        id library = ((id (*)(id, SEL, NSString *, id, NSError **))original(self, @selector(newLibraryWithSource:options:error:)))(self, @selector(newLibraryWithSource:options:error:), source, options, error);
+        if (library && source) {
+            hookLibrary(library);
+            @synchronized(inputNames) {
+                libraryInputs[ref(library)] = inputsInSource(source);
+            }
+        }
+        return library;
+    });
     hook(cls, @selector(newRenderPipelineStateWithDescriptor:error:), ^id(id self, MTLRenderPipelineDescriptor *descriptor, NSError **error) {
         id state = ((id (*)(id, SEL, MTLRenderPipelineDescriptor *, NSError **))original(self, @selector(newRenderPipelineStateWithDescriptor:error:)))(self, @selector(newRenderPipelineStateWithDescriptor:error:), descriptor, error);
         NSDictionary *described = state ? describePipeline(state, descriptor) : nil;
@@ -874,6 +953,8 @@ __attribute__((constructor)) static void start(void) {
     inflight = [NSMutableSet set];
     draws = [NSMutableDictionary dictionary];
     bound = [NSMutableDictionary dictionary];
+    libraryInputs = [NSMutableDictionary dictionary];
+    inputNames = [NSMutableDictionary dictionary];
     hookLayers();
     @autoreleasepool {
         // Every device the program can get: the default, and the others.

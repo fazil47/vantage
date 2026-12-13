@@ -286,7 +286,8 @@ class Gpu:
             buffers.append({
                 "id": bound[0], "offset": bound[1], "stride": layout["stride"], "perInstance": layout["step"] == 2,
                 "attributes": [
-                    {"location": attribute["location"], "format": vertex_format(attribute["format"]), "offset": attribute["offset"]}
+                    {"location": attribute["location"], "name": attribute.get("name") or None,
+                     "format": vertex_format(attribute["format"]), "offset": attribute["offset"]}
                     for attribute in pipeline["attributes"] if str(attribute["buffer"]) == index
                 ],
             })
