@@ -303,6 +303,9 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     window.history.replaceState(window.history.state, "", url);
   }, []);
   const [instancePick, setInstancePick] = useState(null);
+  // Another function shown (a frame of the stack picked, a new stop): its
+  // sidebar starts at the function.
+  useEffect(() => setInstancePick(null), [debug.state.frame?.index, debug.state.frame?.function]);
   // The instances stay shown while the program runs on, as the last stop
   // left them (dimmed), so the view never changes but when switched.
   const showInstances = debugging && Boolean(stop) && view === "debugger";

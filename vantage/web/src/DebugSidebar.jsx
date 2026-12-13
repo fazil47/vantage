@@ -189,7 +189,9 @@ export function FunctionSidebar({ pick, debug, workspace }) {
       </>
     );
   }
-  if (!node) return <p className="empty-copy">Not in this view any more.</p>;
+  // What was picked is not in this function's view (another function is
+  // shown, or the step left it out): the function, then.
+  if (!node) return <FunctionSidebar pick="function" debug={debug} workspace={workspace} />;
   const sides = { input: "Lent to it", inout: "It can change it", output: "Its output" };
   return (
     <>
