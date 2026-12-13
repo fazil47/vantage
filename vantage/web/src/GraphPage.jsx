@@ -234,6 +234,29 @@ function graphStyle() {
       },
     },
     {
+      // A call on the module call stack, while debugging: dashed, apart from
+      // the modules' dependency lines, numbered with its place on the stack.
+      selector: "edge.debug-call",
+      style: {
+        label: "data(number)",
+        "font-family": "IBM Plex Mono, ui-monospace, monospace",
+        "font-size": 14,
+        "font-weight": 700,
+        color: color("--surface"),
+        "text-background-color": color("--accent"),
+        "text-background-opacity": 1,
+        "text-background-padding": "4px",
+        "text-background-shape": "round-rectangle",
+        "line-color": color("--accent"),
+        "target-arrow-color": color("--accent"),
+        width: 2.5,
+        "line-style": "dashed",
+        "line-dash-pattern": [6, 5],
+        opacity: 0.85,
+        "z-index": 997,
+      },
+    },
+    {
       // Where control is, while debugging: a ring over the module's node
       // that glides to the next one on each stop.
       selector: "node#debug-cursor",
@@ -425,6 +448,31 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     graph.nodes().removeClass("breakpoint");
     for (const key of breakpoints) graph.getElementById(debugNode(workspace, key.split("#")[0]) ?? "").addClass("breakpoint");
   }, [workspace, breakpoints, readyGraph]);
+
+  // The module call stack, while stopped: a dashed arrow from each caller's
+  // module to its callee's, numbered with the callee's place on the stack,
+  // 1 where control is. Not in a batch: Cytoscape leaves elements added in
+  // one unstyled.
+  useEffect(() => {
+    const graph = graphRef.current;
+    if (!graph || readyGraph !== graph) return;
+    graph.remove("edge.debug-call");
+    const stack = stop?.stack ?? [];
+    const node = (id) => graph.getElementById(debugNode(workspace, id) ?? "");
+    const numbers = new Map();
+    stack.forEach((frame, index) => {
+      const caller = stack[index + 1];
+      if (!caller) return;
+      const [from, to] = [node(caller.module), node(frame.module)];
+      if (from.empty() || to.empty() || from.same(to)) return;
+      const id = `debug-call-${from.id()}-${to.id()}`;
+      if (!numbers.has(id)) numbers.set(id, { source: from.id(), target: to.id(), places: [] });
+      numbers.get(id).places.push(index + 1);
+    });
+    for (const [id, { source, target, places }] of numbers) {
+      graph.add({ group: "edges", classes: "debug-call", data: { id, source, target, number: places.join(", ") } });
+    }
+  }, [workspace, stop, readyGraph]);
 
   // Where control is, while debugging: the ring glides from the module it
   // was on to the next, then pulses, so a stop in the same module shows too.
