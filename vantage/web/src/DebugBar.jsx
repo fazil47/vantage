@@ -122,11 +122,6 @@ export default function DebugBar({ debug, onSelectModule, stepping = false, line
           <button type="button" onClick={() => debug.stepFrame(state.frame.index)}
             title="Run the function shown to its return, stopping only at breakpoints the module view shows; what it changed turns purple">Step function</button>
         )}
-        {/* After a step of a system: on until its commands are applied. */}
-        {stepping && stopped && state.stepped?.system && !state.stepped.applied && !state.stepped.interrupted && (
-          <button type="button" onClick={debug.applyDeferred}
-            title="Run on until its schedule applies what this system's Commands queued; what that changed turns purple">Apply its commands</button>
-        )}
         {lines && stopped && (
           <>
             <button type="button" onClick={() => debug.step("over")} title="Run this line, calls and all">Step over</button>

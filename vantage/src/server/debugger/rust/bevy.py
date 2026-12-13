@@ -6,7 +6,7 @@ order and what each declares it reads and writes; the system a schedule
 runs is marked as one. A breakpoint on a schedule stops in `Schedule::run`
 when its label is that one. A system's `Commands` are its output: what it
 queues is applied later, when its schedule applies its systems' deferred
-work, which the page can run on to after a step of it.
+work.
 
 bevy names a component's type only with its `debug` feature, so the names
 of what systems access come from watching registration: bevy chooses a
@@ -26,8 +26,6 @@ vantage = None
 # starts its name.
 CONSTRUCTORS = ("19ComponentDescriptor3new", "19ComponentDescriptor12new_non_send")
 CONSTRUCTOR_NAME = "<bevy_ecs::component::info::ComponentDescriptor>::new"
-# What marks a system's `apply_deferred` in a symbol's mangled name.
-DEFERRED = "14apply_deferred"
 WORLD = "bevy_ecs::world::World"
 REGISTRATOR = "bevy_ecs::component::register::ComponentsRegistrator"
 # The function that runs a schedule.
@@ -99,7 +97,6 @@ class Plugin:
         # types) the page set breakpoints on, each schedule seen with its
         # systems, and how many runs in a row showed no new one.
         self.run = None
-        self.appliers = []
         self.wanted = set()
         self.schedules = {}
         self.quiet = 0
@@ -138,10 +135,6 @@ class Plugin:
             for index in range(module.GetNumSymbols()):
                 symbol = module.GetSymbolAtIndex(index)
                 mangled = symbol.GetMangledName()
-                if mangled and DEFERRED in mangled:
-                    # A system's `apply_deferred`, by its demangled name.
-                    self.appliers.append((symbol.GetName() or "", symbol.GetStartAddress()))
-                    continue
                 if not mangled or not any(marker in mangled for marker in CONSTRUCTORS):
                     continue
                 if not (symbol.GetName() or "").startswith(CONSTRUCTOR_NAME):
@@ -276,23 +269,6 @@ class Plugin:
                 "writes": sorted(names[number] for number in writes if number in names),
             })
         return found
-
-    def deferred_target(self, thread):
-        """What a system's deferred work changes: the world its schedule
-        runs on (the `world` of the `Schedule::run` below it)."""
-        for frame in thread:
-            if (frame.GetFunctionName() or "").startswith(RUN):
-                world = frame.FindVariable("world")
-                if world.IsValid():
-                    return world.Dereference() if world.GetType().IsPointerType() or world.GetType().IsReferenceType() else world
-        return None
-
-    def deferred(self, function):
-        """Breakpoints where the system running `function` has its deferred
-        work (what its `Commands` queued) applied: its `apply_deferred`,
-        which bevy names after the function it runs."""
-        return [self.target.BreakpointCreateBySBAddress(address) for name, address in self.appliers
-                if "FunctionSystem<" in name and f", {function}> as " in name]
 
     def world_id(self, system):
         """The id of the world a system was readied with (in its state)."""

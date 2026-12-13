@@ -162,8 +162,6 @@ export function useDebugger() {
     // frame to its return.
     showFrame: useCallback((index) => post("/api/debug/command", { cmd: "frame", index }), [post]),
     stepFrame: useCallback((index) => post("/api/debug/command", { cmd: "stepframe", index }), [post]),
-    // After a step of a system to its return, on until its commands are applied.
-    applyDeferred: useCallback(() => post("/api/debug/command", { cmd: "applydeferred" }), [post]),
     stop: useCallback(() => post("/api/debug/command", { cmd: "stop" }), [post]),
     // The function last stepped to its return, shown again (see `returned`).
     showReturned: useCallback(() => dispatch({ event: "show-returned" }), []),

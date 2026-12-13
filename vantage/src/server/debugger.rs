@@ -63,9 +63,6 @@ pub(super) enum Request {
     StepFrame {
         index: u64,
     },
-    /// After a step of a system to its return, run on until the work it
-    /// deferred (bevy's commands) is applied, telling what that changed.
-    ApplyDeferred,
     /// Read an instance in full: the value of type `type` at `address`,
     /// answered as a `value` event with `key`.
     Value {
@@ -488,10 +485,6 @@ impl Debugger {
             Request::StepFrame { index } => {
                 self.publish(json!({ "event": "running" }));
                 json!({ "cmd": "step_frame", "index": index })
-            }
-            Request::ApplyDeferred => {
-                self.publish(json!({ "event": "running" }));
-                json!({ "cmd": "apply_deferred" })
             }
             Request::Value { address, kind, key } => {
                 json!({ "cmd": "value", "address": address, "type": kind, "key": key })
