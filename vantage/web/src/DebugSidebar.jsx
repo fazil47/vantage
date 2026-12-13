@@ -163,7 +163,6 @@ export function FunctionSidebar({ pick, debug, workspace }) {
     // Not one stepped to its return, whose place on the stack the caller now has.
     const returnedShown = Boolean(debug.state.returned) && stepped === debug.state.returned.stepped;
     const top = !returnedShown && stop?.frames?.[0]?.index === frame.index;
-    const interrupted = stepped?.index === frame.index && stepped.interrupted;
     return (
       <>
         <header className="properties-heading">
@@ -174,10 +173,6 @@ export function FunctionSidebar({ pick, debug, workspace }) {
           </p>
           <div className="debug-actions">
             <a className="button-link" href={routes.code(frame.module, { line: frame.line - 1 })} title="This line in the editor, to step from">Open in code</a>
-            {interrupted && (
-              <a className="button-link" href={routes.code(stepped.at.module, { line: stepped.at.line - 1 })}
-                title={`Where the step stopped, at a breakpoint in ${shortFunction(stepped.at.function, stepped.at.module)}`}>Open where it stopped</a>
-            )}
           </div>
         </header>
         {top && (

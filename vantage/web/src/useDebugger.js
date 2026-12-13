@@ -77,12 +77,15 @@ export function debugReducer(state, event) {
     case "frame":
       return { ...state, frame: event, stepped: null };
     case "stepped": {
+      // Stopped short by a breakpoint, the view goes where it stopped (the
+      // stop that follows), as a debugger does.
+      if (event.interrupted) return { ...state, stepped: null, keepStep: false, returned: null };
       // The function stepped: the one shown, or for a page opening later,
       // the one the server kept with the step (`frame`).
       const frame = event.frame ?? state.frame;
       return {
         ...state, frame, stepped: event, keepStep: true, textures: {}, buffers: {},
-        returned: event.interrupted ? null : { frame, stepped: event },
+        returned: { frame, stepped: event },
       };
     }
     case "show-returned":

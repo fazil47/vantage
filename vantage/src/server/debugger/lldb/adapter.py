@@ -611,7 +611,11 @@ class FrameView:
         for plugin in session.plugins:
             plugin_call(plugin, "stop", event)
         send(event)
-        session.report_step(thread)
+        # Stopped short by a breakpoint: a stop at it, as any other.
+        if interrupted:
+            session.report(thread, interrupted)
+        else:
+            session.report_step(thread)
 
 
     def compared(self, nodes, before, kinds):
@@ -690,7 +694,11 @@ class FrameView:
         for plugin in session.plugins:
             plugin_call(plugin, "stop", event)
         send(event)
-        session.report_step(thread)
+        # Stopped short by a breakpoint: a stop at it, as any other.
+        if interrupted:
+            session.report(thread, interrupted)
+        else:
+            session.report_step(thread)
 
 
 class Plugin:

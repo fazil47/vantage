@@ -61,8 +61,13 @@ describe("a function stepped to its return", () => {
     state = debugReducer(state, { event: "show-returned" });
     expect(state.frame).toBe(frame);
     expect(debugReducer(state, { event: "running" }).returned).toBe(null);
-    const interrupted = debugReducer({ ...initialDebugState, frame }, { event: "stepped", interrupted: true });
+    // Stopped short by a breakpoint: the view follows the stop to where it is.
+    let interrupted = debugReducer({ ...initialDebugState, frame, stop: { crossing: "function" } }, { event: "stepped", interrupted: "function" });
     expect(interrupted.returned).toBe(null);
+    const there = { index: 0, function: "app::ui", nodes: [] };
+    interrupted = debugReducer(interrupted, { event: "stopped", crossing: "step", frames: [there], view: there });
+    expect(interrupted.frame).toBe(there);
+    expect(interrupted.stepped).toBe(null);
   });
 });
 
