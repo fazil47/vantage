@@ -4,6 +4,7 @@ import { api, routes, WORKSPACE } from "./api.js";
 import Markdown from "./Markdown.jsx";
 import { NoteSync } from "./noteSync.js";
 import useHelixSetting from "./helixSetting.js";
+import LocationPicker from "./LocationPicker.jsx";
 import PierreEditor from "./PierreEditor.jsx";
 
 // Where the editor's caret is in `text`, as an offset: the head of its primary selection.
@@ -55,7 +56,9 @@ function DrawingDialog({ onClose, onCreate, busy, error }) {
 // A note: Markdown with embedded drawings, edited in Source mode with the
 // source pages' editor (Helix included), or read in Preview mode. `NoteSync`
 // holds the note and saves and reloads it.
-export default function NotePage({ moduleId, filename, folder, workspaceRevision }) {
+// `notes`, the workspace's by subject, for `space f`; `space /` searches them.
+export default function NotePage({ moduleId, filename, folder, notes = {}, workspaceRevision }) {
+  const [picker, setPicker] = useState(null);
   const [mode, setMode] = useState("preview");
   const [drawingDialog, setDrawingDialog] = useState(false);
   const [drawingBusy, setDrawingBusy] = useState(false);
@@ -156,9 +159,21 @@ export default function NotePage({ moduleId, filename, folder, workspaceRevision
       sync.discard();
     } else if (command.type === "navigate") {
       return "notes have no language server";
+    } else if (command.type === "filePicker" || command.type === "globalSearch") {
+      // Notes only: the workspace's files are the Files view's.
+      setPicker(command.type);
     }
     return undefined;
   }, [sync, saveContent, leave, openDrawing]);
+
+  // Another note, saving this one first if it needs it.
+  const openNote = useCallback(async (subject, file) => {
+    setPicker(null);
+    if (subject === moduleId && file === filename) return;
+    if (sync.dirty && !(await saveContent())) return;
+    leaving.current = true;
+    window.location.assign(routes.note(subject, file));
+  }, [sync, saveContent, moduleId, filename]);
 
   useEffect(() => {
     const keydown = (event) => {
@@ -269,6 +284,28 @@ export default function NotePage({ moduleId, filename, folder, workspaceRevision
         <div className="preview-shell">
           <Markdown module={moduleId} document={filename}>{content}</Markdown>
         </div>
+      )}
+      {picker === "filePicker" && (
+        <LocationPicker
+          title="Notes"
+          locations={Object.entries(notes).flatMap(([subject, list]) => list.map((note) => ({
+            path: subject === WORKSPACE ? note.filename : `${subject}/${note.filename}`, preview: note.title,
+            line: 0, character: 0, note: [subject, note.filename],
+          })))}
+          openable={() => true}
+          label={(location) => location.path}
+          onPick={(location) => openNote(...location.note)}
+          onClose={() => setPicker(null)}
+        />
+      )}
+      {picker === "globalSearch" && (
+        <LocationPicker
+          title="Search the notes"
+          search={(query) => api("/api/search", { method: "POST", body: JSON.stringify({ query, scope: "notes" }) })}
+          openable={() => true}
+          onPick={(location) => openNote(...location.note)}
+          onClose={() => setPicker(null)}
+        />
       )}
       {drawingDialog && (
         <DrawingDialog

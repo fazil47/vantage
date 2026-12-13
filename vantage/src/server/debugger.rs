@@ -324,7 +324,11 @@ impl Debugger {
         let (lines, functions): (Vec<_>, Vec<_>) = places
             .into_iter()
             .partition(|(_, name)| line_number(name).is_some());
-        let shown = self.shown.lock().expect("debugger shown breakpoints").clone();
+        let shown = self
+            .shown
+            .lock()
+            .expect("debugger shown breakpoints")
+            .clone();
         let step_functions = functions
             .iter()
             .filter(|(module, name)| shown.contains(&format!("{module}#{name}")))

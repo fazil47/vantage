@@ -36,3 +36,14 @@ describe("linkedPath", () => {
     expect(linkedPath(files, "b", null)).toBe(null);
   });
 });
+
+describe("matches", () => {
+  it("is smart-case, as yazi's filter and find are", async () => {
+    const { matches } = await import("./FilesPage.jsx");
+    expect(matches("render_graph", "graph")).toBe(true);
+    expect(matches("RenderGraph.md", "graph")).toBe(true);
+    expect(matches("render_graph", "Graph")).toBe(false);
+    expect(matches("RenderGraph.md", "Graph")).toBe(true);
+    expect(matches("anything", "")).toBe(true);
+  });
+});

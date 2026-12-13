@@ -524,3 +524,7 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 /* What is bevy's (a schedule, a system): its bird and the word. */
 .bevy-tag { display: inline-flex; align-items: center; gap: 3px; margin-left: 0.45rem; padding: 1px 6px 1px 4px; border: 1px solid var(--border-strong); border-radius: 999px; color: var(--text-muted); font: 600 0.68rem/1.4 "IBM Plex Sans", system-ui, sans-serif; vertical-align: 0.12em; white-space: nowrap; }
 .bevy-icon { width: 0.95em; height: 0.95em; flex: none; }
+/* yazi's input line: a filter or a find being typed, or the filter on. */
+.files-input { flex: none; padding: 0.3rem 0.8rem; border-top: 1px solid var(--border); background: var(--chrome); color: var(--text-muted); font: 0.8rem "IBM Plex Mono", ui-monospace, monospace; }
+.files-input code { color: var(--text); }
+.files-input-hint { margin-left: 0.6rem; color: var(--text-faint); }

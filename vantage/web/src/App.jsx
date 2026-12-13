@@ -89,6 +89,7 @@ export default function App() {
           moduleId={current.module}
           filename={current.file}
           folder={folder}
+          notes={notes}
           workspaceRevision={revision}
         />
       </Suspense>

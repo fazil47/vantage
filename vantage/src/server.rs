@@ -378,6 +378,7 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/api/debug/breakpoints", put(debug_breakpoints))
         .route("/api/debug/functions", get(debug_functions))
         .route("/api/files", get(list_files))
+        .route("/api/search", post(search))
         .route("/api/debug/events", get(debug_events))
         .route("/api/debug/output", get(debug_output))
         // The workspace's JSON is large, and some browsers reach the server
@@ -669,6 +670,155 @@ fn beside(root: &Path) -> Vec<BesideEntry> {
         .collect::<Vec<_>>();
     entries.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.cmp(&b.name)));
     entries
+}
+
+#[derive(Deserialize)]
+struct SearchRequest {
+    query: String,
+    /// `files`, the workspace's (as `list_files` lists them), or `notes`.
+    #[serde(default)]
+    scope: String,
+}
+
+/// A line matching a search, as a picker shows it: in a workspace file (by
+/// its path, and its module if it is one's source) or a note.
+#[derive(Serialize)]
+struct SearchMatch {
+    path: String,
+    module: Option<String>,
+    /// A note's subject and file name, to open it by.
+    note: Option<(String, String)>,
+    line: usize,
+    character: usize,
+    preview: String,
+}
+
+/// A file a search reads: its path from the root (or a note's, from its
+/// subject), where it is, and its module or note.
+struct Searched {
+    path: String,
+    full: PathBuf,
+    module: Option<String>,
+    note: Option<(String, String)>,
+}
+
+/// The most matches a search returns, and the largest file it reads.
+const MAX_MATCHES: usize = 1000;
+const MAX_SEARCHED_BYTES: u64 = 2 << 20;
+
+/// The lines of the workspace's files, or its notes, holding `query`,
+/// smart-case as Helix searches: ignoring case unless it has a capital.
+async fn search(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<AuthQuery>,
+    Json(body): Json<SearchRequest>,
+) -> ApiResult<Json<Vec<SearchMatch>>> {
+    state.authorize(&query.token)?;
+    let needle = body.query;
+    if needle.is_empty() {
+        return Ok(Json(Vec::new()));
+    }
+    // What to search: each file's path from the root and where it is, with
+    // its module or note.
+    let model = state.model.read().await;
+    let places: Vec<Searched> = if body.scope == "notes" {
+        let subjects = note_subjects(&model.workspace)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        state
+            .notes
+            .notes(subjects)
+            .into_iter()
+            .flat_map(|(subject, notes)| {
+                notes.into_iter().filter_map({
+                    let state = state.clone();
+                    move |note| {
+                        let path = state.notes.note(&subject, note.filename()).ok()?;
+                        let shown = if subject == notes::WORKSPACE {
+                            note.filename().to_owned()
+                        } else {
+                            format!("{subject}/{}", note.filename())
+                        };
+                        Some(Searched {
+                            path: shown,
+                            full: path,
+                            module: None,
+                            note: Some((subject.clone(), note.filename().to_owned())),
+                        })
+                    }
+                })
+            })
+            .collect()
+    } else {
+        let root = state.root.clone();
+        let paths = tokio::task::spawn_blocking(move || workspace_files(&root))
+            .await
+            .map_err(|error| ApiError::internal("listing files", error))?;
+        paths
+            .into_iter()
+            .map(|path| {
+                let full = state.root.join(&path);
+                let module = model
+                    .workspace
+                    .module_at(&full)
+                    .filter(|(_, test)| test.is_none())
+                    .map(|(module, _)| module.to_owned());
+                Searched {
+                    path,
+                    full,
+                    module,
+                    note: None,
+                }
+            })
+            .collect()
+    };
+    drop(model);
+    let found = tokio::task::spawn_blocking(move || {
+        let fold = !needle.chars().any(char::is_uppercase);
+        let needle = if fold { needle.to_lowercase() } else { needle };
+        let mut found = Vec::new();
+        for Searched {
+            path,
+            full,
+            module,
+            note,
+        } in places
+        {
+            if std::fs::metadata(&full).map_or(true, |meta| meta.len() > MAX_SEARCHED_BYTES) {
+                continue;
+            }
+            // Text only: a file that is not UTF-8 is left out.
+            let Ok(text) = std::fs::read_to_string(&full) else {
+                continue;
+            };
+            for (line, content) in text.lines().enumerate() {
+                let haystack = if fold {
+                    content.to_lowercase()
+                } else {
+                    content.to_owned()
+                };
+                let Some(at) = haystack.find(&needle) else {
+                    continue;
+                };
+                found.push(SearchMatch {
+                    path: path.clone(),
+                    module: module.clone(),
+                    note: note.clone(),
+                    line,
+                    character: haystack[..at].chars().count(),
+                    preview: content.trim().chars().take(200).collect(),
+                });
+                if found.len() >= MAX_MATCHES {
+                    return found;
+                }
+            }
+        }
+        found
+    })
+    .await
+    .map_err(|error| ApiError::internal("searching", error))?;
+    Ok(Json(found))
 }
 
 /// The paths of the files under `root` (see `list_files`), at most 50000.
@@ -1997,6 +2147,47 @@ mod tests {
             serde_json::Value::Null,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn searches_the_workspaces_files_smart_case() {
+        let project = sample_project();
+        let app = test_router(project.path());
+        let search = |query: &str| {
+            json_request(
+                &app,
+                "POST",
+                "/api/search?token=test-token",
+                serde_json::json!({ "query": query, "scope": "files" }),
+            )
+        };
+        let found = search("engine").await;
+        assert_eq!(found.0, StatusCode::OK);
+        let matches = found.1.as_array().unwrap();
+        // Lower case matches any case: `mod engine;` and `pub struct Engine;`.
+        assert!(
+            matches
+                .iter()
+                .any(|m| m["path"] == "src/lib.rs" && m["line"] == 0 && m["character"] == 4),
+            "{matches:?}"
+        );
+        let engine = matches
+            .iter()
+            .find(|m| m["path"] == "src/engine.rs")
+            .unwrap();
+        assert_eq!(engine["module"], "sample::engine");
+        assert_eq!(engine["preview"], "pub struct Engine;");
+        // A capital makes it match case.
+        let exact = search("Engine").await;
+        assert!(
+            exact
+                .1
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["path"] != "src/lib.rs")
+        );
+        assert_eq!(search("").await.1, serde_json::json!([]));
     }
 
     #[tokio::test]

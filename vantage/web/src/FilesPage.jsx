@@ -57,6 +57,13 @@ export function folderTree(files) {
   return sorted;
 }
 
+// Whether `name` holds `query`, smart-case as yazi and Helix match: ignoring
+// case unless the query has a capital.
+export function matches(name, query) {
+  if (!query) return true;
+  return /[A-Z]/.test(query) ? name.includes(query) : name.toLowerCase().includes(query.toLowerCase());
+}
+
 const parentOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 
 function place() {
@@ -103,7 +110,14 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
     api("/api/files").then(setFiles, (reason) => setError(reason.message));
   }, [workspaceRevision]);
   const tree = useMemo(() => folderTree(files?.files ?? []), [files]);
-  const entries = tree.get(folder) ?? [];
+  // yazi's filter (`f`): the folder's entries whose names hold it, until
+  // cleared or another folder is opened; and its input line, open while
+  // typing a filter or a find (`/`, then `n`/`N` for the next and previous).
+  const [filter, setFilter] = useState("");
+  const [input, setInput] = useState(null);
+  const [found, setFound] = useState("");
+  useEffect(() => setFilter(""), [folder]);
+  const entries = (tree.get(folder) ?? []).filter((entry) => matches(entry.name, filter));
   const selected = entries.some((entry) => entry.path === chosen) ? chosen : entries[0]?.path ?? null;
   const current = entries.find((entry) => entry.path === selected);
 
@@ -207,6 +221,14 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
     edit(entry, at ? { target: { start: at, end: at }, reveal: "center" } : undefined);
   };
   const select = (path) => setPlace({ folder, selected: path });
+  // A file at a place in it, from the editor's pickers (space f, space /).
+  const openAt = (location) => {
+    if (busy()) return;
+    const at = { line: location.line ?? 0, character: location.character ?? 0 };
+    const arrival = { target: { start: at, end: at }, reveal: "center" };
+    if (editingFile?.path === location.path) editorActions.current?.jumpTo(arrival.target, { reveal: "center" });
+    else edit({ path: location.path, kind: "file" }, arrival);
+  };
   const up = () => {
     if (!folder) return;
     setPlace({ folder: parentOf(folder), selected: folder });
@@ -219,6 +241,35 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
     const pressed = (event) => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const at = entries.findIndex((entry) => entry.path === selected);
+      // The next entry (or previous, `step` -1) from `from` whose name holds
+      // `query`, round the folder.
+      const seek = (query, from, step) => {
+        for (let offset = 0; offset < entries.length; offset += 1) {
+          const entry = entries[(((from + step * offset) % entries.length) + entries.length) % entries.length];
+          if (matches(entry.name, query)) return entry;
+        }
+        return null;
+      };
+      if (input) {
+        event.preventDefault();
+        const key = event.key;
+        const change = (text) => {
+          setInput({ ...input, text });
+          if (input.kind === "filter") setFilter(text);
+          else {
+            setFound(text);
+            const entry = text && seek(text, Math.max(at, 0), 1);
+            if (entry) select(entry.path);
+          }
+        };
+        if (key === "Escape") {
+          if (input.kind === "filter") setFilter(input.before);
+          setInput(null);
+        } else if (key === "Enter") setInput(null);
+        else if (key === "Backspace") change(input.text.slice(0, -1));
+        else if (key.length === 1) change(input.text + key);
+        return;
+      }
       const move = (to) => {
         event.preventDefault();
         const entry = entries[Math.max(0, Math.min(entries.length - 1, to))];
@@ -233,6 +284,27 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
         return;
       }
       pending.current = "";
+      if (key === "f") {
+        event.preventDefault();
+        setInput({ kind: "filter", text: filter, before: filter });
+        return;
+      }
+      if (key === "/") {
+        event.preventDefault();
+        setInput({ kind: "find", text: "" });
+        return;
+      }
+      if ((key === "n" || key === "N") && found) {
+        event.preventDefault();
+        const entry = seek(found, at + (key === "n" ? 1 : -1), key === "n" ? 1 : -1);
+        if (entry) select(entry.path);
+        return;
+      }
+      if (key === "Escape" && filter) {
+        event.preventDefault();
+        setFilter("");
+        return;
+      }
       if (key === "j" || key === "ArrowDown") move(at + 1);
       else if (key === "k" || key === "ArrowUp") move(at - 1);
       else if (key === "G") move(entries.length - 1);
@@ -306,6 +378,8 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
               onQuit={quit}
               onDirty={setDirty}
               actionsRef={editorActions}
+              files={files.files}
+              onOpen={openAt}
             />
           ) : (
             <div className="files-preview" ref={previewRef}>
@@ -323,6 +397,13 @@ export default function FilesPage({ folder: workspaceFolder, workspaceRevision }
               )}
             </div>
           )}
+        </div>
+      )}
+      {!editingFile && (input || filter) && (
+        <div className="files-input" role="status">
+          {input
+            ? <>{input.kind === "filter" ? "Filter:" : "Find:"} <code>{input.text}<span className="helix-prompt-cursor" /></code></>
+            : <>Filtered by <code>{filter}</code> <span className="files-input-hint">f to change, Esc to clear</span></>}
         </div>
       )}
       <DebugBar

@@ -113,6 +113,9 @@ function LanguageServer({ moduleId, testFile, lookups }) {
   return <LanguageServerStatus server={useLanguageServer(moduleId, testFile, lookups)} />;
 }
 
+// The workspace's lines holding `query` (see the server's `search`).
+export const searchFiles = (query) => api("/api/search", { method: "POST", body: JSON.stringify({ query, scope: "files" }) });
+
 // The editor of the Files view (see FilesPage), in Helix mode: the source
 // of module `moduleId`, or `testFile`, a file of the workspace by its path
 // (with `moduleId` "*", any file; with a module's id, one of its test
@@ -121,7 +124,9 @@ function LanguageServer({ moduleId, testFile, lookups }) {
 // `actionsRef` gets its Helix actions (`notify`, `jumpTo`). While the
 // debugger is stopped in its code, it follows the stopped line.
 // `debug` is the page's debugger (see `useDebugger`), whose events it shares.
-export default function Editor({ debug, moduleId, testFile, workspaceRevision, arrival: arriveAt, onQuit, onDirty, actionsRef }) {
+// `files`, the workspace's (as the Files view lists them), for `space f`;
+// `onOpen` opens a file of them at a place (`space f`, `space /`).
+export default function Editor({ debug, moduleId, testFile, workspaceRevision, arrival: arriveAt, onQuit, onDirty, actionsRef, files = [], onOpen }) {
   // Breakpoints from the gutter: a click on a line number sets or clears
   // one there; on a function's first line, the function's, as its module's
   // sidebar lists it.
@@ -453,6 +458,9 @@ export default function Editor({ debug, moduleId, testFile, workspaceRevision, a
     } else if (command.type === "toggleChanges") {
       if (base === undefined) return "not in a git repository";
       setShowChanges((current) => !current);
+    } else if (command.type === "filePicker" || command.type === "globalSearch") {
+      if (!onOpen) return "no files to pick from here";
+      setPicker({ kind: command.type });
     } else if (command.type === "hover") {
       showHover(command);
     } else if (command.type === "navigate") {
@@ -465,7 +473,7 @@ export default function Editor({ debug, moduleId, testFile, workspaceRevision, a
       window.history.go(command.direction);
     }
     return undefined;
-  }, [dirty, save, load, navigate, base, onQuit, showHover]);
+  }, [dirty, save, load, navigate, base, onQuit, showHover, onOpen]);
 
   useEffect(() => {
     const actions = helixActions.current;
@@ -541,7 +549,32 @@ export default function Editor({ debug, moduleId, testFile, workspaceRevision, a
           <Markdown>{hover.text}</Markdown>
         </div>
       )}
-      {picker && (
+      {picker?.kind === "filePicker" && (
+        <LocationPicker
+          title="Files"
+          locations={files.map((file) => ({ path: file.path, line: 0, character: 0, preview: file.module ?? "" }))}
+          openable={() => true}
+          label={(location) => location.path}
+          onPick={(location) => {
+            setPicker(null);
+            onOpen(location);
+          }}
+          onClose={() => setPicker(null)}
+        />
+      )}
+      {picker?.kind === "globalSearch" && (
+        <LocationPicker
+          title="Search the workspace"
+          search={searchFiles}
+          openable={() => true}
+          onPick={(location) => {
+            setPicker(null);
+            onOpen(location);
+          }}
+          onClose={() => setPicker(null)}
+        />
+      )}
+      {picker?.locations && (
         <LocationPicker
           title={picker.title}
           locations={picker.locations}
