@@ -225,8 +225,16 @@ export function FunctionSidebar({ pick, debug, workspace }) {
           </ul>
         </Section>
       )}
-      {node.kind === "gpu" && gpu && (
-        <Section title={node.detail === "drawn when submitted" ? "Drawn when submitted" : "Before and after the step"}>
+      {node.kind === "gpu" && gpu && node.detail === "drawn when submitted" && (
+        <Section title="Not drawn yet">
+          <p className="empty-copy">
+            This step recorded the passes that draw into it; the GPU runs them when they are submitted
+            (<code>queue.submit</code>). It holds what it held before until then: step on past the submit to see what they drew.
+          </p>
+        </Section>
+      )}
+      {node.kind === "gpu" && gpu && node.detail !== "drawn when submitted" && (
+        <Section title="Before and after the step">
           {gpu.resources?.[node.id]?.kind === "texture"
             ? <ul className="gpu-textures"><GpuTexture id={node.id} gpu={gpu} textures={debug.state.textures} changed={node.detail !== "made"} /></ul>
             : <ul className="gpu-textures"><BufferChange id={node.id} gpu={gpu} bytes={debug.state.buffers[node.id]} /></ul>}

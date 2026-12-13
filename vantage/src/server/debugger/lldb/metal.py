@@ -71,12 +71,13 @@ class Gpu:
         self.before_bytes = {}
         # What was freed in the step being read.
         self.destroyed = []
-        # Which command buffer each encoder records into, the command
-        # buffers committed so far, and the writes recorded into command
-        # buffers not yet committed: the GPU runs a write only once its
-        # command buffer is committed, so until then it is pending.
+        # Which command buffer each encoder records into, and the writes
+        # recorded into command buffers not yet committed: the GPU runs a
+        # write only once its command buffer is committed, so until then it
+        # is pending. (Metal records only into uncommitted command buffers,
+        # and reuses their objects, so a buffer's address says nothing of
+        # whether it was committed before.)
         self.encoders = {}
-        self.committed = set()
         self.waiting = {}
 
     def address(self, name):
@@ -173,7 +174,7 @@ class Gpu:
 
         def written(commands, id):
             """A GPU write, in command buffer `commands`."""
-            if commands is None or commands in self.committed:
+            if commands is None:
                 add(modified, id)
             else:
                 self.waiting.setdefault(commands, [])
@@ -198,7 +199,6 @@ class Gpu:
                 # From the CPU: done at once.
                 add(modified, call["id"])
             elif op == "commit":
-                self.committed.add(call["commands"])
                 # What it wrote is the GPU's to run now.
                 for id in self.waiting.pop(call["commands"], []):
                     add(modified, id)
