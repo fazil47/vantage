@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.stubGlobal("window", { location: { search: "", origin: "http://localhost" }, localStorage: undefined });
-const { debugReducer, initialDebugState, shortFunction } = await import("./useDebugger.js");
+const { breakpointHit, debugReducer, initialDebugState, shortFunction } = await import("./useDebugger.js");
 
 describe("debugReducer", () => {
   it("follows a run from building to a stop to its exit", () => {
@@ -83,5 +83,17 @@ describe("the schedules a run saw", () => {
     expect(state.schedules["app::Draw"]).toHaveLength(1);
     state = debugReducer(state, { event: "building", target: "app" });
     expect(state.schedules).toEqual({});
+  });
+});
+
+describe("a breakpoint hit", () => {
+  it("is a stop at any breakpoint after running, a schedule's included, not a pause, a step, or the stop a page opens on", () => {
+    const stopped = (crossing) => ({ status: "stopped", stop: { crossing } });
+    expect(breakpointHit("running", stopped("function"))).toBe(true);
+    expect(breakpointHit("running", stopped("line"))).toBe(true);
+    expect(breakpointHit("running", stopped("schedule"))).toBe(true);
+    expect(breakpointHit("running", stopped("pause"))).toBe(false);
+    expect(breakpointHit("running", stopped("step"))).toBe(false);
+    expect(breakpointHit("idle", stopped("schedule"))).toBe(false);
   });
 });

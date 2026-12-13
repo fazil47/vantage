@@ -108,16 +108,20 @@ export function debugReducer(state, event) {
 }
 
 // Calls `onHit` when the program, seen running, stops at a breakpoint (a
-// function's or a line's): not at a stop the page opened on, a pause, or a
-// step.
+// function's, a line's, or a plugin's such as a bevy schedule's): not at a
+// stop the page opened on, a pause, or a step.
+export function breakpointHit(was, state) {
+  return was === "running" && state.status === "stopped" && Boolean(state.stop) && !["pause", "step"].includes(state.stop.crossing);
+}
+
 export function useBreakpointHit(state, onHit) {
   const was = useRef(state.status);
   const hit = useRef(onHit);
   hit.current = onHit;
   useEffect(() => {
-    const ran = was.current === "running";
+    const before = was.current;
     was.current = state.status;
-    if (ran && state.status === "stopped" && ["function", "line"].includes(state.stop?.crossing)) hit.current();
+    if (breakpointHit(before, state)) hit.current();
   }, [state.status, state.stop]);
 }
 
