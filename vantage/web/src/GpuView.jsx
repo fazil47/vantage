@@ -207,11 +207,15 @@ export function BufferChange({ id, gpu, bytes }) {
     const rows = changedRows(bytes.before, bytes.after);
     const changed = rows.reduce((sum, row) => sum + row.cells.filter((cell) => cell.changed).length, 0);
     if (bytes.before != null && changed === 0) {
-      body = <p className="empty-copy">Written, with the same bytes it held before.</p>;
+      body = <p className="empty-copy">{bytes.submitted
+        ? "The copies into it, run when submitted (queue.submit), write the bytes it holds already."
+        : "Written, with the same bytes it held before."}</p>;
     } else body = (
       <>
         <span className="debug-value-type">
-          {bytes.before == null ? "No bytes from before the step; as it is now:" : `${changed} ${changed === 1 ? "byte" : "bytes"} changed`}
+          {bytes.before == null ? "No bytes from before the step; as it is now:"
+            : bytes.submitted ? `${changed} ${changed === 1 ? "byte" : "bytes"} will change when the copies into it are submitted (queue.submit)`
+            : `${changed} ${changed === 1 ? "byte" : "bytes"} changed`}
         </span>
         <pre className="gpu-bytes">
           {rows.slice(0, MAX_ROWS).map((row) => (

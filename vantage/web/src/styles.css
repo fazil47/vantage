@@ -528,3 +528,9 @@ button.toggle.active { color: var(--on-accent); background: var(--toggle-active)
 .files-input { flex: none; padding: 0.3rem 0.8rem; border-top: 1px solid var(--border); background: var(--chrome); color: var(--text-muted); font: 0.8rem "IBM Plex Mono", ui-monospace, monospace; }
 .files-input code { color: var(--text); }
 .files-input-hint { margin-left: 0.6rem; color: var(--text-faint); }
+/* A buffer's draws, drawn from their vertices. */
+.vertex-view { display: grid; gap: 0.5rem; min-width: 0; }
+.vertex-attributes { display: grid; gap: 0.3rem; margin: 0; padding: 0; list-style: none; }
+.vertex-attributes li { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.vertex-attributes label { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
+.vertex-canvas { width: 100%; background: var(--sunk); border-radius: 6px; touch-action: none; cursor: grab; }

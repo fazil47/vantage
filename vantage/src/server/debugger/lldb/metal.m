@@ -106,7 +106,7 @@ typedef struct {
     SEL selector;
     IMP original;
 } Hooked;
-static Hooked originals[256];
+static Hooked originals[512];
 static int original_count = 0;
 
 // The original implementation of `selector` for `object`, looked up through
@@ -125,7 +125,7 @@ static IMP original(id object, SEL selector) {
 static void hook(Class cls, SEL selector, id block) {
     @synchronized(hooked) {
         NSString *key = [NSString stringWithFormat:@"%s %s", class_getName(cls), sel_getName(selector)];
-        if ([hooked containsObject:key] || original_count == 256) return;
+        if ([hooked containsObject:key] || original_count == 512) return;
         Method method = class_getInstanceMethod(cls, selector);
         if (!method) return;
         [hooked addObject:key];
@@ -200,8 +200,10 @@ static void keepBefore(id<MTLBlitCommandEncoder> blit, id<MTLTexture> texture) {
     quiet = wasQuiet;
 }
 
-// The largest buffer whose bytes are kept and shown.
+// The largest buffer whose bytes are kept from before a step.
 static const NSUInteger MAX_BUFFER_BYTES = 64 * 1024;
+// The largest buffer read back to be shown.
+static const NSUInteger MAX_READ_BYTES = 4 * 1024 * 1024;
 
 // Copies, in `blit`, what `buffer` holds now into its before-copy, if it is
 // small enough to show and not yet copied this step.
@@ -349,8 +351,41 @@ static void hookResource(id object) {
 // --- Device ----------------------------------------------------------------
 
 
+// A render pipeline's vertex layout: each attribute's format (an
+// MTLVertexFormat), offset and buffer index, and each buffer's stride and
+// step function; nil if it reads no vertex buffers.
+static NSDictionary *describePipeline(id state, MTLRenderPipelineDescriptor *descriptor) {
+    MTLVertexDescriptor *vertices = descriptor.vertexDescriptor;
+    if (!vertices) return nil;
+    NSMutableArray *attributes = [NSMutableArray array];
+    NSMutableDictionary *layouts = [NSMutableDictionary dictionary];
+    for (NSUInteger index = 0; index < 31; index++) {
+        MTLVertexAttributeDescriptor *attribute = vertices.attributes[index];
+        if (attribute.format == MTLVertexFormatInvalid) continue;
+        [attributes addObject:@{@"location": @(index), @"format": @(attribute.format), @"offset": @(attribute.offset), @"buffer": @(attribute.bufferIndex)}];
+        MTLVertexBufferLayoutDescriptor *layout = vertices.layouts[attribute.bufferIndex];
+        layouts[[NSString stringWithFormat:@"%lu", (unsigned long)attribute.bufferIndex]] =
+            @{@"stride": @(layout.stride), @"step": @(layout.stepFunction)};
+    }
+    if (attributes.count == 0) return nil;
+    return @{@"id": ref(state), @"label": descriptor.label ?: @"", @"attributes": attributes, @"layouts": layouts};
+}
+
 static void hookDevice(id<MTLDevice> device) {
     Class cls = object_getClass(device);
+    hook(cls, @selector(newRenderPipelineStateWithDescriptor:error:), ^id(id self, MTLRenderPipelineDescriptor *descriptor, NSError **error) {
+        id state = ((id (*)(id, SEL, MTLRenderPipelineDescriptor *, NSError **))original(self, @selector(newRenderPipelineStateWithDescriptor:error:)))(self, @selector(newRenderPipelineStateWithDescriptor:error:), descriptor, error);
+        NSDictionary *described = state ? describePipeline(state, descriptor) : nil;
+        if (described) record(@"pipeline", described);
+        return state;
+    });
+    hook(cls, @selector(newRenderPipelineStateWithDescriptor:options:reflection:error:),
+         ^id(id self, MTLRenderPipelineDescriptor *descriptor, MTLPipelineOption options, MTLAutoreleasedRenderPipelineReflection *reflection, NSError **error) {
+             id state = ((id (*)(id, SEL, MTLRenderPipelineDescriptor *, MTLPipelineOption, MTLAutoreleasedRenderPipelineReflection *, NSError **))original(self, @selector(newRenderPipelineStateWithDescriptor:options:reflection:error:)))(self, @selector(newRenderPipelineStateWithDescriptor:options:reflection:error:), descriptor, options, reflection, error);
+             NSDictionary *described = state ? describePipeline(state, descriptor) : nil;
+             if (described) record(@"pipeline", described);
+             return state;
+         });
     hook(cls, @selector(newTextureWithDescriptor:), ^id(id self, MTLTextureDescriptor *descriptor) {
         id texture = ((id (*)(id, SEL, MTLTextureDescriptor *))original(self, @selector(newTextureWithDescriptor:)))(self, @selector(newTextureWithDescriptor:), descriptor);
         if (texture) {
@@ -534,10 +569,48 @@ static void counted(id encoder, NSString *what) {
     }
 }
 
+// What each render encoder has bound for its draws: its pipeline and its
+// vertex buffers, by index, each with its offset.
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *bound = nil;
+
+static NSMutableDictionary *boundTo(id encoder) {
+    NSString *key = ref(encoder);
+    NSMutableDictionary *state = bound[key];
+    if (!state) bound[key] = state = [@{@"pipeline": @"", @"buffers": [NSMutableDictionary dictionary]} mutableCopy];
+    return state;
+}
+
+static void boundBuffer(id encoder, id buffer, NSUInteger offset, NSUInteger index) {
+    if (quiet) return;
+    @synchronized(bound) {
+        NSString *key = [NSString stringWithFormat:@"%lu", (unsigned long)index];
+        NSMutableDictionary *buffers = boundTo(encoder)[@"buffers"];
+        if (buffer) buffers[key] = @[ref(buffer), @(offset)];
+        else [buffers removeObjectForKey:key];
+    }
+}
+
+// A draw, with what it draws from: the pipeline and vertex buffers bound.
+static void drew(id encoder, NSDictionary *fields) {
+    counted(encoder, @"draws");
+    if (quiet) return;
+    NSMutableDictionary *entry = [fields mutableCopy];
+    @synchronized(bound) {
+        NSMutableDictionary *state = boundTo(encoder);
+        entry[@"pipeline"] = state[@"pipeline"];
+        entry[@"buffers"] = [state[@"buffers"] copy];
+    }
+    entry[@"encoder"] = ref(encoder);
+    record(@"draw", entry);
+}
+
 static void hookEncoder(id encoder) {
     Class cls = object_getClass(encoder);
     hook(cls, @selector(endEncoding), ^(id self) {
         ((void (*)(id, SEL))original(self, @selector(endEncoding)))(self, @selector(endEncoding));
+        @synchronized(bound) {
+            [bound removeObjectForKey:ref(self)];
+        }
         NSMutableDictionary *counts = [NSMutableDictionary dictionary];
         @synchronized(draws) {
             NSString *prefix = [ref(self) stringByAppendingString:@" "];
@@ -550,26 +623,61 @@ static void hookEncoder(id encoder) {
         record(@"end pass", @{@"encoder": ref(self), @"counts": counts});
     });
     if ([encoder conformsToProtocol:@protocol(MTLRenderCommandEncoder)]) {
+        hook(cls, @selector(setRenderPipelineState:), ^(id self, id state) {
+            ((void (*)(id, SEL, id))original(self, @selector(setRenderPipelineState:)))(self, @selector(setRenderPipelineState:), state);
+            if (quiet) return;
+            @synchronized(bound) {
+                boundTo(self)[@"pipeline"] = ref(state);
+            }
+        });
+        hook(cls, @selector(setVertexBuffer:offset:atIndex:), ^(id self, id buffer, NSUInteger offset, NSUInteger index) {
+            ((void (*)(id, SEL, id, NSUInteger, NSUInteger))original(self, @selector(setVertexBuffer:offset:atIndex:)))(self, @selector(setVertexBuffer:offset:atIndex:), buffer, offset, index);
+            boundBuffer(self, buffer, offset, index);
+        });
+        hook(cls, @selector(setVertexBuffers:offsets:withRange:), ^(id self, const id __unsafe_unretained *buffers, const NSUInteger *offsets, NSRange range) {
+            ((void (*)(id, SEL, const id __unsafe_unretained *, const NSUInteger *, NSRange))original(self, @selector(setVertexBuffers:offsets:withRange:)))(self, @selector(setVertexBuffers:offsets:withRange:), buffers, offsets, range);
+            for (NSUInteger at = 0; at < range.length; at++) boundBuffer(self, buffers[at], offsets[at], range.location + at);
+        });
+        hook(cls, @selector(setVertexBufferOffset:atIndex:), ^(id self, NSUInteger offset, NSUInteger index) {
+            ((void (*)(id, SEL, NSUInteger, NSUInteger))original(self, @selector(setVertexBufferOffset:atIndex:)))(self, @selector(setVertexBufferOffset:atIndex:), offset, index);
+            if (quiet) return;
+            @synchronized(bound) {
+                NSMutableDictionary *buffers = boundTo(self)[@"buffers"];
+                NSString *key = [NSString stringWithFormat:@"%lu", (unsigned long)index];
+                if (buffers[key]) buffers[key] = @[buffers[key][0], @(offset)];
+            }
+        });
         hook(cls, @selector(drawPrimitives:vertexStart:vertexCount:),
              ^(id self, MTLPrimitiveType type, NSUInteger start, NSUInteger count) {
                  ((void (*)(id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger))original(self, @selector(drawPrimitives:vertexStart:vertexCount:)))(self, @selector(drawPrimitives:vertexStart:vertexCount:), type, start, count);
-                 counted(self, @"draws");
+                 drew(self, @{@"primitive": @(type), @"start": @(start), @"count": @(count), @"instances": @1});
              });
         hook(cls, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:),
              ^(id self, MTLPrimitiveType type, NSUInteger start, NSUInteger count, NSUInteger instances) {
                  ((void (*)(id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger, NSUInteger))original(self, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:)))(self, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:), type, start, count, instances);
-                 counted(self, @"draws");
+                 drew(self, @{@"primitive": @(type), @"start": @(start), @"count": @(count), @"instances": @(instances)});
+             });
+        hook(cls, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:),
+             ^(id self, MTLPrimitiveType type, NSUInteger start, NSUInteger count, NSUInteger instances, NSUInteger baseInstance) {
+                 ((void (*)(id, SEL, MTLPrimitiveType, NSUInteger, NSUInteger, NSUInteger, NSUInteger))original(self, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:)))(self, @selector(drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:), type, start, count, instances, baseInstance);
+                 drew(self, @{@"primitive": @(type), @"start": @(start), @"count": @(count), @"instances": @(instances)});
              });
         hook(cls, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:),
              ^(id self, MTLPrimitiveType type, NSUInteger count, MTLIndexType indexType, id indices, NSUInteger offset) {
                  ((void (*)(id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType, id, NSUInteger))original(self, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:)))(self, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:), type, count, indexType, indices, offset);
-                 counted(self, @"draws");
+                 drew(self, @{@"primitive": @(type), @"count": @(count), @"indexType": @(indexType), @"indices": ref(indices), @"indexOffset": @(offset), @"instances": @1, @"baseVertex": @0});
              });
         hook(cls, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:),
              ^(id self, MTLPrimitiveType type, NSUInteger count, MTLIndexType indexType, id indices, NSUInteger offset, NSUInteger instances) {
                  ((void (*)(id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType, id, NSUInteger, NSUInteger))original(self, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:)))(self, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:), type, count,
                      indexType, indices, offset, instances);
-                 counted(self, @"draws");
+                 drew(self, @{@"primitive": @(type), @"count": @(count), @"indexType": @(indexType), @"indices": ref(indices), @"indexOffset": @(offset), @"instances": @(instances), @"baseVertex": @0});
+             });
+        hook(cls, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:),
+             ^(id self, MTLPrimitiveType type, NSUInteger count, MTLIndexType indexType, id indices, NSUInteger offset, NSUInteger instances, NSInteger baseVertex, NSUInteger baseInstance) {
+                 ((void (*)(id, SEL, MTLPrimitiveType, NSUInteger, MTLIndexType, id, NSUInteger, NSUInteger, NSInteger, NSUInteger))original(self, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:)))(self, @selector(drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:), type, count,
+                     indexType, indices, offset, instances, baseVertex, baseInstance);
+                 drew(self, @{@"primitive": @(type), @"count": @(count), @"indexType": @(indexType), @"indices": ref(indices), @"indexOffset": @(offset), @"instances": @(instances), @"baseVertex": @(baseVertex)});
              });
     } else if ([encoder conformsToProtocol:@protocol(MTLComputeCommandEncoder)]) {
         // What a compute pass is given it may write: Metal does not say which.
@@ -608,7 +716,8 @@ static void hookEncoder(id encoder) {
              ^(id self, id source, NSUInteger sourceOffset, id destination, NSUInteger destinationOffset, NSUInteger size) {
                  if (!quiet) keepBeforeBuffer(self, destination);
                  ((void (*)(id, SEL, id, NSUInteger, id, NSUInteger, NSUInteger))original(self, @selector(copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:)))(self, @selector(copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:), source, sourceOffset, destination, destinationOffset, size);
-                 record(@"copy", @{@"encoder": ref(self), @"from": ref(source), @"to": ref(destination), @"bytes": @(size)});
+                 record(@"copy", @{@"encoder": ref(self), @"from": ref(source), @"to": ref(destination), @"bytes": @(size),
+                                   @"fromOffset": @(sourceOffset), @"toOffset": @(destinationOffset)});
              });
         hook(cls, @selector(copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:),
              ^(id self, id source, NSUInteger offset, NSUInteger perRow, NSUInteger perImage, MTLSize size, id texture, NSUInteger slice,
@@ -717,7 +826,7 @@ __attribute__((visibility("default"))) size_t vantage_metal_thumbnail(uintptr_t 
 // and returns how many there are; 0 if it cannot be read.
 __attribute__((visibility("default"))) size_t vantage_metal_buffer_snapshot(uintptr_t address) {
     id<MTLBuffer> buffer = (__bridge id<MTLBuffer>)(void *)address;
-    if (!buffer || !snapshot_queue || buffer.length > MAX_BUFFER_BYTES) return 0;
+    if (!buffer || !snapshot_queue || buffer.length > MAX_READ_BYTES) return 0;
     waitForProgram();
     NSUInteger length = buffer.length;
     id<MTLBuffer> readable = buffer;
@@ -764,6 +873,7 @@ __attribute__((constructor)) static void start(void) {
     befores = [NSMutableDictionary dictionary];
     inflight = [NSMutableSet set];
     draws = [NSMutableDictionary dictionary];
+    bound = [NSMutableDictionary dictionary];
     hookLayers();
     @autoreleasepool {
         // Every device the program can get: the default, and the others.

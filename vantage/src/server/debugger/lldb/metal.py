@@ -19,8 +19,12 @@ vantage = None
 
 
 MAX_GPU_CALLS = 400
-# The largest buffer whose bytes are compared and shown (as in `metal.m`).
+# The largest buffer whose bytes are compared (as in `metal.m`).
 MAX_BUFFER_BYTES = 64 * 1024
+# The largest buffer read back to be shown (as in `metal.m`).
+MAX_READ_BYTES = 4 * 1024 * 1024
+# The most draws kept for each buffer they read.
+MAX_DRAWS = 200
 # How many bytes of the program's shared buffers are compared at a stop.
 MAX_COMPARED_BYTES = 16 * 1024 * 1024
 
@@ -36,6 +40,37 @@ FORMATS = {
     55: "r32f",
     252: "depth32f",
 }
+
+
+def vertex_format(number):
+    """Metal's vertex format `number` (MTLVertexFormat) as the page reads it:
+    each component's type, how many there are, whether integers are
+    normalized to 0..1 (or -1..1), and its name as wgpu names it."""
+    scalar = {
+        **{n: ("u8", c, False) for n, c in ((45, 1), (1, 2), (2, 3), (3, 4))},
+        **{n: ("i8", c, False) for n, c in ((46, 1), (4, 2), (5, 3), (6, 4))},
+        **{n: ("u8", c, True) for n, c in ((47, 1), (7, 2), (8, 3), (9, 4), (42, 4))},
+        **{n: ("i8", c, True) for n, c in ((48, 1), (10, 2), (11, 3), (12, 4))},
+        **{n: ("u16", c, False) for n, c in ((49, 1), (13, 2), (14, 3), (15, 4))},
+        **{n: ("i16", c, False) for n, c in ((50, 1), (16, 2), (17, 3), (18, 4))},
+        **{n: ("u16", c, True) for n, c in ((51, 1), (19, 2), (20, 3), (21, 4))},
+        **{n: ("i16", c, True) for n, c in ((52, 1), (22, 2), (23, 3), (24, 4))},
+        **{n: ("f16", c, False) for n, c in ((53, 1), (25, 2), (26, 3), (27, 4))},
+        **{n: ("f32", c, False) for n, c in ((28, 1), (29, 2), (30, 3), (31, 4))},
+        **{n: ("i32", c, False) for n, c in ((32, 1), (33, 2), (34, 3), (35, 4))},
+        **{n: ("u32", c, False) for n, c in ((36, 1), (37, 2), (38, 3), (39, 4))},
+    }.get(number)
+    if scalar is None:
+        return {"name": f"Metal vertex format {number}"}
+    kind, count, normalized = scalar
+    base = {"f32": "float32", "f16": "float16"}.get(kind) or (
+        ("unorm" if kind[0] == "u" else "snorm") if normalized else ("uint" if kind[0] == "u" else "sint")
+    ) + kind[1:]
+    name = base + (f"x{count}" if count > 1 else "") + ("-bgra" if number == 42 else "")
+    return {"type": kind, "count": count, "normalized": normalized, "bgra": number == 42, "name": name}
+
+
+PRIMITIVES = {0: "point", 1: "line", 2: "line-strip", 3: "triangle", 4: "triangle-strip"}
 
 
 def plain(resource):
@@ -79,6 +114,13 @@ class Gpu:
         # whether it was committed before.)
         self.encoders = {}
         self.waiting = {}
+        # The buffer-to-buffer copies in command buffers not yet committed,
+        # to show what a buffer will hold once they run.
+        self.copies = {}
+        # Each render pipeline's vertex layout, and for each buffer the
+        # latest step's draws that read it (as vertices or as indices).
+        self.pipelines = {}
+        self.draws = {}
 
     def address(self, name):
         """Where the recorder's variable `name` is, looked up in its own small
@@ -146,9 +188,11 @@ class Gpu:
             plain(resource)
         # Every call of the step, for other plugins (wgpu's) to read.
         self.calls = calls
+        # Draws and pipelines reach the page with the buffers they read.
+        listed = [call for call in calls if call.get("op") not in ("draw", "pipeline")]
         return {
-            "calls": calls[:MAX_GPU_CALLS],
-            "more": max(0, len(calls) - MAX_GPU_CALLS),
+            "calls": listed[:MAX_GPU_CALLS],
+            "more": max(0, len(listed) - MAX_GPU_CALLS),
             "step": self.step_changes(calls),
             # Every texture and buffer made so far, so any can be named.
             "resources": self.resources,
@@ -181,8 +225,14 @@ class Gpu:
                 add(self.waiting[commands], id)
                 add(recorded, id)
 
+        drawn = {}
         for call in calls:
             op = call.get("op")
+            if op == "draw":
+                draw = self.described_draw(call)
+                for id in {buffer["id"] for buffer in (draw or {}).get("buffers", [])} | {(draw or {}).get("index", {}).get("id")} - {None}:
+                    drawn.setdefault(id, []).append(draw)
+                continue
             if call.get("encoder") and call.get("commands"):
                 self.encoders[call["encoder"]] = call["commands"]
             commands = call.get("commands") or self.encoders.get(call.get("encoder"))
@@ -195,6 +245,8 @@ class Gpu:
                         written(commands, attachment["texture"]["id"])
             elif op in ("copy", "fill"):
                 written(commands, call.get("to"))
+                if op == "copy" and commands is not None and "toOffset" in call:
+                    self.copies.setdefault(commands, []).append(call)
             elif op == "write texture":
                 # From the CPU: done at once.
                 add(modified, call["id"])
@@ -202,8 +254,11 @@ class Gpu:
                 # What it wrote is the GPU's to run now.
                 for id in self.waiting.pop(call["commands"], []):
                     add(modified, id)
+                self.copies.pop(call["commands"], None)
             elif op == "bind":
                 add(possibly, call["id"])
+        for id, draws in drawn.items():
+            self.draws[id] = draws[:MAX_DRAWS]
         for id in self.cpu_writes():
             add(modified, id)
         # Pending only in the step that recorded the write: until the step
@@ -214,6 +269,69 @@ class Gpu:
         modified = [id for id in modified if id not in created_now]
         possibly = [id for id in possibly if id not in created_now and id not in modified]
         return {"created": created, "modified": modified, "pending": pending, "possibly": possibly, "destroyed": self.destroyed}
+
+    def described_draw(self, call):
+        """Draw `call` as the page reads it: what it draws (`primitive`),
+        from which vertices (`start`, or `index` into the vertex buffers,
+        offset by `baseVertex`), and each vertex buffer's layout; None for a
+        pipeline that reads no vertex buffers."""
+        pipeline = self.pipelines.get(call.get("pipeline"))
+        if pipeline is None:
+            return None
+        buffers = []
+        for index, layout in pipeline["layouts"].items():
+            bound = call.get("buffers", {}).get(index)
+            if not bound:
+                continue
+            buffers.append({
+                "id": bound[0], "offset": bound[1], "stride": layout["stride"], "perInstance": layout["step"] == 2,
+                "attributes": [
+                    {"location": attribute["location"], "format": vertex_format(attribute["format"]), "offset": attribute["offset"]}
+                    for attribute in pipeline["attributes"] if str(attribute["buffer"]) == index
+                ],
+            })
+        if not buffers:
+            return None
+        draw = {
+            "pipeline": pipeline.get("label") or pipeline["id"],
+            "primitive": PRIMITIVES.get(call.get("primitive"), "triangle"),
+            "count": call.get("count", 0), "instances": call.get("instances", 1), "buffers": buffers,
+        }
+        if call.get("indices"):
+            draw["index"] = {"id": call["indices"], "type": "u32" if call.get("indexType") == 1 else "u16", "offset": call.get("indexOffset", 0)}
+            draw["baseVertex"] = call.get("baseVertex", 0)
+        else:
+            draw["start"] = call.get("start", 0)
+        return draw
+
+    def read_range(self, id, offset, length):
+        """`length` bytes of buffer `id` from `offset`, as it holds them now;
+        None if they cannot be read."""
+        resource = self.resources.get(id) or {}
+        if resource.get("contents"):
+            error = lldb.SBError()
+            data = self.session.process.ReadMemory(int(resource["contents"], 16) + offset, length, error)
+            return data if error.Success() else None
+        whole = self.snapshot_bytes(int(id, 16))
+        return whole[offset:offset + length] if whole is not None and len(whole) >= offset + length else None
+
+    def once_submitted(self, id, now):
+        """What buffer `id` will hold once the copies into it that wait for
+        their command buffer's commit run, from what it holds `now` and what
+        their sources hold; None if none wait, or a source cannot be read."""
+        copies = sorted(
+            (copy for waiting in self.copies.values() for copy in waiting if copy["to"] == id),
+            key=lambda copy: copy.get("n", 0),
+        )
+        if not copies or now is None:
+            return None
+        after = bytearray(now)
+        for copy in copies:
+            data = self.read_range(copy["from"], copy["fromOffset"], copy["bytes"])
+            if data is None or copy["toOffset"] + len(data) > len(after):
+                return None
+            after[copy["toOffset"]:copy["toOffset"] + len(data)] = data
+        return bytes(after)
 
     def cpu_writes(self):
         """The small buffers whose bytes the CPU can read that changed since
@@ -257,6 +375,9 @@ class Gpu:
 
     def learn(self, call):
         op = call.get("op")
+        if op == "pipeline":
+            self.pipelines[call["id"]] = call
+            return
         if op == "destroy":
             gone = self.resources.pop(call["id"], None)
             self.bytes.pop(call["id"], None)
@@ -343,19 +464,30 @@ class Gpu:
         if resource is None:
             vantage.send({"event": "buffer", "id": id, "error": "no such buffer"})
             return
-        if resource.get("length", 0) > MAX_BUFFER_BYTES:
-            vantage.send({"event": "buffer", "id": id, "error": f"too large to show ({resource['length']} bytes)"})
+        draws = self.draws.get(id, [])
+        if resource.get("length", 0) > MAX_READ_BYTES:
+            vantage.send({"event": "buffer", "id": id, "draws": draws, "error": f"too large to show ({resource['length']} bytes)"})
             return
-        after = self.bytes.get(id) if resource.get("contents") else self.snapshot_bytes(int(id, 16))
-        before = self.before_bytes.get(id)
-        if before is None:
-            copy = self.evaluate(f"(unsigned long)vantage_metal_before((unsigned long){int(id, 16)})")
-            before = self.snapshot_bytes(copy) if copy else None
+        if resource.get("contents") and resource.get("length", 0) <= MAX_BUFFER_BYTES:
+            after = self.bytes.get(id)
+        else:
+            after = self.snapshot_bytes(int(id, 16))
+        # Copies into it wait for a submit: it holds what it held until then.
+        submitted = self.once_submitted(id, after)
+        if submitted is not None:
+            before, after = after, submitted
+        else:
+            before = self.before_bytes.get(id)
+            if before is None:
+                copy = self.evaluate(f"(unsigned long)vantage_metal_before((unsigned long){int(id, 16)})")
+                before = self.snapshot_bytes(copy) if copy else None
         vantage.send({
             "event": "buffer",
             "id": id,
             "after": after.hex() if after is not None else None,
             "before": before.hex() if before is not None else None,
+            "submitted": submitted is not None,
+            "draws": draws,
         })
 
     def texture(self, id, before=False, thumbnail=0):

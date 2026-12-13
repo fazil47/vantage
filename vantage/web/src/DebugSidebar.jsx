@@ -8,6 +8,7 @@ import { shortFunction } from "./useDebugger.js";
 import { functionNodes } from "./FunctionView.jsx";
 import { accessText, functionName, typeLabel } from "./debugNames.js";
 import { BevyTag } from "./BevyIcon.jsx";
+import VertexView from "./VertexView.jsx";
 
 function Section({ title, children }) {
   return (
@@ -231,10 +232,15 @@ export function FunctionSidebar({ pick, debug, workspace }) {
         </Section>
       )}
       {node.kind === "gpu" && gpu && node.detail !== "drawn when submitted" && (
-        <Section title="Before and after the step">
+        <Section title={node.detail === "written when submitted" ? "Now, and once submitted" : "Before and after the step"}>
           {gpu.resources?.[node.id]?.kind === "texture"
             ? <ul className="gpu-textures"><GpuTexture id={node.id} gpu={gpu} textures={debug.state.textures} changed={node.detail !== "made"} /></ul>
             : <ul className="gpu-textures"><BufferChange id={node.id} gpu={gpu} bytes={debug.state.buffers[node.id]} /></ul>}
+        </Section>
+      )}
+      {node.kind === "gpu" && debug.state.buffers[node.id]?.draws?.length > 0 && (
+        <Section title="Drawn from it">
+          <VertexView id={node.id} buffers={debug.state.buffers} readBuffer={debug.readBuffer} />
         </Section>
       )}
       {node.value && (

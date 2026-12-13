@@ -42,7 +42,9 @@ export function functionNodes(frame, stepped) {
       if (!resource || resource.hidden) continue;
       nodes.push({
         key: `gpu:${id}`, kind: "gpu", id, side: "output", label: resourceName(gpu.resources, id),
-        detail: step.created.includes(id) ? "made" : step.pending.includes(id) ? "drawn when submitted" : "written",
+        detail: step.created.includes(id) ? "made"
+          : step.pending.includes(id) ? (resource.kind === "texture" ? "drawn when submitted" : "written when submitted")
+          : "written",
         changed: true,
       });
     }
