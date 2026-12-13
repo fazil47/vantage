@@ -262,7 +262,8 @@ export function FunctionSidebar({ pick, debug, workspace, frame, subject, signat
   return (
     <>
       <header className="properties-heading">
-        <div className="eyebrow">{node.kind === "gpu" ? `Side effect · GPU resource ${{ created: "made", removed: "destroyed" }[node.status] ?? "changed"}` : sides[node.side]}</div>
+        <div className="eyebrow">{node.kind === "gpu" ? `Side effect · GPU resource ${{ created: "made", removed: "destroyed" }[node.status] ?? "changed"}`
+          : node.kind === "world" ? `Side effect · ${node.detail}` : sides[node.side]}</div>
         <h2>{node.label}</h2>
         {node.kind === "input" && <p className="debug-value-type">{node.detail}</p>}
         {node.type && node.type !== node.detail && node.type !== node.label && <p className="debug-value-type">{node.type}</p>}
@@ -319,9 +320,11 @@ export function FunctionSidebar({ pick, debug, workspace, frame, subject, signat
           <Values values={node.values} onMemory={onMemory} empty="Not read: lldb does not see this parameter here." />
         </Section>
       )}
-      {node.kind === "output" && node.value && (
+      {node.kind === "output" && node.changed && (
         <Section title="What it returned">
-          <Values values={[{ ...node.value, name: "returned" }]} onMemory={onMemory} empty="" />
+          {node.value
+            ? <Values values={[{ ...node.value, name: "returned" }]} onMemory={onMemory} empty="" />
+            : <p className="empty-copy">Not read: lldb could not read what it returned.</p>}
         </Section>
       )}
       {memoryOf && debug.state.memory && <Section title="Bytes"><Memory memory={debug.state.memory} value={memoryOf} /></Section>}

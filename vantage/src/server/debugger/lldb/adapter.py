@@ -590,6 +590,8 @@ class FrameView:
         before = {key: render(node["value"]) for key, node in nodes.items()}
         kinds = {key: node["value"].GetType() for key, node in nodes.items()}
         session = self.session
+        for plugin in session.plugins:
+            plugin_call(plugin, "stepping", thread, index)
         session.resumed()
         session.flows.disarm()
         session.enable()
@@ -704,6 +706,11 @@ class Plugin:
         view, whatever its mutability (`output` for bevy's `Commands`);
         None to leave it to the signature."""
         return None
+
+    def stepping(self, thread, index):
+        """Frame `index` of `thread` is about to be run to its return (Step
+        function): what the plugin compares after it goes in now; `stop`
+        gets the step's event."""
 
     def resumed(self):
         """The program is about to run on, after a stop."""

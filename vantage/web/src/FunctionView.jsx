@@ -38,7 +38,9 @@ export function staticName(name) {
 
 // The view's nodes: the function's inputs (its parameters, as its
 // signature writes them), its output, and below it, after a step, its side
-// effects (the GPU resources the step made or wrote). Stopped in it
+// effects: what it did to the world (resources inserted or removed,
+// components added to or removed from entities), and the GPU resources it
+// made, wrote or destroyed. Stopped in it
 // (`frame`), each input has its value, and after a step (`stepped`) is
 // changed if what it leads to changed; the output has what it returned.
 export function functionNodes(frame, stepped, signature) {
@@ -58,11 +60,20 @@ export function functionNodes(frame, stepped, signature) {
       values, structures: own, uses: own.flatMap((node) => node.uses ?? []), changes, changed: changes.length > 0,
     };
   });
+  // Stepped to its return, it made its output, read or not.
   const returned = shown?.returned;
+  const done = Boolean(shown) && !shown.interrupted;
   if (signature?.output || returned) {
     nodes.push({
       key: "output", kind: "output", side: "output", label: signature?.output ?? typeLabel(returned.type),
-      detail: returned ? "returned" : "returns", type: returned?.type ?? signature.output, value: returned, changed: Boolean(returned),
+      detail: done ? "returned" : "returns", type: returned?.type ?? signature.output, value: returned, changed: done,
+    });
+  }
+  // What it did to the world (a plugin's: bevy's), by component type.
+  for (const effect of shown?.world?.effects ?? []) {
+    nodes.push({
+      key: `world:${effect.type}`, kind: "world", side: "effect", label: typeLabel(effect.type),
+      detail: effect.detail, type: effect.type, status: effect.status,
     });
   }
   const gpu = shown?.gpu;

@@ -62,11 +62,13 @@ describe("the debugger view", () => {
       index: 0, nodes: [{ ...frame.nodes[1], changed: true, changes: [{ path: "commands.queue", before: "0", after: "1" }] }],
       returned: { name: "", type: "core::result::Result<(), Box<dyn Error>>", value: "Ok(())" },
       gpu: { resources: { t: { kind: "texture", label: "Surface texture" }, b: { kind: "buffer", label: "Vertices" } }, step: { created: ["b"], modified: ["t"], pending: [] } },
+      world: { effects: [{ type: "app::UiPassDone", detail: "resource inserted", status: "created" }, { type: "app::Particle", detail: "removed from 3 entities", status: "removed" }] },
     };
     const nodes = functionNodes(frame, stepped, signature);
     expect(nodes.map((node) => [node.label, node.side, Boolean(node.changed), node.status])).toEqual([
       ["input", "input", false, undefined], ["commands", "input", true, undefined], ["self", "input", false, undefined],
       ["Result<(), Box<dyn Error>>", "output", true, undefined],
+      ["UiPassDone", "effect", false, "created"], ["Particle", "effect", false, "removed"],
       ["Vertices", "effect", false, "created"], ["Surface texture", "effect", false, "changed"],
     ]);
     expect(functionPlaces(nodes, 200).get("gpu:t").y).toBeGreaterThan(0);

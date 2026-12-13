@@ -4,9 +4,14 @@ A schedule runs through `Schedule::run`, whose frame the stack shows as the
 schedule (named by its label's type, `RenderSchedule`), with its systems in
 order and what each declares it reads and writes; the system a schedule
 runs is marked as one. A breakpoint on a schedule stops in `Schedule::run`
-when its label is that one. A system's `Commands` are its output: what it
-queues is applied later, when its schedule applies its systems' deferred
-work.
+when its label is that one.
+
+A step of a function (to its return) tells what it did to the world, as
+side effects: resources inserted or removed, and components added to or
+removed from entities (spawning and despawning them included), from each
+component's count of entities before and after. A system's `Commands` do
+nothing yet: what they queue is applied when its schedule applies its
+systems' deferred work, so a step of the schedule shows it.
 
 bevy names a component's type only with its `debug` feature, so the names
 of what systems access come from watching registration: bevy chooses a
@@ -36,6 +41,10 @@ QUIET_RUNS = 30
 # The most systems read in one schedule, and component ids in one set.
 MAX_SYSTEMS = 256
 MAX_COMPONENTS = 4096
+# The most archetypes, and components of one, a world's census reads.
+MAX_ARCHETYPES = 4096
+# The component a resource's entity has to mark it as one.
+IS_RESOURCE = "bevy_ecs::resource::IsResource"
 
 
 def child(value, *names):
@@ -100,6 +109,11 @@ class Plugin:
         self.wanted = set()
         self.schedules = {}
         self.quiet = 0
+        # Where each world a schedule ran on was then, by its id (a world
+        # can move: one made, then moved into a struct), and what each
+        # world a step can change held as it began (see `census`).
+        self.worlds = {}
+        self.before = None
 
     @staticmethod
     def applies(target, config):
@@ -206,6 +220,10 @@ class Plugin:
         label = self.label(frame)
         if label is None:
             return True
+        world = frame.FindVariable("world")
+        if world.IsValid() and world.GetValueAsUnsigned():
+            identity = tuple_field(child(world.Dereference(), "id")).GetValueAsUnsigned()
+            self.worlds[identity] = world.GetValueAsUnsigned()
         # New, or not built when first seen (bevy builds a schedule on its
         # first run): read, as is one with a breakpoint, at every run.
         new = not self.schedules.get(label)
@@ -269,6 +287,111 @@ class Plugin:
                 "writes": sorted(names[number] for number in writes if number in names),
             })
         return found
+
+    def worlds_on_stack(self, thread, index):
+        """The addresses of the worlds the frames from `index` of `thread`
+        out are given: a schedule's `world`, a system's `&mut World`,
+        whatever their names, and a world a struct they are given holds in
+        a field (a renderer's own, in `self`)."""
+        found = []
+        for depth in range(index, thread.GetNumFrames()):
+            parameters = thread.GetFrameAtIndex(depth).GetVariables(True, False, False, True)
+            for at in range(parameters.GetSize()):
+                parameter = parameters.GetValueAtIndex(at)
+                kind = parameter.GetType()
+                if not (kind.IsPointerType() or kind.IsReferenceType()) or not parameter.GetValueAsUnsigned():
+                    continue
+                pointee = kind.GetPointeeType()
+                if pointee.GetName() == WORLD:
+                    found.append(parameter.GetValueAsUnsigned())
+                    continue
+                for field in range(pointee.GetNumberOfFields()):
+                    if pointee.GetFieldAtIndex(field).GetType().GetName() == WORLD:
+                        found.append(parameter.GetValueAsUnsigned() + pointee.GetFieldAtIndex(field).GetOffsetInBytes())
+        return found
+
+    def census(self, address):
+        """What the world at `address` holds: each component's number of
+        entities, by component id, and which components are resources."""
+        world = self.target.CreateValueFromAddress("world", lldb.SBAddress(address, self.target), self.target.FindFirstType(WORLD))
+        archetypes = elements(child(world, "archetypes", "archetypes"))
+        counts, resources = {}, set()
+        names = self.names.get(tuple_field(child(world, "id")).GetValueAsUnsigned(), {})
+        marker = next((number for number, name in names.items() if name == IS_RESOURCE), None)
+        error = lldb.SBError()
+        for index in range(min(archetypes.GetNumChildren(), MAX_ARCHETYPES)):
+            archetype = archetypes.GetChildAtIndex(index)
+            entities = child(archetype, "entities", "len").GetValueAsUnsigned()
+            indices = child(archetype, "components", "indices")
+            length = min(child(indices, "length").GetValueAsUnsigned(), MAX_COMPONENTS)
+            start = child(indices, "data_ptr").GetValueAsUnsigned()
+            raw = (self.session.process.ReadMemory(start, length * 8, error) if start and length else None) or b""
+            ids = [int.from_bytes(raw[at:at + 8], "little") for at in range(0, len(raw), 8)]
+            for number in ids:
+                counts[number] = counts.get(number, 0) + entities
+            if marker in ids:
+                resources.update(number for number in ids if number != marker)
+        return {"world": tuple_field(child(world, "id")).GetValueAsUnsigned(), "counts": counts, "resources": resources}
+
+    def stepping(self, thread, index):
+        """What each world the step can change holds as it begins: those
+        given to the frames from the stepped one out, and those schedules
+        ran on (a world held in a struct, as a renderer holds its own).
+        Only worlds whose components were seen registered count, and a
+        schedule's only where it still is: a world can move (made, then
+        moved into a struct), leaving garbage where it was."""
+        self.before = {}
+        for address in self.worlds_on_stack(thread, index):
+            census = self.census(address)
+            if census["world"] in self.names:
+                self.before[address] = census
+                self.worlds[census["world"]] = address
+        for identity, address in self.worlds.items():
+            if address not in self.before:
+                census = self.census(address)
+                if census["world"] == identity:
+                    self.before[address] = census
+
+    def stop(self, event):
+        """After a step, what it did to the worlds it could change (see the
+        module's doc); each effect names its world when several changed."""
+        if event.get("event") != "stepped" or self.before is None:
+            return
+        before, self.before = self.before, None
+        changed = {}
+        for address, was in before.items():
+            now = self.census(address)
+            # Gone, or another world there now: nothing to compare.
+            if now["world"] != was["world"]:
+                continue
+            effects = self.effects(was, now)
+            if effects:
+                changed[now["world"]] = effects
+        effects = []
+        for world, found in sorted(changed.items()):
+            for effect in found:
+                if len(changed) > 1:
+                    effect["detail"] += f", in world {world}"
+                effects.append(effect)
+        event["world"] = {"effects": effects}
+
+    def effects(self, before, after):
+        """What changed from census `before` to `after` of one world."""
+        names = self.names.get(after["world"], {})
+        effects = []
+        for number in sorted(set(before["counts"]) | set(after["counts"])):
+            was, now = before["counts"].get(number, 0), after["counts"].get(number, 0)
+            name = names.get(number)
+            if was == now or name == IS_RESOURCE:
+                continue
+            resource = number in before["resources"] | after["resources"]
+            if resource and min(was, now) == 0:
+                detail = "resource inserted" if now else "resource removed"
+            else:
+                count = abs(now - was)
+                detail = f"{'added to' if now > was else 'removed from'} {count} {'entity' if count == 1 else 'entities'}"
+            effects.append({"type": name or f"component {number}", "detail": detail, "status": "created" if now > was else "removed"})
+        return effects
 
     def world_id(self, system):
         """The id of the world a system was readied with (in its state)."""
