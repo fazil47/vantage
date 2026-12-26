@@ -218,3 +218,80 @@ export function graphElements(workspace, changes, open) {
   });
   return [...parents, ...shown, ...ghosts, ...edges];
 }
+
+// Room kept around a node, and around a crate's box (its padding, and its
+// label above it), when placing nodes so they do not overlap.
+const GAP = 24;
+const BOX_PADDING = 28;
+const BOX_LABEL = 32;
+// How far apart the places tried for new nodes are.
+const STEP = 40;
+
+const overlaps = (a, b) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
+const rectOf = ({ x, y, w, h }, around = 0, above = 0) => ({ x1: x - w / 2 - around, x2: x + w / 2 + around, y1: y - h / 2 - around - above, y2: y + h / 2 + around });
+const moved = (rect, dx, dy) => ({ x1: rect.x1 + dx, x2: rect.x2 + dx, y1: rect.y1 + dy, y2: rect.y2 + dy });
+const union = (rects) => ({ x1: Math.min(...rects.map((r) => r.x1)), x2: Math.max(...rects.map((r) => r.x2)), y1: Math.min(...rects.map((r) => r.y1)), y2: Math.max(...rects.map((r) => r.y2)) });
+
+// Where the nodes go once something is opened or closed: `before` and
+// `after` map each node (not a box) to its middle, size and crate, before
+// the change and as a fresh layout of the graph after it puts them. Nodes
+// that were there stay where they were. New ones go where the fresh layout
+// puts them beside `reference` (the node double-clicked, or failing that
+// one of its crate's or any that stayed), all moved together by the least
+// that keeps them off the nodes and other crates' boxes already there.
+export function placeAfterToggle(before, after, reference) {
+  const kept = [...after.keys()].filter((id) => before.has(id));
+  const added = [...after.keys()].filter((id) => !before.has(id));
+  const places = new Map(kept.map((id) => [id, { x: before.get(id).x, y: before.get(id).y }]));
+  if (!added.length) return places;
+  const crate = after.get(reference)?.crate ?? before.get(reference)?.crate;
+  const pivot = [reference, ...kept.filter((id) => after.get(id).crate === crate), ...kept].find((id) => before.has(id) && after.has(id));
+  const [dx, dy] = pivot ? [before.get(pivot).x - after.get(pivot).x, before.get(pivot).y - after.get(pivot).y] : [0, 0];
+  // The crates' boxes as they are, from the nodes kept in them.
+  const boxes = new Map();
+  for (const id of kept) {
+    const node = before.get(id);
+    boxes.set(node.crate, [...(boxes.get(node.crate) ?? []), rectOf(node)]);
+  }
+  const boxRects = new Map([...boxes].map(([name, rects]) => {
+    const box = union(rects);
+    return [name, { x1: box.x1 - BOX_PADDING, x2: box.x2 + BOX_PADDING, y1: box.y1 - BOX_PADDING - BOX_LABEL, y2: box.y2 + BOX_PADDING }];
+  }));
+  const keptRects = kept.map((id) => rectOf(before.get(id), GAP));
+  // Each new node as placed, with the room it needs: a node in a new
+  // crate brings that crate's box with it, and one in a crate already
+  // there grows its box, which other crates' boxes must not meet.
+  const placed = added.map((id) => {
+    const node = after.get(id);
+    const at = { ...node, x: node.x + dx, y: node.y + dy };
+    const boxed = rectOf(at, BOX_PADDING + GAP, BOX_LABEL);
+    return { crate: node.crate, near: boxes.has(node.crate) ? rectOf(at, GAP) : boxed, boxed };
+  });
+  const clear = (ox, oy) => placed.every(({ crate: owner, near, boxed }) => {
+    const [node, box] = [moved(near, ox, oy), moved(boxed, ox, oy)];
+    return keptRects.every((other) => !overlaps(node, other))
+      && [...boxRects].every(([name, other]) => name === owner || !overlaps(box, other));
+  });
+  // The nearest offset that is clear, looking further out ring by ring.
+  let offset = [0, 0];
+  search: for (let ring = 0; ring <= 80; ring += 1) {
+    const candidates = [];
+    for (let i = -ring; i <= ring; i += 1) {
+      for (let j = -ring; j <= ring; j += 1) {
+        if (Math.max(Math.abs(i), Math.abs(j)) === ring) candidates.push([i * STEP, j * STEP]);
+      }
+    }
+    candidates.sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+    for (const [ox, oy] of candidates) {
+      if (clear(ox, oy)) {
+        offset = [ox, oy];
+        break search;
+      }
+    }
+  }
+  for (const id of added) {
+    const node = after.get(id);
+    places.set(id, { x: node.x + dx + offset[0], y: node.y + dy + offset[1] });
+  }
+  return places;
+}

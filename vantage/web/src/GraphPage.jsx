@@ -12,7 +12,7 @@ import FunctionView, { staticName, useSignature } from "./FunctionView.jsx";
 import ViewSwitch from "./ViewSwitch.jsx";
 import { graphGestures } from "./graphGestures.js";
 import { useBreakpointHit, useDebugger } from "./useDebugger.js";
-import { boxId, boxName, graphElements, shownCrates, shownModule, toggled } from "./graph.js";
+import { boxId, boxName, graphElements, placeAfterToggle, shownCrates, shownModule, toggled } from "./graph.js";
 
 cytoscape.use(elk);
 
@@ -37,6 +37,17 @@ const layoutOptions = {
     ? { "elk.padding": "[top=60,left=32,bottom=32,right=32]", "elk.spacing.nodeNode": "38" }
     : {}),
 };
+
+// Each node (not a box) of `graph`: its middle, size and crate.
+function nodePlaces(graph) {
+  const places = new Map();
+  graph.nodes().forEach((node) => {
+    if (node.isParent() || node.id() === "debug-cursor") return;
+    const box = node.boundingBox({ includeLabels: false, includeOverlays: false });
+    places.set(node.id(), { ...node.position(), w: box.w, h: box.h, crate: node.data("parent") });
+  });
+  return places;
+}
 
 // How search moves the camera to what it found.
 const cameraMove = { duration: 450, easing: "ease-in-out-cubic" };
@@ -290,8 +301,8 @@ const CURSOR_PULSE = 220;
 // stays put. It starts with only the programs (and crates nothing uses),
 // closed; double-clicking a node with modules inside opens it a level, or
 // closes it again, a crate opened also showing the crates it uses, closed,
-// and double-clicking a crate's box closes the crate. The node
-// double-clicked stays where it was on screen.
+// and double-clicking a crate's box closes the crate. Opening and closing
+// moves nothing else: only what it adds is placed, beside the node.
 export default function GraphPage({ workspace, changes, comparison, notes, folder }) {
   const containerRef = useRef(null);
   const graphRef = useRef(null);
@@ -317,12 +328,11 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   // Kept by content: the workspace reloads on every change (a note saved, a
   // file edited), and a new graph is laid out afresh, losing what was moved.
   const [open, setOpenState] = useState(openFromUrl);
-  // The node double-clicked to open or close something, with where it was
-  // on screen and the zoom, for the next graph to keep it there.
+  // The node double-clicked to open or close something, with where every
+  // node was and the camera, for the next graph to keep them there.
   const anchorRef = useRef(null);
   const toggle = useCallback((id, graph) => {
-    const node = graph.getElementById(id);
-    anchorRef.current = { id, crate: node.data("parent") ?? id, position: node.renderedPosition(), zoom: graph.zoom() };
+    anchorRef.current = { id: boxName(id) ?? id, before: nodePlaces(graph), zoom: graph.zoom(), pan: { ...graph.pan() } };
     setOpenState((current) => {
       const toggledOpen = toggled(current, boxName(id) ?? id);
       // A crate no longer shown forgets what of it was open.
@@ -498,6 +508,15 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     const initial = graph.layout({ ...layoutOptions, fit: false });
     initial.one("layoutstop", () => {
       if (graphRef.current !== graph) return;
+      // After an opening or closing, what was there stays put, and what is
+      // new goes beside the node double-clicked (see `placeAfterToggle`).
+      const anchor = anchorRef.current;
+      if (anchor) {
+        const places = placeAfterToggle(anchor.before, nodePlaces(graph), anchor.id);
+        graph.batch(() => {
+          for (const [id, place] of places) graph.getElementById(id).position(place);
+        });
+      }
       setReadyGraph(graph);
     });
     initial.run();
@@ -580,18 +599,12 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     // Until a new graph's first layout finishes, focus waits for it.
     if (!graph || readyGraph !== graph) return;
     // A new graph opens showing all of it, or after an opening or closing,
-    // with the node double-clicked (or its crate's box, if it went) where
-    // it was; focusing later leaves the camera alone.
+    // with the camera where it was, as are the nodes; focusing later leaves
+    // the camera alone.
     if (graph.scratch("shown") !== true) {
       const anchor = anchorRef.current;
       anchorRef.current = null;
-      let node = anchor ? graph.getElementById(anchor.id) : graph.collection();
-      if (node.empty() && anchor) node = graph.getElementById(anchor.crate);
-      if (node.empty()) graph.viewport(fullView(graph));
-      else {
-        const { x, y } = node.position();
-        graph.viewport({ zoom: anchor.zoom, pan: { x: anchor.position.x - x * anchor.zoom, y: anchor.position.y - y * anchor.zoom } });
-      }
+      graph.viewport(anchor ? { zoom: anchor.zoom, pan: anchor.pan } : fullView(graph));
     }
     graph.scratch("shown", true);
     containerRef.current.style.visibility = "";

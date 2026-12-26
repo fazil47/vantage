@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { graphElements, shownModule, toggled } from "./graph.js";
+import { graphElements, placeAfterToggle, shownModule, toggled } from "./graph.js";
 
 describe("graphElements", () => {
   it("contracts folded modules into their nearest visible parents", () => {
@@ -190,6 +190,39 @@ describe("graphElements with modules opened", () => {
     const elements = graphElements(javascript, null, new Set());
     expect(nodes(elements)).toEqual([["web", "package  +1"]]);
     expect(elements.find((element) => element.data.id === "web").data.item).toBe("__crate__web");
+  });
+});
+
+describe("placeAfterToggle", () => {
+  const node = (x, y, crate, w = 100, h = 34) => ({ x, y, w, h, crate });
+
+  it("keeps the nodes that were there, and puts new ones beside the node opened as the layout has them", () => {
+    const before = new Map([["a", node(0, 0, "A")], ["far", node(1000, 1000, "F")]]);
+    // The fresh layout moved everything; `a::x` is 150 to the right of `a`.
+    const after = new Map([["a", node(500, 500, "A")], ["a::x", node(650, 500, "A")], ["far", node(0, 0, "F")]]);
+    const places = placeAfterToggle(before, after, "a");
+    expect(places.get("a")).toEqual({ x: 0, y: 0 });
+    expect(places.get("far")).toEqual({ x: 1000, y: 1000 });
+    expect(places.get("a::x")).toEqual({ x: 150, y: 0 });
+  });
+
+  it("moves the new nodes together, by the least, off what is already there", () => {
+    const before = new Map([["a", node(0, 0, "A")], ["b", node(150, 0, "B")]]);
+    const after = new Map([["a", node(0, 0, "A")], ["b", node(400, 0, "B")], ["a::x", node(150, 0, "A")], ["a::y", node(150, 60, "A")]]);
+    const places = placeAfterToggle(before, after, "a");
+    expect([places.get("a"), places.get("b")]).toEqual([{ x: 0, y: 0 }, { x: 150, y: 0 }]);
+    const [x, y] = [places.get("a::x"), places.get("a::y")];
+    expect(y.x - x.x).toBe(0);
+    expect(y.y - x.y).toBe(60);
+    // Clear of `b`'s box: its padding and label, and the room around the new nodes.
+    const clearOfB = (place) => Math.abs(place.x - 150) >= 100 + 24 + 28 || Math.abs(place.y) >= 17 + 17 + 24 + 28 + 32;
+    expect([x, y].every(clearOfB)).toBe(true);
+  });
+
+  it("moves nothing when nothing is added", () => {
+    const before = new Map([["a", node(10, 20, "A")], ["a::x", node(200, 20, "A")]]);
+    const after = new Map([["a", node(0, 0, "A")]]);
+    expect([...placeAfterToggle(before, after, "a")]).toEqual([["a", { x: 10, y: 20 }]]);
   });
 });
 
