@@ -51,6 +51,44 @@ export function folding(workspace, open) {
   };
 }
 
+// The crates and packages each one uses: those with a module one of its
+// modules depends on.
+export function crateUses(workspace) {
+  const crateOf = new Map(workspace.modules.map((module) => [module.id, module.crate_name]));
+  const uses = new Map();
+  for (const edge of workspace.edges) {
+    const [from, to] = [crateOf.get(edge.source), crateOf.get(edge.target)];
+    if (!from || !to || from === to) continue;
+    if (!uses.has(from)) uses.set(from, new Set());
+    uses.get(from).add(to);
+  }
+  return uses;
+}
+
+// The crates and packages the module graph shows, with `open` the modules
+// opened (all of them, without it): at first only where the workspace
+// starts, its programs and whatever nothing else in it uses; and the
+// crates each crate shown and opened uses, closed until opened in turn.
+export function shownCrates(workspace, open) {
+  const crates = new Set(workspace.modules.map((module) => module.crate_name));
+  if (!open) return crates;
+  const uses = crateUses(workspace);
+  const used = new Set([...uses.values()].flatMap((targets) => [...targets]));
+  const shown = new Set([...crates].filter((crate) => (workspace.programs ?? []).includes(crate) || !used.has(crate)));
+  const waiting = [...shown];
+  while (waiting.length) {
+    const crate = waiting.pop();
+    if (!open.has(crate)) continue;
+    for (const target of uses.get(crate) ?? []) {
+      if (!shown.has(target)) {
+        shown.add(target);
+        waiting.push(target);
+      }
+    }
+  }
+  return shown;
+}
+
 // The id of the box a crate or package is drawn in.
 export const boxId = (name) => `__crate__${name}`;
 
@@ -93,11 +131,14 @@ function nodeChanges(changes, fold) {
 // A node with modules inside it that are not shown says how many.
 export function graphElements(workspace, changes, open) {
   const fold = folding(workspace, open);
-  const visibleModules = workspace.modules.filter((module) => !fold.hidden(module.id));
+  const crates = shownCrates(workspace, open);
+  const uses = crateUses(workspace);
+  const visibleModules = workspace.modules.filter((module) => crates.has(module.crate_name) && !fold.hidden(module.id));
   const [changed, staged] = nodeChanges(changes, fold);
   // Removed modules that were folded into a module still here show as a change to it.
   const removed = [];
   for (const module of changes?.removed ?? []) {
+    if (!crates.has(module.crate_name)) continue;
     if (!module.folded && !fold.hidden(module.id)) removed.push(module);
     else {
       const node = fold.shown(parentModule(module.id));
@@ -114,7 +155,9 @@ export function graphElements(workspace, changes, open) {
     if (node !== module.id) within.set(node, (within.get(node) ?? 0) + 1);
   }
   // Each Rust crate or JavaScript package is a box, labelled with its language.
-  const languages = new Map([...workspace.modules, ...removed].map((module) => [module.crate_name, module.language]));
+  const languages = new Map([...workspace.modules, ...removed]
+    .filter((module) => crates.has(module.crate_name))
+    .map((module) => [module.crate_name, module.language]));
   const parents = [...languages].map(([name, language]) => ({
     data: { id: boxId(name), label: name, box: true, language },
   }));
@@ -130,7 +173,8 @@ export function graphElements(workspace, changes, open) {
       id: module.id,
       item: module.standIn ? boxId(module.crate_name) : module.id,
       label: within.has(module.id) ? `${module.standIn ? "package" : name(module)}  +${within.get(module.id)}` : name(module),
-      ...(fold.opens(module.id) && { opens: true, open: fold.isOpen(module.id) }),
+      // A crate's root opens also to show the crates it uses.
+      ...((fold.opens(module.id) || (module.id === module.crate_name && uses.has(module.id))) && { opens: true, open: fold.isOpen(module.id) }),
       parent: boxId(module.crate_name),
       fileBacked: Boolean(module.path),
       ...(changed.has(module.id) && { change: changed.get(module.id) }),

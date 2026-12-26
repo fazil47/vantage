@@ -166,6 +166,16 @@ describe("graphElements with modules opened", () => {
     expect(opened.find((element) => element.data.id === "engine::render").data).toMatchObject({ opens: true, open: false });
   });
 
+  it("starts at the programs and what nothing uses, and shows what a crate opened uses", () => {
+    const programs = { ...workspace, modules: [...workspace.modules, rust("tool"), rust("spare")], edges: [...workspace.edges, edge("tool", "engine")], programs: ["app", "tool"] };
+    const crates = (elements) => elements.filter((element) => element.data.box).map((element) => element.data.label).sort();
+    expect(crates(graphElements(programs, null, new Set()))).toEqual(["app", "spare", "tool"]);
+    expect(crates(graphElements(programs, null, new Set(["tool"])))).toEqual(["app", "engine", "spare", "tool"]);
+    const closed = graphElements(programs, null, new Set());
+    expect(closed.find((element) => element.data.id === "app").data).toMatchObject({ opens: true, open: false });
+    expect(closed.find((element) => element.data.id === "tool").data).toMatchObject({ opens: true, open: false });
+  });
+
   it("closes what is inside a module closed, and finds the node showing a module", () => {
     const all = new Set(["app", "engine", "engine::render"]);
     expect([...toggled(all, "engine")]).toEqual(["app"]);

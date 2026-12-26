@@ -12,7 +12,7 @@ import FunctionView, { staticName, useSignature } from "./FunctionView.jsx";
 import ViewSwitch from "./ViewSwitch.jsx";
 import { graphGestures } from "./graphGestures.js";
 import { useBreakpointHit, useDebugger } from "./useDebugger.js";
-import { boxId, boxName, graphElements, shownModule, toggled } from "./graph.js";
+import { boxId, boxName, graphElements, shownCrates, shownModule, toggled } from "./graph.js";
 
 cytoscape.use(elk);
 
@@ -62,10 +62,10 @@ function focusFromUrl() {
 }
 
 // The modules opened in the graph (see `folding`), kept in the address; at
-// first, the programs, so the graph starts at what runs.
-function openFromUrl(workspace) {
+// first none, so the graph starts at its programs, closed (see `shownCrates`).
+function openFromUrl() {
   const named = new URLSearchParams(window.location.search).get("open");
-  return new Set(named == null ? workspace.programs ?? [] : named.split(",").filter(Boolean));
+  return new Set(named == null ? [] : named.split(",").filter(Boolean));
 }
 
 // The viewport that centers the whole graph, zoomed to fit but never past full
@@ -287,10 +287,11 @@ const CURSOR_PULSE = 220;
 
 // The module graph. Clicking a node focuses it: everything but it and what it
 // depends on fades, and the properties sidebar shows what it is. The camera
-// stays put. It starts with each program's crate open a level and the
-// others closed; double-clicking a node with modules inside opens it a
-// level, or closes it again, and double-clicking a crate's box closes the
-// crate. The node double-clicked stays where it was on screen.
+// stays put. It starts with only the programs (and crates nothing uses),
+// closed; double-clicking a node with modules inside opens it a level, or
+// closes it again, a crate opened also showing the crates it uses, closed,
+// and double-clicking a crate's box closes the crate. The node
+// double-clicked stays where it was on screen.
 export default function GraphPage({ workspace, changes, comparison, notes, folder }) {
   const containerRef = useRef(null);
   const graphRef = useRef(null);
@@ -315,7 +316,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   // module's sidebar until something else is clicked or the program runs.
   // Kept by content: the workspace reloads on every change (a note saved, a
   // file edited), and a new graph is laid out afresh, losing what was moved.
-  const [open, setOpenState] = useState(() => openFromUrl(workspace));
+  const [open, setOpenState] = useState(openFromUrl);
   // The node double-clicked to open or close something, with where it was
   // on screen and the zoom, for the next graph to keep it there.
   const anchorRef = useRef(null);
@@ -323,13 +324,17 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     const node = graph.getElementById(id);
     anchorRef.current = { id, crate: node.data("parent") ?? id, position: node.renderedPosition(), zoom: graph.zoom() };
     setOpenState((current) => {
-      const next = toggled(current, boxName(id) ?? id);
+      const toggledOpen = toggled(current, boxName(id) ?? id);
+      // A crate no longer shown forgets what of it was open.
+      const crates = shownCrates(workspace, toggledOpen);
+      const crateOf = (module) => module.split("::")[0];
+      const next = new Set([...toggledOpen].filter((module) => crates.has(crateOf(module))));
       const url = new URL(window.location.href);
       url.searchParams.set("open", [...next].join(","));
       window.history.replaceState(window.history.state, "", url);
       return next;
     });
-  }, []);
+  }, [workspace]);
   const elementsJson = useMemo(() => JSON.stringify(graphElements(workspace, changes, open)), [workspace, changes, open]);
   const elements = useMemo(() => JSON.parse(elementsJson), [elementsJson]);
   const boxes = useMemo(() => elements.filter((element) => element.data.box).map((element) => element.data), [elements]);
@@ -609,11 +614,13 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     const normalized = query.trim().toLowerCase();
     if (!normalized || !graphRef.current) return;
     // Every module, by id and by name: one without a node of its own (folded,
-    // or in a module closed) is focused on the node showing it.
+    // or in a module closed) is focused on the node showing it; one in a
+    // crate not shown, in the sidebar alone.
     const found = workspace.modules.find((module) => [module.id, module.name].some((field) => field.toLowerCase().includes(normalized)));
-    const match = found && graphRef.current.getElementById(shownModule(workspace, found.id, open));
-    if (!match || match.empty()) return;
+    if (!found) return;
     focusOn(found.id);
+    const match = graphRef.current.getElementById(shownModule(workspace, found.id, open));
+    if (match.empty()) return;
     // Brought into view without zooming, as focusing does not move the camera.
     graphRef.current.animate({ center: { eles: match } }, cameraMove);
   }
