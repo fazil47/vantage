@@ -10,6 +10,25 @@ pub(super) struct Package {
     pub(super) lib_crate_name: Option<String>,
     pub(super) lib_rs: Option<PathBuf>,
     pub(super) main_rs: Option<PathBuf>,
+    /// Its other programs, each a crate of its own: `src/bin`'s, its
+    /// examples, and those its manifest names.
+    pub(super) programs: Vec<Program>,
+}
+
+/// A program of a package other than its `src/main.rs`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Program {
+    /// Its target's name, as cargo's `--bin` and `--example` take it.
+    pub(super) target: String,
+    pub(super) path: PathBuf,
+    pub(super) example: bool,
+}
+
+impl Program {
+    /// The name of its crate, and of the crate's root module.
+    pub(super) fn crate_name(&self) -> String {
+        rustc_crate_name(&self.target)
+    }
 }
 
 impl Package {
@@ -108,7 +127,24 @@ fn package_from_dir(directory: &Path) -> Result<Option<Package>> {
         .join("main.rs")
         .is_file()
         .then(|| source.join("main.rs"));
-    if lib_rs.is_none() && main_rs.is_none() {
+    let mut others = programs(
+        directory,
+        &value,
+        "bin",
+        "autobins",
+        &source.join("bin"),
+        false,
+    );
+    let examples = directory.join("examples");
+    others.extend(programs(
+        directory,
+        &value,
+        "example",
+        "autoexamples",
+        &examples,
+        true,
+    ));
+    if lib_rs.is_none() && main_rs.is_none() && others.is_empty() {
         return Ok(None);
     }
 
@@ -126,7 +162,78 @@ fn package_from_dir(directory: &Path) -> Result<Option<Package>> {
         lib_crate_name,
         lib_rs,
         main_rs,
+        programs: others,
     }))
+}
+
+/// The programs of one kind (`bin` or `example`) a package has, as cargo
+/// finds them: unless the manifest's `auto` key is false, each `<name>.rs`
+/// and `<name>/main.rs` in `folder`, then each `[[kind]]` table the
+/// manifest has, by its `path` or, without one, where cargo looks for its
+/// name in `folder`. The first program of a name counts.
+fn programs(
+    directory: &Path,
+    manifest: &toml::Value,
+    kind: &str,
+    auto: &str,
+    folder: &Path,
+    example: bool,
+) -> Vec<Program> {
+    let mut found: Vec<Program> = Vec::new();
+    let mut add = |target: String, path: PathBuf| {
+        if path.is_file() && !found.iter().any(|program| program.target == target) {
+            found.push(Program {
+                target,
+                path,
+                example,
+            });
+        }
+    };
+    let declared = manifest
+        .get(kind)
+        .and_then(toml::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for table in &declared {
+        let Some(name) = table.get("name").and_then(toml::Value::as_str) else {
+            continue;
+        };
+        let path = match table.get("path").and_then(toml::Value::as_str) {
+            Some(path) => directory.join(path),
+            None if folder.join(format!("{name}.rs")).is_file() => {
+                folder.join(format!("{name}.rs"))
+            }
+            None => folder.join(name).join("main.rs"),
+        };
+        add(name.to_owned(), path);
+    }
+    let automatic = manifest
+        .get("package")
+        .and_then(|package| package.get(auto))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(true);
+    if automatic && let Ok(entries) = std::fs::read_dir(folder) {
+        let mut entries = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>();
+        entries.sort();
+        for path in entries {
+            let Some(stem) = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            if path.is_dir() {
+                add(stem, path.join("main.rs"));
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                add(stem, path);
+            }
+        }
+    }
+    found
 }
 
 fn rustc_crate_name(name: &str) -> String {

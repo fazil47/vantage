@@ -508,6 +508,11 @@ async fn debug_start(
         (None, None, Some(program)) if model.workspace.has_program(program) => {
             debugger::Target::Program {
                 crate_name: program.clone(),
+                example: model
+                    .workspace
+                    .program(program)
+                    .filter(|target| target.example)
+                    .map(|target| target.target.clone()),
             }
         }
         _ => {

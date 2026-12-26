@@ -39,8 +39,20 @@ pub(crate) struct Workspace {
     edges: Vec<Edge>,
     warnings: Vec<String>,
     /// The Rust crates with a program (`src/main.rs`), whether or not they
-    /// have a library too.
+    /// have a library too, and the crates of the packages' other programs
+    /// (`src/bin`'s, examples).
     programs: BTreeSet<String>,
+    /// How cargo builds each of `programs`, by its crate.
+    #[serde(skip)]
+    targets: HashMap<String, Program>,
+}
+
+/// A program as cargo builds it: its target's name, and whether it is an
+/// example (`cargo build --example`) or a binary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Program {
+    pub(crate) target: String,
+    pub(crate) example: bool,
 }
 
 impl Workspace {
@@ -93,17 +105,41 @@ impl Workspace {
                 .as_deref()
                 .map(|path| relative_path(&root, path));
         }
-        let programs = packages
+        let crates = analysis
+            .modules
             .iter()
-            .filter(|package| package.main_rs.is_some())
-            .map(cargo::Package::crate_root)
-            .collect();
+            .map(|module| module.id.as_str())
+            .collect::<BTreeSet<_>>();
+        let mut targets = HashMap::new();
+        for package in &packages {
+            if package.main_rs.is_some() {
+                let program = Program {
+                    target: package.name.clone(),
+                    example: false,
+                };
+                targets.insert(package.crate_root(), program);
+            }
+            for program in &package.programs {
+                // Skipped when another crate has its name (see `rust::analyze`).
+                if crates.contains(program.crate_name().as_str())
+                    && !targets.contains_key(&program.crate_name())
+                {
+                    let target = Program {
+                        target: program.target.clone(),
+                        example: program.example,
+                    };
+                    targets.insert(program.crate_name(), target);
+                }
+            }
+        }
+        let programs = targets.keys().cloned().collect();
         Ok(Self {
             root,
             modules: analysis.modules,
             edges: analysis.edges,
             warnings: analysis.warnings,
             programs,
+            targets,
         })
     }
 
@@ -188,7 +224,12 @@ impl Workspace {
     /// `server::watch::tests::debounces`.
     pub(crate) fn rust_test(&self, module_id: &str, name: &str) -> Option<RustTest> {
         let module = self.module(module_id)?;
-        if module.language != model::Language::Rust {
+        // An example's tests are in no harness `cargo test` builds.
+        if module.language != model::Language::Rust
+            || self
+                .program(&module.crate_name)
+                .is_some_and(|program| program.example)
+        {
             return None;
         }
         let test = module.tests.iter().find(|test| test.name == name)?;
@@ -206,16 +247,23 @@ impl Workspace {
     }
 
     /// Whether Rust crate `name`'s tests are in its program's test harness:
-    /// its root is a `main.rs`, with no library.
+    /// it is a program with no library.
     pub(crate) fn is_binary(&self, name: &str) -> bool {
-        self.module(name)
-            .and_then(|root| root.source_path.as_deref())
-            .is_some_and(|path| path.ends_with("main.rs"))
+        self.has_program(name)
+            && !self
+                .module(name)
+                .and_then(|root| root.source_path.as_deref())
+                .is_some_and(|path| path.ends_with("lib.rs"))
     }
 
     /// Whether Rust crate `name` has a program to run.
     pub(crate) fn has_program(&self, name: &str) -> bool {
         self.programs.contains(name)
+    }
+
+    /// How cargo builds Rust crate `name`'s program, if it has one.
+    pub(crate) fn program(&self, name: &str) -> Option<&Program> {
+        self.targets.get(name)
     }
 
     /// The breakpoints the module view can set, by their keys (see the
@@ -419,6 +467,7 @@ mod tests {
                     edges: edges.into_iter().collect(),
                     warnings: Vec::new(),
                     programs: BTreeSet::new(),
+                    targets: HashMap::new(),
                 }
             })
     }
@@ -532,6 +581,72 @@ mod tests {
         assert!(inline.source_path.is_none());
         assert_eq!(engine.path.as_deref(), Some("src/engine.rs"));
         assert!(inline.path.is_none());
+    }
+
+    #[test]
+    fn finds_programs_in_src_bin_examples_and_the_manifest() {
+        let temp = tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = temp.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(
+            "Cargo.toml",
+            "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[[bin]]\nname = \"named-tool\"\npath = \"tools/named.rs\"\n",
+        );
+        write("src/lib.rs", "pub mod engine;\n");
+        write("src/engine.rs", "pub fn run() {}\n");
+        write("src/main.rs", "fn main() { sample::engine::run(); }\n");
+        write("src/bin/tool.rs", "fn main() {}\n#[test]\nfn checks() {}\n");
+        write(
+            "src/bin/multi/main.rs",
+            "mod part;\nfn main() { part::go(); }\n",
+        );
+        write(
+            "src/bin/multi/part.rs",
+            "pub fn go() { sample::engine::run(); }\n",
+        );
+        write("examples/demo.rs", "fn main() {}\n#[test]\nfn shown() {}\n");
+        write("tools/named.rs", "fn main() {}\n");
+        let workspace = Workspace::load(temp.path()).unwrap();
+
+        let ids = workspace.module_ids().collect::<Vec<_>>();
+        for id in [
+            "sample",
+            "sample::engine",
+            "tool",
+            "multi",
+            "multi::part",
+            "demo",
+            "named_tool",
+        ] {
+            assert!(ids.contains(&id), "{id} in {ids:?}");
+        }
+        assert!(
+            workspace
+                .edges
+                .iter()
+                .any(|edge| edge.source == "multi::part" && edge.target == "sample::engine")
+        );
+        assert_eq!(
+            workspace
+                .programs
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["demo", "multi", "named_tool", "sample", "tool"]
+        );
+        let demo = workspace.program("demo").unwrap();
+        assert_eq!((demo.target.as_str(), demo.example), ("demo", true));
+        assert_eq!(
+            workspace.program("named_tool").unwrap().target,
+            "named-tool"
+        );
+        assert!(!workspace.program("tool").unwrap().example);
+        assert!(workspace.rust_test("tool", "checks").unwrap().binary);
+        assert!(workspace.rust_test("demo", "shown").is_none());
+        assert!(!workspace.is_binary("sample"));
     }
 
     #[test]

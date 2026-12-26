@@ -12,7 +12,7 @@ import FunctionView, { staticName, useSignature } from "./FunctionView.jsx";
 import ViewSwitch from "./ViewSwitch.jsx";
 import { graphGestures } from "./graphGestures.js";
 import { useBreakpointHit, useDebugger } from "./useDebugger.js";
-import { boxId, boxName, graphElements, shownModule } from "./graph.js";
+import { boxId, boxName, graphElements, shownModule, toggled } from "./graph.js";
 
 cytoscape.use(elk);
 
@@ -59,6 +59,13 @@ function focusedGroup(workspace, focus) {
 
 function focusFromUrl() {
   return new URLSearchParams(window.location.search).get("focus");
+}
+
+// The modules opened in the graph (see `folding`), kept in the address; at
+// first, the programs, so the graph starts at what runs.
+function openFromUrl(workspace) {
+  const named = new URLSearchParams(window.location.search).get("open");
+  return new Set(named == null ? workspace.programs ?? [] : named.split(",").filter(Boolean));
 }
 
 // The viewport that centers the whole graph, zoomed to fit but never past full
@@ -280,7 +287,10 @@ const CURSOR_PULSE = 220;
 
 // The module graph. Clicking a node focuses it: everything but it and what it
 // depends on fades, and the properties sidebar shows what it is. The camera
-// stays put.
+// stays put. It starts with each program's crate open a level and the
+// others closed; double-clicking a node with modules inside opens it a
+// level, or closes it again, and double-clicking a crate's box closes the
+// crate. The node double-clicked stays where it was on screen.
 export default function GraphPage({ workspace, changes, comparison, notes, folder }) {
   const containerRef = useRef(null);
   const graphRef = useRef(null);
@@ -305,14 +315,29 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
   // module's sidebar until something else is clicked or the program runs.
   // Kept by content: the workspace reloads on every change (a note saved, a
   // file edited), and a new graph is laid out afresh, losing what was moved.
-  const elementsJson = useMemo(() => JSON.stringify(graphElements(workspace, changes)), [workspace, changes]);
+  const [open, setOpenState] = useState(() => openFromUrl(workspace));
+  // The node double-clicked to open or close something, with where it was
+  // on screen and the zoom, for the next graph to keep it there.
+  const anchorRef = useRef(null);
+  const toggle = useCallback((id, graph) => {
+    const node = graph.getElementById(id);
+    anchorRef.current = { id, crate: node.data("parent") ?? id, position: node.renderedPosition(), zoom: graph.zoom() };
+    setOpenState((current) => {
+      const next = toggled(current, boxName(id) ?? id);
+      const url = new URL(window.location.href);
+      url.searchParams.set("open", [...next].join(","));
+      window.history.replaceState(window.history.state, "", url);
+      return next;
+    });
+  }, []);
+  const elementsJson = useMemo(() => JSON.stringify(graphElements(workspace, changes, open)), [workspace, changes, open]);
   const elements = useMemo(() => JSON.parse(elementsJson), [elementsJson]);
   const boxes = useMemo(() => elements.filter((element) => element.data.box).map((element) => element.data), [elements]);
   // A crate or package focused as a whole.
   const group = focusedGroup(workspace, focus);
   // A folded module has no node of its own, so the node showing it is
   // highlighted; the sidebar still shows the folded module.
-  const focused = focus && (group ? boxId(group) : shownModule(workspace, focus));
+  const focused = focus && (group ? boxId(group) : shownModule(workspace, focus, open));
   const debug = useDebugger();
   const { breakpoints, stop } = debug.state;
   const debugging = debug.state.status !== "idle";
@@ -419,6 +444,15 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     });
     // A crate's or package's box focuses it as a whole.
     graph.on("tap", "node[box][language]", (event) => focusOn(event.target.id()));
+    // Opening and closing: a node with modules inside, or a crate's box,
+    // which closes only.
+    graph.on("dbltap", "node[item]", (event) => {
+      event.stopPropagation();
+      if (event.target.data("opens")) toggle(event.target.id(), graph);
+    });
+    graph.on("dbltap", "node[box][language]", (event) => {
+      if (open.has(boxName(event.target.id()))) toggle(event.target.id(), graph);
+    });
     graph.on("tap", (event) => {
       if (event.target === graph) focusOn(null);
     });
@@ -472,15 +506,15 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
       graphRef.current = null;
       graph.destroy();
     };
-  }, [elements, focusOn]);
+  }, [elements, focusOn, toggle, open]);
 
   // The breakpoints' marks on the graph: a band on each module with one.
   useEffect(() => {
     const graph = graphRef.current;
     if (!graph || readyGraph !== graph) return;
     graph.nodes().removeClass("breakpoint");
-    for (const key of breakpoints) graph.getElementById(debugNode(workspace, key.split("#")[0]) ?? "").addClass("breakpoint");
-  }, [workspace, breakpoints, readyGraph]);
+    for (const key of breakpoints) graph.getElementById(debugNode(workspace, key.split("#")[0], open) ?? "").addClass("breakpoint");
+  }, [workspace, breakpoints, readyGraph, open]);
 
   // The module call stack, while stopped: a dashed arrow from each caller's
   // module to its callee's, numbered with the callee's place on the stack,
@@ -491,7 +525,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     if (!graph || readyGraph !== graph) return;
     graph.remove("edge.debug-call");
     const stack = stop?.stack ?? [];
-    const node = (id) => graph.getElementById(debugNode(workspace, id) ?? "");
+    const node = (id) => graph.getElementById(debugNode(workspace, id, open) ?? "");
     const numbers = new Map();
     stack.forEach((frame, index) => {
       const caller = stack[index + 1];
@@ -505,7 +539,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     for (const [id, { source, target, places }] of numbers) {
       graph.add({ group: "edges", classes: "debug-call", data: { id, source, target, number: places.join(", ") } });
     }
-  }, [workspace, stop, readyGraph]);
+  }, [workspace, stop, readyGraph, open]);
 
   // Where control is, while debugging: the ring glides from the module it
   // was on to the next, then pulses, so a stop in the same module shows too.
@@ -513,7 +547,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     const graph = graphRef.current;
     if (!graph || readyGraph !== graph) return;
     let cursor = graph.getElementById("debug-cursor");
-    const target = stop?.module ? graph.getElementById(debugNode(workspace, stop.module) ?? "") : graph.collection();
+    const target = stop?.module ? graph.getElementById(debugNode(workspace, stop.module, open) ?? "") : graph.collection();
     if (target.empty()) {
       cursor.remove();
       return;
@@ -533,15 +567,27 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     cursor.stop(true, true);
     cursor.data({ follows: target.id() });
     cursor.animate({ position, style: size }, { duration: CURSOR_MOVE, easing: "ease-in-out-cubic", complete: pulse });
-  }, [workspace, stop, readyGraph]);
+  }, [workspace, stop, readyGraph, open]);
 
   // Before paint, so a page opened already focused never shows the full graph.
   useLayoutEffect(() => {
     const graph = graphRef.current;
     // Until a new graph's first layout finishes, focus waits for it.
     if (!graph || readyGraph !== graph) return;
-    // A new graph opens showing all of it; focusing later leaves the camera alone.
-    if (graph.scratch("shown") !== true) graph.viewport(fullView(graph));
+    // A new graph opens showing all of it, or after an opening or closing,
+    // with the node double-clicked (or its crate's box, if it went) where
+    // it was; focusing later leaves the camera alone.
+    if (graph.scratch("shown") !== true) {
+      const anchor = anchorRef.current;
+      anchorRef.current = null;
+      let node = anchor ? graph.getElementById(anchor.id) : graph.collection();
+      if (node.empty() && anchor) node = graph.getElementById(anchor.crate);
+      if (node.empty()) graph.viewport(fullView(graph));
+      else {
+        const { x, y } = node.position();
+        graph.viewport({ zoom: anchor.zoom, pan: { x: anchor.position.x - x * anchor.zoom, y: anchor.position.y - y * anchor.zoom } });
+      }
+    }
     graph.scratch("shown", true);
     containerRef.current.style.visibility = "";
     // Shows the box labels, which stay hidden until now (see the render handler).
@@ -562,13 +608,12 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
     event.preventDefault();
     const normalized = query.trim().toLowerCase();
     if (!normalized || !graphRef.current) return;
-    // Folded modules have no node of their own, so search the graph's nodes, by
-    // id and by what they show.
-    const match = graphRef.current
-      .nodes("[item]")
-      .filter((node) => ["item", "label"].some((field) => node.data(field)?.toLowerCase().includes(normalized)))[0];
-    if (!match) return;
-    focusOn(match.data("item"));
+    // Every module, by id and by name: one without a node of its own (folded,
+    // or in a module closed) is focused on the node showing it.
+    const found = workspace.modules.find((module) => [module.id, module.name].some((field) => field.toLowerCase().includes(normalized)));
+    const match = found && graphRef.current.getElementById(shownModule(workspace, found.id, open));
+    if (!match || match.empty()) return;
+    focusOn(found.id);
     // Brought into view without zooming, as focusing does not move the camera.
     graphRef.current.animate({ center: { eles: match } }, cameraMove);
   }
@@ -654,7 +699,7 @@ export default function GraphPage({ workspace, changes, comparison, notes, folde
           const top = stop?.frames?.[0];
           if (top) showFrame(top.index);
           setInstancePick(null);
-        } else focusOn(debugNode(workspace, id) ?? id);
+        } else focusOn(debugNode(workspace, id, open) ?? id);
       }} />
     </main>
   );

@@ -39,11 +39,26 @@ pub(super) fn analyze(
                 .map(move |alias| (alias, root.clone()))
         })
         .collect::<HashMap<_, _>>();
-    let roots = packages
+    let mut roots = packages
         .iter()
         .map(Package::crate_root)
         .collect::<HashSet<_>>();
+    // Each program besides a `src/main.rs` is a crate of its own, unless
+    // another crate has its name.
+    let mut programs = Vec::new();
+    let mut warnings = Vec::new();
+    for program in packages.iter().flat_map(|package| &package.programs) {
+        if roots.insert(program.crate_name()) {
+            programs.push(program);
+        } else {
+            warnings.push(format!(
+                "program {} has the name of another crate; it is skipped",
+                program.target
+            ));
+        }
+    }
     let mut context = ContextState::new(documents);
+    context.warnings.extend(warnings);
 
     for package in packages {
         let root = package.crate_root();
@@ -55,6 +70,9 @@ pub(super) fn analyze(
         } else if let Some(binary) = &package.main_rs {
             context.walk_file(&root, binary, String::new(), cfg)?;
         }
+    }
+    for program in programs {
+        context.walk_file(&program.crate_name(), &program.path, String::new(), cfg)?;
     }
 
     let local_modules = context.modules.keys().cloned().collect::<HashSet<_>>();
@@ -133,7 +151,16 @@ impl<'a> ContextState<'a> {
             .or_default()
             .extend(collect_references(&parsed.items, cfg));
 
-        let child_base = module_directory(file_path);
+        // A crate's root file has its submodules beside it, whatever its name
+        // (`src/bin/tool.rs`'s are in `src/bin`).
+        let child_base = if module_id.contains("::") {
+            module_directory(file_path)
+        } else {
+            file_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf()
+        };
         for item in &parsed.items {
             if let Item::Mod(module) = item {
                 self.process_module(module_id, module, &child_base, cfg)?;

@@ -4,15 +4,16 @@ import { shownModule } from "./graph.js";
 
 // The node showing module `id` in the graph: its own, the one it is folded
 // into, or for code that is no module of the graph (`tests` inside a module),
-// the nearest module around it.
-export function debugNode(workspace, id) {
+// the nearest module around it; with `open` the modules opened (see
+// `folding`).
+export function debugNode(workspace, id, open) {
   const ids = new Set(workspace.modules.map((module) => module.id));
   let current = id;
   while (current && !ids.has(current)) {
     const at = current.lastIndexOf("::");
     current = at < 0 ? null : current.slice(0, at);
   }
-  return current ? shownModule(workspace, current) : null;
+  return current ? shownModule(workspace, current, open) : null;
 }
 
 // The workspace module that defines a type, from the type's name as lldb

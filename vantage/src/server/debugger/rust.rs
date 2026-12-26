@@ -26,7 +26,12 @@ const PLUGINS: [(&str, &str); 3] = [
 #[derive(Debug, Clone)]
 pub(in crate::server) enum Target {
     Test(RustTest),
-    Program { crate_name: String },
+    /// `example` names the example to build, for a crate that is one;
+    /// `cargo build` builds every binary already.
+    Program {
+        crate_name: String,
+        example: Option<String>,
+    },
 }
 
 impl Target {
@@ -34,7 +39,7 @@ impl Target {
     pub(super) fn label(&self) -> String {
         match self {
             Target::Test(test) => test.filter.clone(),
-            Target::Program { crate_name } => crate_name.clone(),
+            Target::Program { crate_name, .. } => crate_name.clone(),
         }
     }
 }
@@ -145,21 +150,28 @@ pub(super) async fn launch(
 /// harness of the test's crate, or the crate's program) and its package's
 /// folder, where `cargo test` and `cargo run` run it from.
 fn build(root: &Path, target: &Target) -> anyhow::Result<(PathBuf, PathBuf)> {
-    let (args, crate_name, test): (&[&str], &str, bool) = match target {
+    let (mut args, crate_name, test): (Vec<&str>, &str, bool) = match target {
         Target::Test(test) => (
             // Every member, not only a workspace's default ones.
-            &["test", "--no-run", "--workspace", "--message-format=json"],
+            vec!["test", "--no-run", "--workspace", "--message-format=json"],
             &test.crate_name,
             true,
         ),
-        Target::Program { crate_name } => (
-            &["build", "--workspace", "--message-format=json"],
+        Target::Program { crate_name, .. } => (
+            vec!["build", "--workspace", "--message-format=json"],
             crate_name,
             false,
         ),
     };
+    if let Target::Program {
+        example: Some(example),
+        ..
+    } = target
+    {
+        args.extend(["--example", example]);
+    }
     let output = std::process::Command::new("cargo")
-        .args(args)
+        .args(&args)
         .current_dir(root)
         .stdin(Stdio::null())
         .output()
@@ -167,6 +179,9 @@ fn build(root: &Path, target: &Target) -> anyhow::Result<(PathBuf, PathBuf)> {
     let wanted_kind = match target {
         Target::Test(test) if test.binary => "bin",
         Target::Test(_) => "lib",
+        Target::Program {
+            example: Some(_), ..
+        } => "example",
         Target::Program { .. } => "bin",
     };
     let found = String::from_utf8_lossy(&output.stdout)

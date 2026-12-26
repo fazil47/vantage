@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { graphElements } from "./graph.js";
+import { graphElements, shownModule, toggled } from "./graph.js";
 
 describe("graphElements", () => {
   it("contracts folded modules into their nearest visible parents", () => {
@@ -142,6 +142,44 @@ describe("graphElements with changes since the last commit", () => {
     expect(elements.some((element) => element.data.id === "app::engine::gone")).toBe(false);
     const removedEdges = elements.filter((element) => element.data.source && element.data.change === "removed");
     expect(removedEdges.map((element) => [element.data.source, element.data.target])).toEqual([["app::old", "app::engine"]]);
+  });
+});
+
+describe("graphElements with modules opened", () => {
+  const rust = (id, folded = false) => ({ ...module(id, folded), language: "rust" });
+  const workspace = {
+    modules: [rust("app"), rust("app::ui"), rust("engine"), rust("engine::render"), rust("engine::render::pass"), rust("engine::ecs"), rust("engine::hidden", true)],
+    edges: [edge("app", "engine::render"), edge("app::ui", "engine::ecs"), edge("engine::render::pass", "engine::ecs")],
+  };
+  const nodes = (elements) => elements.filter((element) => element.data.item).map((element) => [element.data.id, element.data.label]);
+  const edges = (elements) => elements.filter((element) => element.data.source).map((element) => [element.data.source, element.data.target]);
+
+  it("shows a closed crate as its root, with its modules' edges, and an opened one a level down", () => {
+    const elements = graphElements(workspace, null, new Set(["app"]));
+    expect(nodes(elements)).toEqual([["app", "crate root"], ["app::ui", "ui"], ["engine", "crate root  +3"]]);
+    expect(edges(elements)).toEqual([["app", "engine"], ["app::ui", "engine"]]);
+    expect(elements.find((element) => element.data.id === "__crate__engine").data.box).toBe(true);
+
+    const opened = graphElements(workspace, null, new Set(["app", "engine"]));
+    expect(nodes(opened)).toEqual([["app", "crate root"], ["app::ui", "ui"], ["engine::render", "render  +1"], ["engine::ecs", "ecs"]]);
+    expect(edges(opened)).toEqual([["app", "engine::render"], ["app::ui", "engine::ecs"], ["engine::render", "engine::ecs"]]);
+    expect(opened.find((element) => element.data.id === "engine::render").data).toMatchObject({ opens: true, open: false });
+  });
+
+  it("closes what is inside a module closed, and finds the node showing a module", () => {
+    const all = new Set(["app", "engine", "engine::render"]);
+    expect([...toggled(all, "engine")]).toEqual(["app"]);
+    expect([...toggled(new Set(["app"]), "engine")]).toEqual(["app", "engine"]);
+    expect(shownModule(workspace, "engine::render::pass", new Set(["engine"]))).toBe("engine::render");
+    expect(shownModule(workspace, "engine::render::pass", new Set())).toBe("engine");
+    expect(shownModule(workspace, "engine::hidden", all)).toBe("engine");
+  });
+
+  it("gives a closed package without a root module a node of its own", () => {
+    const javascript = { modules: [{ ...module("web::App", false), language: "javascript" }], edges: [] };
+    const elements = graphElements(javascript, null, new Set());
+    expect(nodes(elements)).toEqual([["web", "package  +1"]]);
+    expect(elements.find((element) => element.data.id === "web").data.item).toBe("__crate__web");
   });
 });
 
